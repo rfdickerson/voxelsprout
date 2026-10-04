@@ -242,6 +242,16 @@ int main() {
     const std::filesystem::path path =
         std::filesystem::temp_directory_path() / "odai-save-v8-test.json";
     assert(saveOdaiGameAtomic(path, original, error));
+    OdaiPlayerStart start;
+    SaveLoadReport startReport;
+    assert(readOdaiPlayerStart(path, player.id, start, startReport, error));
+    const auto physicalPlayer = original.physics().characterState(player.id);
+    assert(physicalPlayer.has_value() && start.feetOrigin);
+    assert(start.space == player.currentSpace);
+    assert(start.transform.position[0] == physicalPlayer->position.x &&
+           start.transform.position[1] == physicalPlayer->position.y &&
+           start.transform.position[2] == physicalPlayer->position.z);
+    assert(original.deterministicHash() == expectedHash);
 
     BethesdaSession loaded;
     assert(loaded.configure(config, error));
@@ -251,6 +261,28 @@ int main() {
     assert(loadOdaiGame(path, loaded, {}, report, error));
     assert(!report.contentReconciled);
     assert(loaded.deterministicHash() == expectedHash);
+    {
+        loaded.setQuestStage("MS13", 55);
+        const auto beforePrepare = loaded.deterministicHash();
+        bool called = false;
+        SaveLoadOptions sceneOptions;
+        sceneOptions.preparePlayerScene = [&](const OdaiPlayerStart& placement, std::string& sceneError) {
+            called = true;
+            assert(placement.space == player.currentSpace && placement.feetOrigin);
+            assert(placement.transform.position[1] == physicalPlayer->position.y);
+            sceneError = "fixture destination unavailable";
+            return false;
+        };
+        assert(!loadOdaiGame(path, loaded, sceneOptions, report, error));
+        assert(called && error.find("fixture destination unavailable") != std::string::npos);
+        assert(loaded.deterministicHash() == beforePrepare);
+        sceneOptions.preparePlayerScene = [&](const OdaiPlayerStart& placement, std::string&) {
+            assert(placement.space == player.currentSpace);
+            return true;
+        };
+        assert(loadOdaiGame(path, loaded, sceneOptions, report, error));
+        assert(loaded.deterministicHash() == expectedHash);
+    }
     const PapyrusValue* restoredProperty = loaded.papyrus().findProperty(
         player.id, "MS13QuestScript", "GoldenClawTaken");
     assert(restoredProperty != nullptr && restoredProperty->boolean);
@@ -523,6 +555,9 @@ int main() {
             { std::ifstream input(path); input >> root; }
             root.erase(missing);
             { std::ofstream output(malformed); output << root; }
+            const auto savedPosition = start.transform.position;
+            assert(!readOdaiPlayerStart(malformed, player.id, start, startReport, error));
+            assert(start.transform.position == savedPosition);
             assert(!loadOdaiGame(malformed, backup, {}, report, error));
             assert(backup.deterministicHash() == before);
         }
@@ -626,7 +661,17 @@ int main() {
     BethesdaSession corruptTarget;
     assert(corruptTarget.configure(config, error));
     registerSaveFixture(corruptTarget);
-    assert(!loadOdaiGame(path, corruptTarget, {}, report, error));
+    bool corruptSceneCalled = false;
+    SaveLoadOptions corruptSceneOptions;
+    corruptSceneOptions.preparePlayerScene = [&](const OdaiPlayerStart&, std::string&) {
+        corruptSceneCalled = true;
+        return true;
+    };
+    assert(!loadOdaiGame(path, corruptTarget, corruptSceneOptions, report, error));
+    assert(!corruptSceneCalled);
+    const auto savedPosition = start.transform.position;
+    assert(!readOdaiPlayerStart(path, player.id, start, startReport, error));
+    assert(start.transform.position == savedPosition);
 
     std::error_code removeError;
     std::filesystem::remove(path, removeError);

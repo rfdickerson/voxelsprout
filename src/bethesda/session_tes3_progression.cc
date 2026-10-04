@@ -673,6 +673,66 @@ int BethesdaSession::tes3ActorWeaponSkill(ObjectId actor) const {
     }
     return 26;
 }
+void BethesdaSession::queueTes3Aggression() {
+    const auto content = m_tes3.content();
+    const auto* player = m_world.find(m_playerObject);
+    const auto playerBody = m_physics.characterState(m_playerObject);
+    if (!content || !player || !player->enabled || player->ghost || !playerBody ||
+        (player->actorValues && player->actorValues->dead) ||
+        tes3MagicEffectMagnitude(m_playerObject, 39) > 0) return;
+    for (const ObjectId& id : m_world.orderedActorIds()) {
+        const auto* actor = m_world.find(id);
+        if (!actor || id == m_playerObject || !actor->enabled || actor->ghost ||
+            (actor->actorValues && actor->actorValues->dead) ||
+            (actor->combatState && actor->combatState->combatTarget.valid()) ||
+            tes3FollowTarget(id) == m_playerObject) continue;
+        const bool sameSpace = actor->currentSpace == player->currentSpace ||
+            (actor->currentSpace.kind == RuntimeSpaceKind::Exterior &&
+             player->currentSpace.kind == RuntimeSpaceKind::Exterior &&
+             actor->currentSpace.worldspace == player->currentSpace.worldspace);
+        const auto body = m_physics.characterState(id);
+        if (!sameSpace || !body) continue;
+        const auto* definition = content->findActor(actor->base.recordType, actor->base.textId);
+        if (!definition || tes3MagicEffectMagnitude(id, definition->creature ? 50 : 49) > 0)
+            continue;
+        std::uint32_t creatureFlags = 0;
+        if (definition->creature) {
+            const auto* flags = findSub(content->findRecord("CREA", definition->id), "FLAG");
+            if (flags && flags->data.size() >= 4) creatureFlags = readSub<std::uint32_t>(*flags);
+            if ((creatureFlags & 0x70u) == 0) continue;
+        }
+        const auto direction = playerBody->position - body->position;
+        const float distance = odai::math::length(direction);
+        if (!std::isfinite(distance) || distance >= 2048) continue;
+        double fight = definition->fight;
+        const auto saved = m_tes3.referenceOverrides().find(id);
+        if (saved != m_tes3.referenceOverrides().end()) {
+            const auto value = saved->second.locals.find("stat:fight");
+            if (value != saved->second.locals.end()) fight = value->second.number;
+        }
+        fight += tes3MagicEffectMagnitude(id, definition->creature ? 52 : 51);
+        const double disposition = definition->creature ? 50 : tes3DerivedDisposition(id);
+        const float fightDistance = creatureFlags & 0x20u
+            ? std::hypot(direction.x, direction.z) : distance;
+        const double bias = tes3NumericSetting(*content, "iFightDistanceBase", 20) -
+            tes3NumericSetting(*content, "fFightDistanceMultiplier", .005) * fightDistance +
+            (50 - disposition) * tes3NumericSetting(*content, "fFightDispMult", .2);
+        if (fight + static_cast<int>(bias) < 100) continue;
+        const auto from = body->position + odai::math::Vector3{0, 64, 0};
+        const auto to = playerBody->position + odai::math::Vector3{0, 64, 0};
+        const auto obstruction = m_physics.castRay(from, to);
+        if (obstruction && obstruction->distance < distance - 1) continue;
+        RuntimeCombatState combat = actor->combatState.value_or(RuntimeCombatState{});
+        combat.combatTarget = m_playerObject;
+        combat.lastTarget = m_playerObject;
+        WorldCommand command;
+        command.type = WorldCommandType::SetCombatState;
+        command.target = id;
+        command.combatState = std::move(combat);
+        (void)m_world.queue(std::move(command));
+    }
+}
+
 double BethesdaSession::tes3MeleeHitChance(ObjectId attacker, ObjectId target) const {
     const auto* source = m_world.find(attacker);
     const auto* victim = m_world.find(target);

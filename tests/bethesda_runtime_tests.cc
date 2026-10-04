@@ -911,11 +911,26 @@ int main() {
         enemy.combatState = aggression;
         assert(hostile.world().addInitialObject(victim, error));
         assert(hostile.world().addInitialObject(enemy, error));
+        (void)hostile.advance(1.0 / 60.0);
+        assert(hostile.world().find(enemy.id)->combatState->combatTarget == victim.id);
+        assert(hostile.world().find(victim.id)->actorValues->health == 100.0f);
         PhysicsCharacterConfig controller;
         controller.position = {100.0f, 0.0f, 0.0f};
         assert(hostile.registerActorController(victim.id, controller, error));
+        (void)hostile.advance(1.0 / 60.0);
+        assert(hostile.world().find(enemy.id)->combatState->combatTarget == victim.id);
         controller.position = {0.0f, 0.0f, 0.0f};
         assert(hostile.registerActorController(enemy.id, controller, error));
+        RuntimeSpaceState separate;
+        separate.kind = RuntimeSpaceKind::Interior;
+        separate.cell = makeRecordKey("Skyrim.esm", 0x600u);
+        hostile.world().find(enemy.id)->currentSpace = separate;
+        separate.cell = makeRecordKey("Skyrim.esm", 0x601u);
+        hostile.world().find(victim.id)->currentSpace = separate;
+        (void)hostile.advance(1.0 / 60.0);
+        assert(hostile.world().find(victim.id)->actorValues->health == 100.0f);
+        assert(hostile.world().find(enemy.id)->combatState->combatTarget == victim.id);
+        hostile.world().find(victim.id)->currentSpace = hostile.world().find(enemy.id)->currentSpace;
         (void)hostile.advance(1.0 / 60.0);
         const RuntimeObject* struck = hostile.world().find(victim.id);
         const RuntimeObject* aggressor = hostile.world().find(enemy.id);
@@ -925,6 +940,10 @@ int main() {
                aggressor->combatState->hitsLanded == 1u);
         (void)hostile.advance(1.0 / 60.0);
         assert(hostile.world().find(victim.id)->actorValues->health == 90.0f);
+        assert(hostile.unregisterActorController(enemy.id));
+        (void)hostile.advance(1.0 / 60.0);
+        assert(hostile.world().find(enemy.id)->combatState->combatTarget == victim.id);
+        assert(hostile.world().find(enemy.id)->combatState->hitsLanded == 1u);
     }
 
     BethesdaSession replay;

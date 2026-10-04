@@ -67,6 +67,11 @@ public:
 
     [[nodiscard]] const std::vector<std::unique_ptr<Widget>>& children() const { return children_; }
 
+    // Arrange before input; pixel coordinates remain the legacy boundary.
+    virtual void layout() {
+        for (const auto& child : children_) if (child->visible) child->layout();
+    }
+
     // Draw self then children. Override to render a widget's own visuals (call
     // drawChildren() afterwards to keep descendants visible).
     virtual void draw(UiDrawList& drawList) const { drawChildren(drawList); }

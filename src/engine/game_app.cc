@@ -531,7 +531,17 @@ float GameApp::contentScale() const {
     if (!m_window) return 1.0f;
     float xs = 1.0f, ys = 1.0f;
     glfwGetWindowContentScale(m_window, &xs, &ys);
-    return std::max(xs, ys);
+    int windowWidth = 0, windowHeight = 0, framebufferWidth = 0, framebufferHeight = 0;
+    glfwGetWindowSize(m_window, &windowWidth, &windowHeight);
+    glfwGetFramebufferSize(m_window, &framebufferWidth, &framebufferHeight);
+    if (windowWidth <= 0 || windowHeight <= 0 || framebufferWidth <= 0 || framebufferHeight <= 0)
+        return std::max(xs, ys);
+    // X11 may report the desktop's preferred text scale even when its
+    // framebuffer has one pixel per window coordinate. Our UI uses framebuffer
+    // coordinates, so never apply more density than the backing pixels supply.
+    const float pixelScale = std::max(float(framebufferWidth) / windowWidth,
+                                     float(framebufferHeight) / windowHeight);
+    return std::min(std::max(xs, ys), pixelScale);
 }
 
 void GameApp::beginFrameDraw() {

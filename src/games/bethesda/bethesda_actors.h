@@ -38,8 +38,8 @@ struct SkinnedActor;
 
 // Consume a newly issued coordinate package once, before movement is stepped.
 // The destination is already in engine space.
-void applyActorScriptedMovement(SkinnedActor& actor, const float destination[3],
-    std::uint64_t revision, bool moving);
+bool applyActorScriptedMovement(SkinnedActor& actor, const float destination[3],
+    std::uint64_t revision, bool moving, const ActorNavigationWorld* navigation = nullptr);
 
 // How close, and how squarely faced, an actor has to be for "press E to talk".
 // Generous on both: a conversation the player has to hunt for the exact angle
@@ -495,9 +495,10 @@ void speakActorLine(
 // placement folded in. Hand each actor's poseScratch to setSkinnedActorPose.
 void updateActorPoses(std::span<SkinnedActor> actors, float deltaSeconds);
 
-// Updates a player-follow route; translation remains in the existing controller.
+// Updates a moving-target route; translation remains in the existing controller.
 void updateActorFollowTarget(SkinnedActor& actor, const ActorNavigationWorld* navigation,
-    const odai::math::Vector3& target, bool targetAvailable, float deltaSeconds);
+    const odai::math::Vector3& target, bool targetAvailable, float deltaSeconds,
+    float stoppingDistance = 160.0f, float resumeDistance = 230.0f);
 
 // Walks the ones that can walk: chooses a connected authored-navmesh route near
 // where they were placed, turns toward each shared-edge waypoint, and moves at
@@ -569,8 +570,15 @@ void findActorHeadAnchor(
 
 // True when the camera is close enough to `actor` and facing it -- the test
 // behind "press E to talk".
+[[nodiscard]] int findDoorInReach(
+    const std::vector<importer::ImportedSceneDoor>& doors,
+    const float cameraPosition[3], float cameraYawRadians, float cameraPitchRadians);
+
 [[nodiscard]] bool actorIsInReach(
     const SkinnedActor& actor, const float cameraPosition[3], float cameraYawRadians);
+[[nodiscard]] bool actorIsInReach(
+    const SkinnedActor& actor, const float cameraPosition[3], float cameraYawRadians,
+    float cameraPitchRadians);
 
 // The actor the player is looking at and close enough to talk to, or -1. When
 // two are in reach the nearer one wins, so standing between two townsfolk picks

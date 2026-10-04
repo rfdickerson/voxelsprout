@@ -196,6 +196,10 @@ public:
     bool configureTes3Content(
         std::shared_ptr<const Tes3ContentStore> content, std::string& outError);
     bool bindTes3ActorLocalScript(ObjectId actor, std::string& outError);
+    [[nodiscard]] ObjectId tes3FollowTarget(ObjectId actor) const;
+    std::size_t transferTes3PlayerFollowers(const RuntimeSpaceState& previousSpace,
+        const RuntimeTransform& previousPlayer, const RuntimeSpaceState& destinationSpace,
+        const RuntimeTransform& destinationPlayer);
     BethesdaSessionStep advance(
         double frameDeltaSeconds, const BeforeSimulationTick& beforeTick = {});
     bool applyScenario(const ScenarioDefinition& scenario, std::string& outError);
@@ -302,6 +306,8 @@ public:
         ObjectId object, float alpha, bool firstPerson = false) const;
     [[nodiscard]] BethesdaPhysicsWorld& physics() { return m_physics; }
     [[nodiscard]] const BethesdaPhysicsWorld& physics() const { return m_physics; }
+    // Presentation only: interpolate the last two fixed physics steps.
+    [[nodiscard]] std::optional<odai::math::Vector3> interpolatedPlayerPosition(float alpha) const;
     [[nodiscard]] LivingWorldSimulation& livingWorld() { return m_livingWorld; }
     [[nodiscard]] const LivingWorldSimulation& livingWorld() const { return m_livingWorld; }
     bool installGameplayCells(
@@ -524,6 +530,7 @@ private:
     void simulateTick(std::uint64_t tick, double stepSeconds, BethesdaSessionStep& result);
     void advanceLivingWorld(double stepSeconds, BethesdaSessionStep& result);
     void queueCombatActions();
+    void queueTes3Aggression();
     void advanceActorAnimations(float fixedDelta, BethesdaSessionStep& result);
     void queuePhysicsTransforms(float fixedDelta);
     void advanceTes3RestHour(bool sleep);
@@ -542,6 +549,8 @@ private:
     BethesdaWorld m_world;
     std::optional<BethesdaWorld> m_tes3ResultWorldSnapshot;
     BethesdaPhysicsWorld m_physics;
+    std::optional<odai::math::Vector3> m_previousPlayerPhysicsPosition;
+    std::optional<odai::math::Vector3> m_currentPlayerPhysicsPosition;
     LivingWorldSimulation m_livingWorld;
     PapyrusVm m_papyrus;
     Tes3Runtime m_tes3;

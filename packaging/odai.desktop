@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ODAI
+Comment=Set up and launch the experimental Bethesda runtime
+Exec=odai-launcher
+TryExec=odai-launcher
+Terminal=false
+Categories=Game;RolePlaying;
+Keywords=Skyrim;Bethesda;

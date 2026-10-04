@@ -1,6 +1,6 @@
 {
   "build": "build-linux",
-  "cmake_sha256": "b641d5e641c3d8d029a474380b8a4386dbacde9c9a27c500b949124b4584c78f",
+  "cmake_sha256": "906aaa42b51910e6b4ab7f21d9532ae1dde65961b0a7fdfa96ea9753cee5ecf1",
   "configuration": "Debug",
   "schema_version": 1,
   "scope": "Configured targets only; include closure is textual, test association is not coverage.",
@@ -519,15 +519,6 @@
     "src/ui/widgets/dropdown.cc": [
       "odai_ui"
     ],
-    "src/ui/widgets/event_tracker_panel.cc": [
-      "odai_ui"
-    ],
-    "src/ui/widgets/faction_panel.cc": [
-      "odai_ui"
-    ],
-    "src/ui/widgets/grid_picker_panel.cc": [
-      "odai_ui"
-    ],
     "src/ui/widgets/icon_button.cc": [
       "odai_ui"
     ],
@@ -552,16 +543,10 @@
     "src/ui/widgets/radio_button.cc": [
       "odai_ui"
     ],
-    "src/ui/widgets/resource_bar_panel.cc": [
-      "odai_ui"
-    ],
     "src/ui/widgets/rich_text_view.cc": [
       "odai_ui"
     ],
     "src/ui/widgets/scroll_view.cc": [
-      "odai_ui"
-    ],
-    "src/ui/widgets/selection_inspector_panel.cc": [
       "odai_ui"
     ],
     "src/ui/widgets/slider.cc": [
@@ -2037,9 +2022,6 @@
         "src/ui/widgets/context_menu.cc",
         "src/ui/widgets/dialogue_panel.cc",
         "src/ui/widgets/dropdown.cc",
-        "src/ui/widgets/event_tracker_panel.cc",
-        "src/ui/widgets/faction_panel.cc",
-        "src/ui/widgets/grid_picker_panel.cc",
         "src/ui/widgets/icon_button.cc",
         "src/ui/widgets/image.cc",
         "src/ui/widgets/label.cc",
@@ -2048,10 +2030,8 @@
         "src/ui/widgets/panel.cc",
         "src/ui/widgets/progress_bar.cc",
         "src/ui/widgets/radio_button.cc",
-        "src/ui/widgets/resource_bar_panel.cc",
         "src/ui/widgets/rich_text_view.cc",
         "src/ui/widgets/scroll_view.cc",
-        "src/ui/widgets/selection_inspector_panel.cc",
         "src/ui/widgets/slider.cc",
         "src/ui/widgets/spinner.cc",
         "src/ui/widgets/stack_layout.cc",

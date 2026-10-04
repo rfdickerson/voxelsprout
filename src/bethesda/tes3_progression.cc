@@ -124,6 +124,15 @@ bool validTes3ProgressionClass(const Tes3ProgressionClass& c) {
     for (int s : c.minor) if (s < 0 || s >= 27 || !skills.insert(s).second) return false;
     return true;
 }
+bool tes3CharacterChoiceIsPlayable(const Tes3NamedRecord& record) {
+    const bool race = record.record.recordType == "RACE";
+    if (!race && record.record.recordType != "CLAS") return false;
+    const auto* data = subrecord(&record, race ? "RADT" : "CLDT");
+    const std::size_t offset = race ? 136u : 52u;
+    return data && data->data.size() >= offset + sizeof(std::uint32_t) &&
+        (read<std::uint32_t>(*data, offset) & 1u) != 0;
+}
+
 std::optional<Tes3ProgressionClass> tes3ClassDefinition(const Tes3ContentStore& content, std::string_view id) {
     const auto* sub = subrecord(content.findRecord("CLAS", id), "CLDT");
     if (!sub || sub->data.size() != 60) return std::nullopt;

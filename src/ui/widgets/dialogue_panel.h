@@ -18,8 +18,7 @@ class RichTextView;
 // A Dragon-Age-style conversation box: speaker name + rich-text line on top, a
 // stack of choice buttons below. Pure UI — the app drives it from a
 // dialogue::DialogueRuntime by mapping currentNode()/availableChoices() into
-// Line/ChoiceEntry each time the conversation advances, the same way
-// FactionPanel is driven from a game's own faction catalog via Entry/Detail.
+// Line/ChoiceEntry each time the conversation advances.
 class DialoguePanel : public Widget {
 public:
     struct Line {

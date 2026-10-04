@@ -477,7 +477,8 @@ Tes3CompileResult Tes3ScriptCompiler::compile(
         for (const ExpressionToken& token : tokenizeExpression(instruction.expression)) {
             const std::string symbol = normalizeTes3Symbol(token.text);
             if (token.kind == ExpressionToken::Kind::Identifier &&
-                !result.program.locals.contains(symbol) && looksLikeFunction(symbol)) {
+                (symbol == "onactivate" ||
+                 (!result.program.locals.contains(symbol) && looksLikeFunction(symbol)))) {
                 result.program.commands.insert(symbol);
             }
         }

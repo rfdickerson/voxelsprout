@@ -9,6 +9,7 @@
 #include <string_view>
 
 namespace odai::bethesda {
+struct Tes3NamedRecord;
 inline constexpr std::array<std::string_view, 8> tes3AttributeNames{
     "strength", "intelligence", "willpower", "agility", "speed", "endurance", "personality", "luck"};
 inline constexpr std::array<std::string_view, 27> tes3SkillNames{
@@ -53,6 +54,7 @@ struct Tes3ArmorDefinition { int slot = -1; int skill = -1; };
 [[nodiscard]] std::optional<int> tes3WeaponSkill(const Tes3ContentStore&, std::string_view id);
 [[nodiscard]] std::optional<Tes3SkillDefinition> tes3SkillDefinition(const Tes3ContentStore&, int skill);
 [[nodiscard]] std::optional<Tes3ProgressionClass> tes3ClassDefinition(const Tes3ContentStore&, std::string_view id);
+[[nodiscard]] bool tes3CharacterChoiceIsPlayable(const Tes3NamedRecord&);
 [[nodiscard]] bool validTes3ProgressionClass(const Tes3ProgressionClass&);
 // Vanilla fallback only for absent settings; malformed imported values return NaN.
 [[nodiscard]] double tes3NumericSetting(const Tes3ContentStore&, std::string_view id, double fallback);

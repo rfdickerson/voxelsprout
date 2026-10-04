@@ -2,6 +2,9 @@
 #include <iostream>
 
 #include "ui/font.h"
+#include "ui/display_metrics.h"
+#include "ui/ui_context.h"
+#include "ui/widgets/stack_layout.h"
 #include "ui/nav_focus.h"
 #include "ui/nav_input.h"
 #include "ui/toast_host.h"
@@ -169,7 +172,56 @@ void testTes3JournalPanelModel() {
 
 }  // namespace
 
+void testAdaptiveFoundations() {
+    using namespace odai::ui;
+    for (float d : {1.f, 1.25f, 1.5f, 2.f}) {
+        DisplayMetrics m;
+        m.windowExtent = {768,432}; m.framebufferExtent = {1920,1080};
+        m.density = d; m.userUiScale = 1.5f; m.userTextScale = 2;
+        m.safeLeft = 10; m.safeTop = 20;
+        auto p = m.pointerToLogical({100,80}); auto fb = m.toFramebuffer(p);
+        expect(std::fabs(fb.x - 250) < 1 && std::fabs(fb.y - 200) < 1, "pointer round trip independent of density");
+        expect(std::fabs(m.fontPixels(18) - 54*d) < .01, "independent text scale");
+        m.windowExtent = {};
+        expect(!m.drawable() && m.availableExtent().x == 0, "minimized metrics suspend geometry");
+    }
+    Signal<int> signal;
+    std::vector<int> events;
+    ScopedConnection second;
+    auto first = signal.connectScoped([&](int n) {
+        events.push_back(n); second.disconnect();
+        if (n == 1) signal.emit(2);
+    });
+    second = signal.connectScoped([&](int) { events.push_back(99); });
+    signal.emit(1);
+    expect(events == std::vector<int>({1,2}), "nested emissions queue and disconnected listener is skipped");
+    first.disconnect(); expect(signal.empty(), "individual subscriptions disconnect");
+    Signal<int> ordering;
+    std::vector<int> order;
+    ScopedConnection self;
+    self = ordering.connectScoped([&](int n) {
+        order.push_back(10+n); self.disconnect();
+        ordering.connect([&](int value) { order.push_back(30+value); });
+    });
+    ordering.connect([&](int n) { order.push_back(20+n); });
+    ordering.emit(1); ordering.emit(2);
+    expect(order == std::vector<int>({11,21,22,32}), "self disconnect and additions respect event boundaries");
+    { auto owned = ordering.connectScoped([&](int) { order.push_back(99); }); }
+    ordering.emit(3);
+    expect(order.back() == 33, "destroyed observer does not receive events");
+    ScopedConnection survivor;
+    { Signal<> temporary; survivor = temporary.connectScoped([] {}); }
+    survivor.disconnect();
+    UiContext context; context.setViewport({300,200});
+    auto stack = std::make_unique<VerticalStack>();
+    auto child = std::make_unique<Widget>(); child->setRect({90,90,110,110});
+    auto* raw = stack->addChild(std::move(child)); context.setRoot(std::move(stack));
+    context.update({});
+    expect(raw->rect().minX == 0 && raw->rect().minY == 0, "layout precedes first input without drawing");
+}
+
 int main() {
+    testAdaptiveFoundations();
     testDrawListAndFont();
     testNativeFramebufferCoordinateContract();
     testButtonAndControls();

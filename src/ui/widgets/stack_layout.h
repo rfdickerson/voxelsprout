@@ -6,7 +6,7 @@
 namespace odai::ui {
 
 // Shared base for horizontal and vertical stacks. Child rects are computed each
-// frame in draw() so they respond automatically to parent resizes.
+// frame in layout() so they respond automatically to parent resizes.
 class StackLayout : public Widget {
 public:
     enum class Align { Start, Center, End };
@@ -23,12 +23,14 @@ protected:
 // Horizontal left-to-right stack.
 class HorizontalStack : public StackLayout {
 public:
+    void layout() override;
     void draw(UiDrawList& dl) const override;
 };
 
 // Vertical top-to-bottom stack.
 class VerticalStack : public StackLayout {
 public:
+    void layout() override;
     void draw(UiDrawList& dl) const override;
 };
 

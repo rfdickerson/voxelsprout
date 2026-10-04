@@ -614,6 +614,24 @@ const Tes3DialogueInfo* Tes3Runtime::selectInfo(
     return nullptr;
 }
 
+Tes3DialogueResponse Tes3Runtime::currentDialogueResponse() const {
+    Tes3DialogueResponse response;
+    if (!m_content || !m_dialogue.active) return response;
+    const auto topic = m_content->dialogues().find(m_dialogue.currentTopic);
+    if (topic == m_content->dialogues().end()) return response;
+    const auto info = std::find_if(topic->second.infos.begin(), topic->second.infos.end(),
+        [&](const Tes3DialogueInfo& entry) { return entry.record == m_dialogue.currentInfo; });
+    if (info == topic->second.infos.end()) return response;
+    response.accepted = true;
+    response.topic = topic->first;
+    response.info = info->record;
+    response.text = info->response;
+    if (!m_dialogue.messageBoxText.empty()) response.text += "\n\n" + m_dialogue.messageBoxText;
+    response.choices = m_dialogue.choices;
+    response.goodbye = !m_pendingResult.has_value() && m_dialogue.goodbye;
+    return response;
+}
+
 Tes3DialogueResponse Tes3Runtime::startDialogue(
     Tes3DialogueActorState actor, Tes3DialoguePlayerState player, bool strict) {
     Tes3DialogueResponse response;

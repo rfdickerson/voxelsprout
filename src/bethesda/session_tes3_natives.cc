@@ -9,6 +9,76 @@
 
 namespace odai::bethesda {
 
+ObjectId BethesdaSession::tes3FollowTarget(ObjectId actor) const {
+    const auto* object = m_world.find(actor);
+    const auto state = m_tes3.referenceOverrides().find(actor);
+    if (object == nullptr || !object->navigationRequest ||
+        state == m_tes3.referenceOverrides().end()) return {};
+    const auto package = state->second.locals.find("ai:package");
+    if (package == state->second.locals.end() || package->second.number != 3.0) return {};
+    return object->navigationRequest->destination;
+}
+
+std::size_t BethesdaSession::transferTes3PlayerFollowers(const RuntimeSpaceState& previousSpace,
+    const RuntimeTransform& previousPlayer, const RuntimeSpaceState& destinationSpace,
+    const RuntimeTransform& destinationPlayer) {
+    if (m_config.game != importer::bethesda::BethesdaGame::Morrowind ||
+        destinationSpace.kind == RuntimeSpaceKind::Unknown) return 0;
+    std::size_t transferred = 0;
+    for (const auto& candidate : m_world.orderedObjects()) {
+        if (candidate.id == m_playerObject || tes3FollowTarget(candidate.id) != m_playerObject ||
+            candidate.kind != RuntimeObjectKind::Actor || !candidate.enabled ||
+            !candidate.actorValues || candidate.actorValues->dead) continue;
+        const bool sameSpace = previousSpace.kind == RuntimeSpaceKind::Interior
+            ? candidate.currentSpace == previousSpace
+            : previousSpace.kind == RuntimeSpaceKind::Exterior &&
+              candidate.currentSpace.kind == RuntimeSpaceKind::Exterior &&
+              candidate.currentSpace.worldspace == previousSpace.worldspace;
+        if (!sameSpace) continue;
+        double distanceSquared = 0;
+        for (int axis = 0; axis < 3; ++axis) {
+            const double delta = candidate.transform.position[axis] - previousPlayer.position[axis];
+            distanceSquared += delta * delta;
+        }
+        if (distanceSquared > 800.0 * 800.0) continue;
+        bool stayOutside = false;
+        if (previousSpace.kind == RuntimeSpaceKind::Exterior && destinationSpace.kind == RuntimeSpaceKind::Interior) {
+            for (const auto& [id, thread] : m_tes3.scripts().threads()) {
+                (void)id;
+                if (thread.owner != candidate.id || !thread.local) continue;
+                const auto local = thread.locals.find("stayoutside");
+                if (local != thread.locals.end() && local->second.number == 1.0) stayOutside = true;
+            }
+        }
+        if (stayOutside) continue;
+        auto* follower = m_world.find(candidate.id);
+        (void)unregisterActorController(candidate.id);
+        follower->transform.position = destinationPlayer.position;
+        follower->transform.rotationRadians = destinationPlayer.rotationRadians;
+        follower->currentSpace = destinationSpace;
+        follower->interior = destinationSpace.kind == RuntimeSpaceKind::Interior;
+        if (follower->aiState) {
+            follower->aiState->path.clear();
+            follower->aiState->pathIndex = 0;
+            follower->aiState->scriptedMoveArrived = false;
+            ++follower->aiState->scriptedMoveRevision;
+        }
+        follower->navigationRequest->status = NavigationRequestStatus::Pending;
+        ++follower->navigationRequest->revision;
+        if (const auto physical = m_pendingPhysicsSnapshots.find(candidate.id); physical != m_pendingPhysicsSnapshots.end()) {
+            physical->second.position = {static_cast<float>(destinationPlayer.position[0]),
+                static_cast<float>(destinationPlayer.position[1]), static_cast<float>(destinationPlayer.position[2])};
+            physical->second.velocity = {};
+            physical->second.grounded = false;
+            physical->second.supportingObject.reset();
+            physical->second.fallDistanceUnits = 0;
+            physical->second.movement = {};
+        }
+        ++transferred;
+    }
+    return transferred;
+}
+
 namespace {
 
 std::string asText(const Tes3Value& value) {
@@ -120,8 +190,12 @@ bool BethesdaSession::activateTes3Reference(
             (void)threadId;
             if (thread.owner == reference && thread.local &&
                 thread.state != Tes3ThreadState::Failed) {
-                scripted = true;
-                break;
+                const auto program = m_tes3.scripts().programs().find(thread.program);
+                if (program != m_tes3.scripts().programs().end() &&
+                    program->second.commands.contains("onactivate")) {
+                    scripted = true;
+                    break;
+                }
             }
         }
         if (scripted) {

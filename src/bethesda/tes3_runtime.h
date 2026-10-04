@@ -199,6 +199,7 @@ public:
     [[nodiscard]] Tes3VmStepResult step(
         std::uint64_t tick, std::uint32_t instructionBudget = 10000u);
 
+    [[nodiscard]] Tes3DialogueResponse currentDialogueResponse() const;
     [[nodiscard]] Tes3DialogueResponse startDialogue(
         Tes3DialogueActorState actor, Tes3DialoguePlayerState player,
         bool strict = true);

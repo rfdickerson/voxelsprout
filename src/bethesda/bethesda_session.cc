@@ -131,6 +131,8 @@ bool BethesdaSession::configure(BethesdaSessionConfig config, std::string& outEr
     m_clock.reset();
     m_world.clear();
     m_physics.clear();
+    m_previousPlayerPhysicsPosition.reset();
+    m_currentPlayerPhysicsPosition.reset();
     m_livingWorld.reset(LivingWorldConfig{
         m_config.livingWorldEnabled, m_config.gameTimeScale, 8u * 60u,
         72u * 60u, 64u});
@@ -810,6 +812,50 @@ MeleeAttackResult BethesdaSession::resolveMeleeContact(ObjectId attacker,
             continue;
         }
         if (m_tes3.content()) {
+            // A directed attack provokes the victim even when the hit roll
+            // misses. Script-controlled Fight-zero actors may handle attacks
+            // themselves through OnPCHitMe instead of ordinary retaliation.
+            const RuntimeObject* source = m_world.find(attacker);
+            const bool directed = attacker == m_playerObject ||
+                (source && source->combatState &&
+                 source->combatState->combatTarget == candidate.object);
+            if (attacker == m_playerObject && candidate.object != m_playerObject) {
+                for (auto& [threadId, thread] : m_tes3.scripts().threadsForRestore()) {
+                    (void)threadId;
+                    if (thread.local && thread.owner == candidate.object &&
+                        thread.locals.contains("onpchitme"))
+                        thread.locals["onpchitme"] = Tes3Value::fromNumber(1);
+                }
+            }
+            if (candidate.object != m_playerObject && directed &&
+                (!target->combatState || !target->combatState->combatTarget.valid())) {
+                const auto* definition = m_tes3.content()->findActor(
+                    target->base.recordType, target->base.textId);
+                double fight = definition ? definition->fight : 0;
+                const auto saved = m_tes3.referenceOverrides().find(candidate.object);
+                if (saved != m_tes3.referenceOverrides().end()) {
+                    const auto value = saved->second.locals.find("stat:fight");
+                    if (value != saved->second.locals.end()) fight = value->second.number;
+                }
+                bool peaceful = false;
+                if (attacker == m_playerObject && fight == 0 && definition &&
+                    definition->script.valid()) {
+                    const auto program = m_tes3.scripts().programs().find(
+                        normalizeTes3Symbol(definition->script.textId));
+                    peaceful = program != m_tes3.scripts().programs().end() &&
+                        program->second.locals.contains("onpchitme");
+                }
+                if (!peaceful) {
+                    RuntimeCombatState response = target->combatState.value_or(RuntimeCombatState{});
+                    response.combatTarget = attacker;
+                    response.lastTarget = attacker;
+                    WorldCommand retaliation;
+                    retaliation.type = WorldCommandType::SetCombatState;
+                    retaliation.target = candidate.object;
+                    retaliation.combatState = std::move(response);
+                    (void)m_world.queue(std::move(retaliation));
+                }
+            }
             const double chance = tes3MeleeHitChance(attacker, candidate.object);
             const auto roll = core::mix64(m_randomState ^ ObjectIdHash{}(attacker) ^
                 ObjectIdHash{}(candidate.object) ^ core::mix64(combat.attacksStarted)) % 100;
@@ -1738,6 +1784,8 @@ bool BethesdaSession::restorePhysicsSnapshots(
             return false;
         }
     }
+    m_previousPlayerPhysicsPosition.reset();
+    m_currentPlayerPhysicsPosition.reset();
     m_pendingPhysicsSnapshots.clear();
     for (const PhysicsCharacterSnapshot& saved : snapshots) {
         m_pendingPhysicsSnapshots.emplace(saved.object, saved);
@@ -2274,6 +2322,7 @@ void BethesdaSession::advanceLivingWorld(double stepSeconds, BethesdaSessionStep
 }
 
 void BethesdaSession::queueCombatActions() {
+    queueTes3Aggression();
     // Combat packages and Actor.StartCombat converge here. Rendering never
     // selects targets: fixed-tick AI aims from one Jolt character to the other
     // and uses the same cone/occlusion/cooldown path as player input.
@@ -2281,7 +2330,7 @@ void BethesdaSession::queueCombatActions() {
         const RuntimeObject* actorObject = m_world.find(actorId);
         if (actorObject == nullptr) continue;
         const RuntimeObject& actor = *actorObject;
-        if (!actor.combatState.has_value() ||
+        if (!actor.enabled || !actor.combatState.has_value() ||
             !actor.combatState->combatTarget.valid() ||
             (actor.actorValues.has_value() && actor.actorValues->dead)) {
             continue;
@@ -2292,8 +2341,7 @@ void BethesdaSession::queueCombatActions() {
             ? std::optional<PhysicsCharacterStep>{}
             : m_physics.characterState(target->id);
         if (target == nullptr || !target->enabled ||
-            (target->actorValues.has_value() && target->actorValues->dead) ||
-            !sourcePhysical.has_value() || !targetPhysical.has_value()) {
+            (target->actorValues.has_value() && target->actorValues->dead)) {
             RuntimeCombatState stopped = *actor.combatState;
             stopped.combatTarget = {};
             WorldCommand command;
@@ -2303,6 +2351,13 @@ void BethesdaSession::queueCombatActions() {
             (void)m_world.queue(std::move(command));
             continue;
         }
+        const bool sameSpace = actor.currentSpace == target->currentSpace ||
+            (actor.currentSpace.kind == RuntimeSpaceKind::Exterior &&
+             target->currentSpace.kind == RuntimeSpaceKind::Exterior &&
+             actor.currentSpace.worldspace == target->currentSpace.worldspace);
+        // Controller residency can change while an authored combat target
+        // remains valid. Wait for both bodies in one space; do not lose combat.
+        if (!sameSpace || !sourcePhysical || !targetPhysical) continue;
         const odai::math::Vector3 direction =
             targetPhysical->position - sourcePhysical->position;
         if (odai::math::length(direction) <= 170.0f) {
@@ -2483,10 +2538,27 @@ void BethesdaSession::advanceActorAnimations(float fixedDelta, BethesdaSessionSt
     }
 }
 
+std::optional<odai::math::Vector3> BethesdaSession::interpolatedPlayerPosition(float alpha) const {
+    const auto physical = m_physics.characterState(m_playerObject);
+    if (!physical) return std::nullopt;
+    if (!m_previousPlayerPhysicsPosition || !m_currentPlayerPhysicsPosition ||
+        odai::math::lengthSquared(physical->position - *m_currentPlayerPhysicsPosition) > 0.0001f ||
+        odai::math::lengthSquared(*m_currentPlayerPhysicsPosition - *m_previousPlayerPhysicsPosition) > 512.0f * 512.0f)
+        return physical->position;
+    const float weight = std::isfinite(alpha) ? std::clamp(alpha, 0.0f, 1.0f) : 1.0f;
+    return *m_previousPlayerPhysicsPosition +
+        (*m_currentPlayerPhysicsPosition - *m_previousPlayerPhysicsPosition) * weight;
+}
+
 void BethesdaSession::queuePhysicsTransforms(float fixedDelta) {
     updateTes3PlayerWater();
     const auto previousPlayer = m_physics.characterState(m_playerObject);
     for (const auto& [object, physical] : m_physics.step(fixedDelta)) {
+        if (object == m_playerObject) {
+            m_previousPlayerPhysicsPosition = previousPlayer
+                ? previousPlayer->position : physical.position;
+            m_currentPlayerPhysicsPosition = physical.position;
+        }
         const RuntimeObject* resident = m_world.find(object);
         if (resident == nullptr) continue;
         if (object == m_playerObject && m_tes3.content() && previousPlayer &&

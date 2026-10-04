@@ -1,6 +1,6 @@
 {
   "build": "build-linux",
-  "cmake_sha256": "b641d5e641c3d8d029a474380b8a4386dbacde9c9a27c500b949124b4584c78f",
+  "cmake_sha256": "906aaa42b51910e6b4ab7f21d9532ae1dde65961b0a7fdfa96ea9753cee5ecf1",
   "configuration": "Debug",
   "local_includes": {
     "src/anim/animation_clip.h": [
@@ -195,6 +195,7 @@
       "src/bethesda/navigation_world.h"
     ],
     "src/bethesda/navigation_world.h": [
+      "src/bethesda/tes3_content.h",
       "src/import/bethesda/fallout_records.h",
       "src/import/cell_residency_planner.h",
       "src/import/imported_scene.h",
@@ -250,7 +251,8 @@
       "src/bethesda/save_game.h"
     ],
     "src/bethesda/save_game.h": [
-      "src/bethesda/runtime_ids.h"
+      "src/bethesda/runtime_ids.h",
+      "src/bethesda/runtime_world.h"
     ],
     "src/bethesda/scenario.cc": [
       "src/bethesda/scenario.h"
@@ -1403,46 +1405,6 @@
       "src/ui/ui_types.h",
       "src/ui/widget.h"
     ],
-    "src/ui/widgets/event_tracker_panel.cc": [
-      "src/ui/icon_atlas.h",
-      "src/ui/ui_draw_list.h",
-      "src/ui/widgets/event_tracker_panel.h",
-      "src/ui/widgets/image.h",
-      "src/ui/widgets/label.h",
-      "src/ui/widgets/panel.h"
-    ],
-    "src/ui/widgets/event_tracker_panel.h": [
-      "src/ui/font.h",
-      "src/ui/ui_types.h",
-      "src/ui/widget.h"
-    ],
-    "src/ui/widgets/faction_panel.cc": [
-      "src/ui/ui_draw_list.h",
-      "src/ui/widgets/button.h",
-      "src/ui/widgets/faction_panel.h",
-      "src/ui/widgets/label.h",
-      "src/ui/widgets/panel.h",
-      "src/ui/widgets/rich_text_view.h",
-      "src/ui/widgets/scroll_view.h"
-    ],
-    "src/ui/widgets/faction_panel.h": [
-      "src/ui/font.h",
-      "src/ui/ui_types.h",
-      "src/ui/widget.h"
-    ],
-    "src/ui/widgets/grid_picker_panel.cc": [
-      "src/ui/icon_atlas.h",
-      "src/ui/ui_draw_list.h",
-      "src/ui/widgets/grid_picker_panel.h",
-      "src/ui/widgets/label.h",
-      "src/ui/widgets/panel.h",
-      "src/ui/widgets/scroll_view.h"
-    ],
-    "src/ui/widgets/grid_picker_panel.h": [
-      "src/ui/font.h",
-      "src/ui/ui_types.h",
-      "src/ui/widget.h"
-    ],
     "src/ui/widgets/icon_button.cc": [
       "src/ui/widget.h",
       "src/ui/widgets/icon_button.h"
@@ -1518,18 +1480,6 @@
       "src/ui/ui_types.h",
       "src/ui/widget.h"
     ],
-    "src/ui/widgets/resource_bar_panel.cc": [
-      "src/ui/icon_atlas.h",
-      "src/ui/ui_draw_list.h",
-      "src/ui/widgets/label.h",
-      "src/ui/widgets/panel.h",
-      "src/ui/widgets/resource_bar_panel.h"
-    ],
-    "src/ui/widgets/resource_bar_panel.h": [
-      "src/ui/font.h",
-      "src/ui/ui_types.h",
-      "src/ui/widget.h"
-    ],
     "src/ui/widgets/rich_text_view.cc": [
       "src/ui/widgets/rich_text_view.h"
     ],
@@ -1546,20 +1496,6 @@
       "src/ui/widgets/scroll_view.h"
     ],
     "src/ui/widgets/scroll_view.h": [
-      "src/ui/ui_types.h",
-      "src/ui/widget.h"
-    ],
-    "src/ui/widgets/selection_inspector_panel.cc": [
-      "src/ui/icon_atlas.h",
-      "src/ui/ui_draw_list.h",
-      "src/ui/widgets/icon_button.h",
-      "src/ui/widgets/image.h",
-      "src/ui/widgets/label.h",
-      "src/ui/widgets/panel.h",
-      "src/ui/widgets/selection_inspector_panel.h"
-    ],
-    "src/ui/widgets/selection_inspector_panel.h": [
-      "src/ui/font.h",
       "src/ui/ui_types.h",
       "src/ui/widget.h"
     ],

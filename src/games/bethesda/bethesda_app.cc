@@ -627,6 +627,19 @@ void restoreRuntimeAiState(
     if (state.scriptedMoveRevision != 0u) actor.wanders = state.scriptedMoveActive;
 }
 
+void bindTes3InteriorPathgrid(ActorNavigationWorld& navigation,
+    const odai::bethesda::Tes3ContentStore* content, const importer::CellCoord& cell,
+    const std::string& cellName) {
+    if (!content) return;
+    const auto* record = content->findRecord("PGRD", cellName);
+    if (!record) return;
+    std::vector<odai::bethesda::Tes3PathgridPoint> points;
+    std::string error;
+    if (odai::bethesda::decodeTes3Pathgrid(*record, points, error))
+        navigation.addPathgridCell(cell, std::move(points));
+    else VOX_LOGW("tes3") << "pathgrid " << cellName << ": " << error;
+}
+
 }  // namespace
 
 float BethesdaApp::verticalFovDegreesFor(float horizontalFovDegrees, float aspectRatio) {
@@ -911,35 +924,12 @@ bool BethesdaApp::loadScene(
 }
 
 int BethesdaApp::findUsableDoor() const {
-    // Near, and roughly in front. Both matter: a doorway you have walked past
-    // should not keep offering itself, and Fallout's doors come in pairs close
-    // enough that distance alone picks the wrong one.
-    constexpr float kMaxDoorDistance = 260.0f;   // ~3.7 m at Bethesda scale
-    constexpr float kMinFacingDot = 0.35f;
-    const float yawRadians = m_yawDegrees * (kPi / 180.0f);
-    const float forwardX = std::cos(yawRadians);
-    const float forwardZ = std::sin(yawRadians);
     const odai::math::Vector3 query = thirdPersonPlayerShowcase()
         ? bethesdaPlayerEyePosition()
         : odai::math::Vector3{m_cameraX, m_cameraY, m_cameraZ};
-    int best = -1;
-    float bestDistanceSquared = kMaxDoorDistance * kMaxDoorDistance;
-    for (std::size_t i = 0; i < m_doors.size(); ++i) {
-        const float dx = m_doors[i].position[0] - query.x;
-        const float dz = m_doors[i].position[2] - query.z;
-        const float dy = m_doors[i].position[1] - query.y;
-        const float distanceSquared = (dx * dx) + (dy * dy) + (dz * dz);
-        if (distanceSquared > bestDistanceSquared) {
-            continue;
-        }
-        const float horizontal = std::sqrt((dx * dx) + (dz * dz));
-        if (horizontal > 1e-3f && (((dx / horizontal) * forwardX) + ((dz / horizontal) * forwardZ)) < kMinFacingDot) {
-            continue;
-        }
-        best = static_cast<int>(i);
-        bestDistanceSquared = distanceSquared;
-    }
-    return best;
+    const float eye[3] = {query.x, query.y, query.z};
+    return findDoorInReach(m_doors, eye, m_yawDegrees * (kPi / 180.0f),
+        m_pitchDegrees * (kPi / 180.0f));
 }
 
 int BethesdaApp::findLootableActorInReach() const {
@@ -1009,7 +999,7 @@ bool BethesdaApp::configureGoldenClawPuzzleForCurrentSpace(std::string& outError
         registerCachedBethesdaCollision();
     }
     m_goldenClawPuzzle.reset();
-    if (!m_bethesdaSessionConfigured || m_streamer == nullptr ||
+    if (!m_streamIsSkyrim || !m_bethesdaSessionConfigured || m_streamer == nullptr ||
         !m_interiorStarted || m_currentInteriorEditorId.empty()) {
         outError.clear();
         return true;
@@ -1481,6 +1471,26 @@ bool BethesdaApp::beginTes3Conversation(int actorIndex) {
     return true;
 }
 
+void BethesdaApp::syncTes3Conversation() {
+    if (!m_streamIsMorrowind || !m_bethesdaSessionConfigured || m_tes3DialogueActive) return;
+    const auto response = m_bethesdaSession.tes3().currentDialogueResponse();
+    if (!response.accepted) return;
+    const auto speaker = m_bethesdaSession.tes3().dialogue().actor.object;
+    for (std::size_t index = 0; index < m_actors.size(); ++index) {
+        auto& actor = m_actors[index];
+        const auto id = runtimeObjectIdForActor(actor);
+        if (!id || *id != speaker || actor.runtimeDead) continue;
+        if (auto* previous = talkingActor()) previous->talking = false;
+        m_talkingActor = static_cast<int>(index);
+        m_tes3DialogueActive = true;
+        m_bethesdaDialogueActive = false;
+        actor.talking = true;
+        rebuildTes3ConversationTree(actor, response);
+        syncTes3JournalPanel();
+        return;
+    }
+}
+
 void BethesdaApp::rebuildTes3ConversationTree(
     SkinnedActor& actor, const odai::bethesda::Tes3DialogueResponse& response) {
     actor.tree = {};
@@ -1501,7 +1511,6 @@ void BethesdaApp::rebuildTes3ConversationTree(
         !m_bethesdaSession.tes3().dialogue().messageBoxText.empty();
     if (!awaitingResultChoice) {
         for (const std::string& topic : m_bethesdaSession.tes3DialogueTopics(true)) {
-            if (m_tes3DialogueActions.size() >= 8u) break;
             node.choices.push_back({topic, node.id, {}, {}});
             m_tes3DialogueActions.push_back(
                 {Tes3DialogueActionKind::Topic, topic, 0});
@@ -1513,6 +1522,7 @@ void BethesdaApp::rebuildTes3ConversationTree(
     actor.tree.nodes.emplace(node.id, std::move(node));
     actor.runtime.begin(actor.tree, actor.context);
     m_dialogueChoice = 0;
+    m_dialogueTextScroll = 0;
     m_dialogueChoiceNodeId.clear();
 }
 
@@ -1620,7 +1630,7 @@ int BethesdaApp::findBethesdaDialogueActorInReach(
 }
 
 int BethesdaApp::findTes3DialogueActorInReach(
-    const float cameraPosition[3], float cameraYawRadians) const {
+    const float cameraPosition[3], float cameraYawRadians, float cameraPitchRadians) const {
     if (!m_bethesdaSessionConfigured || !m_streamIsMorrowind ||
         m_bethesdaSession.tes3().content() == nullptr) return -1;
     int best = -1;
@@ -1628,7 +1638,7 @@ int BethesdaApp::findTes3DialogueActorInReach(
     for (std::size_t index = 0u; index < m_actors.size(); ++index) {
         const SkinnedActor& actor = m_actors[index];
         if (!actor.placed || actor.runtimeDead ||
-            !actorIsInReach(actor, cameraPosition, cameraYawRadians)) continue;
+            !actorIsInReach(actor, cameraPosition, cameraYawRadians, cameraPitchRadians)) continue;
         const auto& content = m_bethesdaSession.tes3().content();
         if (content->findActor("NPC_", actor.name) == nullptr &&
             content->findActor("CREA", actor.name) == nullptr) continue;
@@ -1859,11 +1869,19 @@ void BethesdaApp::rebuildStreamDoors() {
 }
 
 bool BethesdaApp::completeDoorTransition(
-    const importer::ImportedSceneDoor& door, std::string& outError) {
+    const importer::ImportedSceneDoor& door, std::string& outError,
+    bool preserveSavedController) {
     outError.clear();
     if (m_streamer == nullptr) {
         outError = "no active streamed session";
         return false;
+    }
+
+    odai::bethesda::RuntimeSpaceState previousPlayerSpace;
+    odai::bethesda::RuntimeTransform previousPlayerTransform;
+    if (const auto* player = m_bethesdaSession.world().find(m_bethesdaSession.playerObject())) {
+        previousPlayerSpace = player->currentSpace;
+        previousPlayerTransform = player->transform;
     }
 
     if (door.targetKind == importer::ImportedSceneDoorTargetKind::Interior) {
@@ -1945,6 +1963,9 @@ bool BethesdaApp::completeDoorTransition(
         if (interior.navMeshes.empty() && (m_streamIsMorrowind || m_streamIsOblivion)) {
             m_actorNavigation.addGeneratedCell(collisionCell, scene);
         }
+        if (m_streamIsMorrowind)
+            bindTes3InteriorPathgrid(m_actorNavigation, m_bethesdaSession.tes3().content().get(),
+                collisionCell, door.targetCellEditorId);
         m_actorNavigation.setResidentDoors({});
         if (m_bethesdaSessionConfigured) cacheBethesdaCollisionCell(collisionCell, scene);
         m_doors = scene.doors;
@@ -2053,7 +2074,7 @@ bool BethesdaApp::completeDoorTransition(
     m_yawDegrees = door.arrivalYawDegrees;
     m_pitchDegrees = 0.0f;
     m_walkMode = true;
-    if (m_bethesdaPlayerControllerRegistered) {
+    if (m_bethesdaPlayerControllerRegistered && !preserveSavedController) {
         relocateBethesdaPlayerControllerToCamera();
     }
 
@@ -2066,7 +2087,23 @@ bool BethesdaApp::completeDoorTransition(
         m_streamer->waitIdle();
         m_streamer->update(m_renderer, fallout, zero);
     }
+    if (m_streamIsMorrowind && !preserveSavedController) {
+        odai::bethesda::RuntimeSpaceState destinationSpace;
+        if (runtimeSpaceForPosition(door.arrivalPosition, destinationSpace)) {
+            odai::bethesda::RuntimeTransform destinationPlayer;
+            for (int axis = 0; axis < 3; ++axis) destinationPlayer.position[axis] = door.arrivalPosition[axis];
+            destinationPlayer.rotationRadians[1] = door.arrivalYawDegrees * (kPi / 180.0f);
+            const auto followers = m_bethesdaSession.transferTes3PlayerFollowers(previousPlayerSpace,
+                previousPlayerTransform, destinationSpace, destinationPlayer);
+            if (followers != 0) VOX_LOGI("tes3") << "followers through door: " << followers;
+        }
+    }
     reloadActorsForCurrentSpace();
+    if (m_streamIsMorrowind && !preserveSavedController &&
+        !reloadMorrowindActorsForCurrentSpace()) {
+        outError = "could not populate destination Morrowind actors";
+        return false;
+    }
     VOX_LOGI("bethesda") << "door transition complete: "
                          << (m_interiorStarted ? m_currentInteriorEditorId
                                                : m_streamWorldspace);
@@ -2755,6 +2792,26 @@ bool BethesdaApp::runtimeSpaceForPosition(
     odai::bethesda::RuntimeSpaceState& outSpace) const {
     outSpace = {};
     if (m_streamer == nullptr || m_streamLoadOrder.empty()) return false;
+    if (m_streamIsMorrowind) {
+        if (m_interiorStarted) {
+            outSpace.kind = odai::bethesda::RuntimeSpaceKind::Interior;
+            outSpace.cell = odai::bethesda::makeTes3RecordKey("CELL", m_currentInteriorEditorId);
+            return outSpace.cell.valid();
+        }
+        const float cellSize = m_streamer->cellWorldSize();
+        if (cellSize <= 0.0f) return false;
+        outSpace.kind = odai::bethesda::RuntimeSpaceKind::Exterior;
+        // Preserve the world identity used by streamed TES3 references.
+        outSpace.worldspace = odai::bethesda::makeTes3RecordKey("WRLD", "vardenfell");
+        outSpace.gridX = static_cast<std::int32_t>(std::floor(enginePosition[0] / cellSize));
+        outSpace.gridZ = static_cast<std::int32_t>(std::floor(-enginePosition[2] / cellSize));
+        const auto content = m_bethesdaSession.tes3().content();
+        if (content != nullptr) {
+            const auto cell = content->findExteriorCell(outSpace.gridX, outSpace.gridZ);
+            if (cell != nullptr) outSpace.cell = cell->record;
+        }
+        return true;
+    }
     std::string error;
     if (m_interiorStarted) {
         const std::uint32_t cellFormId =
@@ -2795,6 +2852,15 @@ bool BethesdaApp::runtimeSpaceForPosition(
 bool BethesdaApp::runtimeSpaceIsResident(
     const odai::bethesda::RuntimeSpaceState& space) const {
     if (m_streamer == nullptr || m_streamLoadOrder.empty()) return false;
+    if (m_streamIsMorrowind) {
+        if (space.kind == odai::bethesda::RuntimeSpaceKind::Interior) {
+            return m_interiorStarted && space.cell ==
+                odai::bethesda::makeTes3RecordKey("CELL", m_currentInteriorEditorId);
+        }
+        return !m_interiorStarted && space.kind == odai::bethesda::RuntimeSpaceKind::Exterior &&
+            space.worldspace == odai::bethesda::makeTes3RecordKey("WRLD", "vardenfell") &&
+            m_streamer->isExteriorCellResident(m_streamer->currentWorldspaceFormId(), space.gridX, space.gridZ);
+    }
     std::string error;
     if (space.kind == odai::bethesda::RuntimeSpaceKind::Interior) {
         if (!m_interiorStarted || !space.cell.valid()) return false;
@@ -3781,6 +3847,12 @@ bool BethesdaApp::onInit() {
         journalFontPath("assets/fonts/LiberationSerif-Italic.ttf",
                         "/usr/share/fonts/liberation-serif-fonts/LiberationSerif-Italic.ttf"),
         kJournalTextSize);
+    (void)loadJournalFace(m_tes3DialogueFont,
+        journalFontPath("assets/fonts/LiberationSerif-Regular.ttf",
+                        "/usr/share/fonts/liberation-serif-fonts/LiberationSerif-Regular.ttf"), 18.0f);
+    (void)loadJournalFace(m_tes3DialogueBoldFont,
+        journalFontPath("assets/fonts/LiberationSerif-Bold.ttf",
+                        "/usr/share/fonts/liberation-serif-fonts/LiberationSerif-Bold.ttf"), 20.0f);
     const ui::Font* journalRegularFace = journalRegular ? &m_tes3JournalFont : &m_uiFont;
     const ui::Font* journalBoldFace = journalBold ? &m_tes3JournalBoldFont
         : (m_uiFontBold.valid() ? &m_uiFontBold : journalRegularFace);
@@ -7765,6 +7837,40 @@ bool BethesdaApp::initStreaming() {
             }
         }
     }
+    // Explicit scene previews import their requested space first; the validated
+    // gameplay load then uses the same scene transition as an in-game reload.
+    if (m_streamIsMorrowind && !m_gameplayLoadPath.empty() && !m_explicitStart) {
+        odai::bethesda::OdaiPlayerStart start;
+        odai::bethesda::SaveLoadReport report;
+        if (!odai::bethesda::readOdaiPlayerStart(m_gameplayLoadPath,
+                odai::bethesda::ObjectId::persistent(
+                    odai::bethesda::makeTes3RecordKey("NPC_", "player")),
+                start, report, error)) {
+            VOX_LOGE("save") << "could not select saved player scene: " << error;
+            return false;
+        }
+        if ((start.space.kind == odai::bethesda::RuntimeSpaceKind::Interior &&
+             start.space.cell.kind == odai::bethesda::RecordKeyKind::Tes3Named) ||
+            (start.space.kind == odai::bethesda::RuntimeSpaceKind::Exterior &&
+             start.space.worldspace == odai::bethesda::makeTes3RecordKey("WRLD", "vardenfell"))) {
+            TraversalState state;
+            state.interior = start.space.kind == odai::bethesda::RuntimeSpaceKind::Interior;
+            state.worldspaceEditorId = "Vvardenfell";
+            state.interiorEditorId = state.interior ? start.space.cell.textId : std::string{};
+            for (int axis = 0; axis < 3; ++axis)
+                state.position[axis] = static_cast<float>(start.transform.position[axis]);
+            if (start.feetOrigin) state.position[1] += kEyeHeightUnits;
+            state.yawDegrees = start.transform.rotationRadians[1] * (180.0f / kPi);
+            state.pitchDegrees = start.transform.rotationRadians[0] * (180.0f / kPi);
+            state.timeOfDayHours = m_timeOfDayHours;
+            state.loadOrderFingerprint = m_loadOrderFingerprint;
+            if (!state.worldspaceEditorId.empty()) m_streamWorldspace = state.worldspaceEditorId;
+            m_startInsideInterior = state.interiorEditorId;
+            m_resumeState = std::move(state);
+            VOX_LOGI("save") << "selected gameplay-save scene: "
+                             << (m_resumeState->interior ? m_startInsideInterior : m_streamWorldspace);
+        }
+    }
     // A new Morrowind game begins in the prison ship. Explicit preview starts,
     // traversal resumes, and gameplay-save loads retain their requested space.
     m_tes3FreshGame = m_streamIsMorrowind && !m_explicitStart &&
@@ -7974,6 +8080,7 @@ bool BethesdaApp::initStreaming() {
             m_streamDoorsByCell[cell] = scene.doors;
             rebuildStreamDoors();
             if (m_streamIsSkyrim) m_skyrimActorResidencyDirty = true;
+            if (m_streamIsMorrowind) m_tes3ActorResidencyDirty = true;
             if (m_whiterunReferenceShowcase) {
                 for (const importer::ImportedSceneInstance& instance : scene.instances) {
                     const std::string path = toLowerAscii(instance.modelPath);
@@ -8028,6 +8135,7 @@ bool BethesdaApp::initStreaming() {
                 rebuildStreamDoors();
             }
             if (m_streamIsSkyrim) m_skyrimActorResidencyDirty = true;
+            if (m_streamIsMorrowind) m_tes3ActorResidencyDirty = true;
         });
     m_streamAmbientEmittersByCell.clear();
     m_streamer->setAmbientEmitterCallbacks(
@@ -8226,6 +8334,9 @@ bool BethesdaApp::initStreaming() {
         if (interior.navMeshes.empty() && (m_streamIsMorrowind || m_streamIsOblivion)) {
             m_actorNavigation.addGeneratedCell(interiorCell, interiorScene);
         }
+        if (m_streamIsMorrowind)
+            bindTes3InteriorPathgrid(m_actorNavigation, m_bethesdaSession.tes3().content().get(),
+                interiorCell, m_startInsideInterior);
         m_actorNavigation.setResidentDoors({});
         m_doors = interiorScene.doors;
         m_currentInteriorEditorId = m_startInsideInterior;
@@ -9587,6 +9698,13 @@ void BethesdaApp::updateStreaming(float deltaSeconds) {
         reloadActorsForCurrentSpace();
     }
 
+    if (m_streamIsMorrowind && m_tes3ActorResidencyDirty &&
+        m_streamer->stats().residency.loadingCount == 0u &&
+        m_doorTransitionPhase == DoorTransitionPhase::None &&
+        talkingActor() == nullptr && m_bethesdaSessionConfigured) {
+        (void)reloadMorrowindActorsForCurrentSpace();
+    }
+
     // Once, after the first ring has settled.
     if (!m_collisionSelfTestDone && std::getenv("ODAI_FNV_COLLISION_TEST") != nullptr &&
         m_streamer->stats().residency.loadingCount == 0u &&
@@ -9695,6 +9813,32 @@ void BethesdaApp::onTick(float deltaSeconds) {
                     }
                     m_meleeAttackPending = false;
                 });
+        if (m_streamIsMorrowind && std::getenv("ODAI_TES3_OPENING_TRACE") != nullptr) {
+            static std::uint64_t lastTraceBucket = ~std::uint64_t{0};
+            const auto tick = m_bethesdaSession.clock().tick();
+            if (tick / 120u != lastTraceBucket) {
+                lastTraceBucket = tick / 120u;
+                VOX_LOGI("tes3-opening") << "tick=" << tick
+                    << " controls=" << tes3ControlEnabled("playercontrols")
+                    << " menu=" << m_tes3CharacterMenu
+                    << " prompt=" << tes3MessageBoxOpen();
+                for (const auto& [id, thread] : m_bethesdaSession.tes3().scripts().threads()) {
+                    if (thread.program != "chargenwalknpc") continue;
+                    const auto state = thread.locals.find("state");
+                    const auto* guard = m_bethesdaSession.world().find(thread.owner);
+                    VOX_LOGI("tes3-opening") << "guard thread=" << id
+                        << " state=" << (state == thread.locals.end() ? -999.0 : state->second.number);
+                    if (guard && guard->aiState) {
+                        const auto& ai = *guard->aiState;
+                        VOX_LOGI("tes3-opening") << "guard pos=" << guard->transform.position[0]
+                            << "," << guard->transform.position[1] << "," << guard->transform.position[2]
+                            << " target=" << ai.wanderTarget[0] << "," << ai.wanderTarget[1] << "," << ai.wanderTarget[2]
+                            << " revision=" << ai.scriptedMoveRevision
+                            << " moving=" << ai.scriptedMoveActive << " arrived=" << ai.scriptedMoveArrived;
+                    }
+                }
+            }
+        }
         if (m_streamIsMorrowind) {
             for (const auto& id : m_bethesdaSession.takeTes3DoorActivations()) {
                 const auto* object = m_bethesdaSession.world().find(id);
@@ -9732,7 +9876,29 @@ void BethesdaApp::onTick(float deltaSeconds) {
         // multi-second hitch loop. Stream cell callbacks above are the sole
         // presentation-residency authority.
         (void)m_renderer.applyRuntimeRenderDeltas(sessionStep.renderDeltas);
-        if (m_streamIsMorrowind) syncDroppedItemPresentation();
+        if (m_streamIsMorrowind) {
+            syncDroppedItemPresentation();
+            // Enable on an unloaded reference has no world/render delta yet.
+            // Materialize newly enabled nearby actors after dialogue closes.
+            const auto content = m_bethesdaSession.tes3().content();
+            if (content) for (const auto& [id, override] : m_bethesdaSession.tes3().referenceOverrides()) {
+                if (!override.enabled.value_or(false) || override.deleted ||
+                    std::any_of(m_actors.begin(), m_actors.end(), [&](const auto& actor) { return actor.runtimeObjectId == id; })) continue;
+                const auto reference = content->references().find(id);
+                if (reference == content->references().end() || reference->second.deleted ||
+                    !reference->second.hasTransform || !content->actors().contains(reference->second.base)) continue;
+                const auto* runtime = m_bethesdaSession.world().find(id);
+                if (runtime && !runtime->enabled) continue;
+                if (runtime && runtime->currentSpace.kind != odai::bethesda::RuntimeSpaceKind::Unknown) {
+                    if (!runtimeSpaceIsResident(runtime->currentSpace)) continue;
+                } else if (m_interiorStarted ? (!reference->second.interior || reference->second.cell !=
+                    odai::bethesda::makeTes3RecordKey("CELL", m_currentInteriorEditorId)) : reference->second.interior) continue;
+                const float x = runtime ? static_cast<float>(runtime->transform.position[0]) : reference->second.position[0];
+                const float z = runtime ? static_cast<float>(runtime->transform.position[2]) : -reference->second.position[1];
+                const float dx = x - m_cameraX, dz = z - m_cameraZ;
+                if (dx * dx + dz * dz <= 7000.0f * 7000.0f) m_tes3ActorResidencyDirty = true;
+            }
+        }
         for (const std::string& diagnostic : sessionStep.diagnostics) {
             VOX_LOGW("runtime") << diagnostic;
         }
@@ -9799,6 +9965,7 @@ void BethesdaApp::onTick(float deltaSeconds) {
     // Before anything reads input: the menu toggle decided here gates whether
     // camera movement runs at all this frame.
     pollNavInput(deltaSeconds);
+    syncTes3Conversation();
     updateTes3CharacterMenu();
     updateTes3MessageBox();
     updateTes3JournalInput();
@@ -10063,6 +10230,12 @@ void BethesdaApp::onTick(float deltaSeconds) {
     if (speaker != nullptr) {
         const auto choices = speaker->runtime.availableChoices();
         const auto choiceCount = static_cast<int>(choices.size());
+        if (m_streamIsMorrowind) {
+            if (m_nav.pressed(ui::UiNavAction::Left)) m_dialogueTextScroll -= 3;
+            if (m_nav.pressed(ui::UiNavAction::Right)) m_dialogueTextScroll += 3;
+            m_dialogueTextScroll -= static_cast<int>(m_uiInput.scrollDelta * 3.0f);
+            m_dialogueTextScroll = std::max(0, m_dialogueTextScroll);
+        }
         // A new node means a new set of replies; leaving the old index in
         // place would highlight an unrelated line, or one that no longer
         // exists.
@@ -10195,7 +10368,7 @@ void BethesdaApp::onTick(float deltaSeconds) {
     if (canActivateWorld && m_activationLootActor < 0) {
         m_activationActor = (m_bethesdaSessionConfigured && m_streamIsMorrowind)
             ? findTes3DialogueActorInReach(
-                  cameraPosition, m_yawDegrees * (kPi / 180.0f))
+                  cameraPosition, m_yawDegrees * (kPi / 180.0f), m_pitchDegrees * (kPi / 180.0f))
             : (m_bethesdaSessionConfigured && m_streamIsSkyrim)
             ? findBethesdaDialogueActorInReach(
                   cameraPosition, m_yawDegrees * (kPi / 180.0f))
@@ -10717,6 +10890,8 @@ static std::vector<std::pair<std::string, std::string>> tes3CharacterChoices(
     if (type.empty()) return choices;
     for (const auto& [key, record] : content.namedRecords()) {
         if (key.recordType != type) continue;
+        if ((type == "RACE" || type == "CLAS") &&
+            !odai::bethesda::tes3CharacterChoiceIsPlayable(record)) continue;
         const std::string label = tes3SubrecordText(record, "FNAM", content.encoding());
         if (!label.empty()) choices.emplace_back(label, record.id);
     }
@@ -11857,6 +12032,437 @@ bool BethesdaApp::loadScenarioQuestDefinitions(const odai::bethesda::ScenarioDef
     }
     return true;
 }
+bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
+    const auto content = m_bethesdaSession.tes3().content();
+    if (content == nullptr || m_streamer == nullptr) return false;
+    std::vector<odai::bethesda::ObjectId> previousActors;
+    for (const auto& actor : m_actors) {
+        m_renderer.setSkinnedActorVisible(actor.instanceSlot, false);
+        if (const auto id = runtimeObjectIdForActor(actor); id.has_value()) previousActors.push_back(*id);
+    }
+    m_talkingActor = -1;
+    m_activationActor = -1;
+    m_activationLootActor = -1;
+    // TES3 NPCs/creatures are FRMR attachments inside CELL records rather
+    // than the ACHR/ACRE records used by the later games. Publish actors at
+    // those exact transforms so activation and dynamic dialogue address the
+    // visible resident, not a second synthetic scan-order identity.
+    m_actors.clear();
+    constexpr float kTes3ActorProxyRadius = 7000.0f;
+    const std::string currentInteriorKey =
+        odai::bethesda::normalizeTes3Symbol(m_currentInteriorEditorId);
+    std::size_t scannedReferences = 0u;
+    std::size_t actorReferences = 0u;
+    std::size_t exteriorActorReferences = 0u;
+    float nearestActorDistanceSquared = std::numeric_limits<float>::max();
+    std::string nearestActorId;
+    for (const auto& [referenceId, reference] : content->references()) {
+        (void)referenceId;
+        // Content construction owns tens of thousands of references and
+        // runs before GameApp::run starts. Service the platform queue while
+        // selecting presentation actors so a close request during startup
+        // is not forced to wait for the whole catalog walk.
+        if ((++scannedReferences & 1023u) == 0u) {
+            glfwPollEvents();
+            if (m_window != nullptr && glfwWindowShouldClose(m_window)) {
+                VOX_LOGI("tes3") << "actor population canceled by window close";
+                return false;
+            }
+        }
+        if (reference.deleted || !reference.hasTransform) continue;
+        const auto* runtime = m_bethesdaSession.world().find(referenceId);
+        const auto override = m_bethesdaSession.tes3().referenceOverrides().find(referenceId);
+        if (override != m_bethesdaSession.tes3().referenceOverrides().end() && override->second.deleted) continue;
+        const bool enabled = runtime != nullptr ? runtime->enabled :
+            override != m_bethesdaSession.tes3().referenceOverrides().end() && override->second.enabled.has_value()
+                ? *override->second.enabled : reference.enabled;
+        if (!enabled) continue;
+        const auto definition = content->actors().find(reference.base);
+        if (definition == content->actors().end()) continue;
+        ++actorReferences;
+        const bool runtimeSpaceKnown = runtime != nullptr &&
+            runtime->currentSpace.kind != odai::bethesda::RuntimeSpaceKind::Unknown;
+        const auto& cell = runtimeSpaceKnown ? runtime->currentSpace.cell : reference.cell;
+        const std::string& cellId = cell.textId;
+        const bool exteriorCell = runtimeSpaceKnown
+            ? runtime->currentSpace.kind == odai::bethesda::RuntimeSpaceKind::Exterior
+            : !reference.interior;
+        if (m_interiorStarted) {
+            // Interior transforms are cell-local. Comparing them to the
+            // player's local coordinates without first matching the CELL
+            // made actors from every interior in Morrowind/TR look nearby:
+            // Almas Thirr alone queued 12,605 activation proxies.
+            if (exteriorCell || currentInteriorKey.empty() ||
+                odai::bethesda::normalizeTes3Symbol(cellId) != currentInteriorKey) {
+                continue;
+            }
+        } else if (!exteriorCell) {
+            // Exterior transforms are world-space and may legitimately
+            // cross a neighboring cell within the radius; interior-local
+            // coordinates must never enter that distance test.
+            continue;
+        }
+        ++exteriorActorReferences;
+        const float engineX = runtime != nullptr ? static_cast<float>(runtime->transform.position[0]) : reference.position[0];
+        const float engineY = runtime != nullptr ? static_cast<float>(runtime->transform.position[1]) : reference.position[2];
+        const float engineZ = runtime != nullptr ? static_cast<float>(runtime->transform.position[2]) : -reference.position[1];
+        const float dx = engineX - m_cameraX;
+        const float dz = engineZ - m_cameraZ;
+        const float distanceSquared = (dx * dx) + (dz * dz);
+        if (distanceSquared < nearestActorDistanceSquared) {
+            nearestActorDistanceSquared = distanceSquared;
+            nearestActorId = definition->second.id;
+        }
+        if (distanceSquared > kTes3ActorProxyRadius * kTes3ActorProxyRadius) continue;
+        SkinnedActor actor;
+        actor.name = definition->second.id;
+        actor.fullName = definition->second.name;
+        actor.runtimeObjectId = referenceId;
+        actor.position[0] = engineX;
+        actor.position[1] = engineY;
+        actor.position[2] = engineZ;
+        actor.yawRadians = runtime != nullptr ? runtime->transform.rotationRadians[1] : -reference.rotationRadians[2];
+        actor.standingHeightUnits = 120.0f;
+        actor.humanoid = !definition->second.creature;
+        actor.placed = true;
+        actor.renderVisible = true;
+        if (m_bethesdaSession.world().find(referenceId) == nullptr) {
+            odai::bethesda::RuntimeObject object;
+            object.id = referenceId;
+            object.base = definition->second.record;
+            object.kind = odai::bethesda::RuntimeObjectKind::Actor;
+            object.transform.position = {engineX, engineY, engineZ};
+            object.transform.rotationRadians[1] = actor.yawRadians;
+            object.enabled = true;
+            object.persistent = true;
+            object.interior = reference.interior;
+            object.actorValues.emplace();
+            object.actorValues->health = definition->second.health;
+            object.actorValues->magicka = definition->second.magicka;
+            object.actorValues->stamina = definition->second.fatigue;
+            object.actorValues->maxHealth = definition->second.health;
+            object.actorValues->maxMagicka = definition->second.magicka;
+            object.actorValues->maxStamina = definition->second.fatigue;
+            for (const auto& [item, count] : definition->second.inventory) {
+                object.inventory.push_back({item, count, false});
+            }
+            const float enginePosition[3] = {engineX, engineY, engineZ};
+            odai::bethesda::RuntimeSpaceState space;
+            if (runtimeSpaceForPosition(enginePosition, space)) {
+                object.originSpace = space;
+                object.currentSpace = std::move(space);
+            }
+            std::string runtimeError;
+            if (!m_bethesdaSession.world().addInitialObject(
+                    std::move(object), runtimeError)) {
+                VOX_LOGW("tes3") << "could not register placed actor "
+                                  << actor.name << ": " << runtimeError;
+                actor.runtimeObjectId = {};
+            }
+        }
+        m_actors.push_back(std::move(actor));
+    }
+    std::sort(m_actors.begin(), m_actors.end(), [&](const SkinnedActor& left,
+                                                    const SkinnedActor& right) {
+        const float ldx = left.position[0] - m_cameraX;
+        const float ldz = left.position[2] - m_cameraZ;
+        const float rdx = right.position[0] - m_cameraX;
+        const float rdz = right.position[2] - m_cameraZ;
+        return (ldx * ldx) + (ldz * ldz) < (rdx * rdx) + (rdz * rdz);
+    });
+    std::uint32_t nextSlot = kFirstCrowdSkinnedInstance;
+    std::size_t builtActors = 0u;
+    std::unordered_map<std::string, anim::AnimationClip> idleBySkeleton;
+    std::unordered_set<std::string> unavailableIdleSkeletons;
+    struct CachedWalk {
+        anim::AnimationClip clip;
+        float speedUnitsPerSecond = 0.0f;
+    };
+    std::unordered_map<std::string, CachedWalk> walkBySkeleton;
+    std::unordered_set<std::string> unavailableWalkSkeletons;
+    std::size_t actorBuildCount = 0u;
+    for (SkinnedActor& actor : m_actors) {
+        if ((actorBuildCount++ & 3u) == 0u) {
+            glfwPollEvents();
+            if (m_window != nullptr && glfwWindowShouldClose(m_window)) {
+                VOX_LOGI("tes3") << "actor assembly canceled by window close";
+                return false;
+            }
+        }
+        const std::uint32_t actorSlotLimit = thirdPersonPlayerShowcase()
+            ? kFirstPersonWeaponInstance : render::kMaxSkinnedInstances;
+        if (nextSlot >= actorSlotLimit) break;
+        const odai::bethesda::Tes3ActorDefinition* definition =
+            content->findActor("NPC_", actor.name);
+        if (definition == nullptr) definition = content->findActor("CREA", actor.name);
+        if (definition == nullptr) continue;
+        std::string skeleton;
+        std::vector<std::string> parts;
+        std::vector<std::string> rigidAttachmentBones;
+        std::string why;
+        if (!tes3ActorGeometry(
+                *content, *definition, skeleton, parts,
+                rigidAttachmentBones, why)) {
+            VOX_LOGW("tes3") << "actor " << actor.name
+                              << " remains activation-only: " << why;
+            continue;
+        }
+        const char* requestedTrace = std::getenv("ODAI_TES3_ACTOR_TRACE");
+        const bool traceActor = requestedTrace != nullptr &&
+            toLowerAscii(requestedTrace) == toLowerAscii(actor.name);
+        if (traceActor) {
+            const odai::bethesda::Tes3NamedRecord* source = content->findRecord(
+                definition->creature ? "CREA" : "NPC_", definition->id);
+            VOX_LOGI("tes3") << "actor trace " << actor.name
+                              << ": position=(" << actor.position[0] << ", "
+                              << actor.position[1] << ", " << actor.position[2]
+                              << ") skeleton=" << skeleton << " explicitModel="
+                              << (source != nullptr
+                                      ? tes3SubrecordText(
+                                            *source, "MODL", content->encoding())
+                                      : std::string());
+            for (std::size_t part = 0u; part < parts.size(); ++part) {
+                VOX_LOGI("tes3") << "actor trace " << actor.name << " part["
+                                  << part << "]=" << parts[part];
+            }
+            if (const char* requestedPart =
+                    std::getenv("ODAI_TES3_ACTOR_PART_FILTER")) {
+                const std::string wantedPart = toLowerAscii(requestedPart);
+                // Rebuild both arrays together: their indices are the
+                // authored BODY-slot association.
+                std::vector<std::string> filteredParts;
+                std::vector<std::string> filteredAttachments;
+                for (std::size_t part = 0u; part < parts.size(); ++part) {
+                    if (toLowerAscii(parts[part]).find(wantedPart) ==
+                        std::string::npos) {
+                        continue;
+                    }
+                    filteredParts.push_back(parts[part]);
+                    filteredAttachments.push_back(rigidAttachmentBones[part]);
+                }
+                parts = std::move(filteredParts);
+                rigidAttachmentBones = std::move(filteredAttachments);
+                VOX_LOGI("tes3") << "actor trace " << actor.name
+                                  << ": retained " << parts.size()
+                                  << " matching part(s) for diagnostic capture";
+            }
+        }
+        if (!buildSkinnedActor(
+                m_streamer->assets(), skeleton, parts, actor.character,
+                actor.textures, actor.draws, why, &rigidAttachmentBones)) {
+            VOX_LOGW("tes3") << "actor " << actor.name
+                              << " remains activation-only: " << why;
+            continue;
+        }
+        if (traceActor && std::getenv("ODAI_TES3_ACTOR_VERBOSE") != nullptr) {
+            std::vector<odai::math::Matrix4> bindPose;
+            importer::bethesda::computeFalloutBindPose(actor.character, bindPose);
+            for (std::size_t partIndex = 0u;
+                 partIndex < actor.character.parts.size(); ++partIndex) {
+                const importer::bethesda::FalloutCharacterPart& part =
+                    actor.character.parts[partIndex];
+                float minimum[3] = {
+                    std::numeric_limits<float>::max(),
+                    std::numeric_limits<float>::max(),
+                    std::numeric_limits<float>::max()};
+                float maximum[3] = {
+                    std::numeric_limits<float>::lowest(),
+                    std::numeric_limits<float>::lowest(),
+                    std::numeric_limits<float>::lowest()};
+                for (std::uint32_t offset = 0u; offset < part.indexCount; ++offset) {
+                    const std::size_t indexOffset =
+                        static_cast<std::size_t>(part.firstIndex) + offset;
+                    if (indexOffset >= actor.character.indices.size()) break;
+                    const std::uint32_t vertexIndex = actor.character.indices[indexOffset];
+                    if (vertexIndex >= actor.character.vertices.size()) continue;
+                    const auto& vertex = actor.character.vertices[vertexIndex];
+                    odai::math::Vector4 posed{0.0f, 0.0f, 0.0f, 0.0f};
+                    float totalWeight = 0.0f;
+                    for (int influence = 0; influence < 4; ++influence) {
+                        const float weight = vertex.boneWeights[influence];
+                        const std::size_t bone = vertex.boneIndices[influence];
+                        if (weight <= 0.0f || bone >= bindPose.size()) continue;
+                        const odai::math::Vector4 transformed = bindPose[bone] *
+                            odai::math::Vector4{
+                                vertex.position[0], vertex.position[1],
+                                vertex.position[2], 1.0f};
+                        posed.x += transformed.x * weight;
+                        posed.y += transformed.y * weight;
+                        posed.z += transformed.z * weight;
+                        totalWeight += weight;
+                    }
+                    if (totalWeight <= 1e-6f) {
+                        posed = {vertex.position[0], vertex.position[1],
+                                 vertex.position[2], 1.0f};
+                    }
+                    minimum[0] = std::min(minimum[0], posed.x);
+                    minimum[1] = std::min(minimum[1], posed.y);
+                    minimum[2] = std::min(minimum[2], posed.z);
+                    maximum[0] = std::max(maximum[0], posed.x);
+                    maximum[1] = std::max(maximum[1], posed.y);
+                    maximum[2] = std::max(maximum[2], posed.z);
+                }
+                VOX_LOGI("tes3")
+                    << "actor trace " << actor.name << " boundPart[" << partIndex
+                    << "] source=" << part.sourcePath << " shape=" << part.name
+                    << " bounds=(" << minimum[0] << ".." << maximum[0] << ", "
+                    << minimum[1] << ".." << maximum[1] << ", "
+                    << minimum[2] << ".." << maximum[2] << ") texture="
+                    << part.diffuseTexturePath;
+            }
+        }
+        actor.instanceSlot = nextSlot++;
+        actor.standingHeightUnits = actorStandingHeight(actor.character);
+        findActorHeadAnchor(
+            actor.character, actor.headAnchorBone, actor.headAnchorLocal,
+            actor.headHeightUnits);
+        actor.sampler.bindSkeleton(
+            actor.character.skeleton, actor.character.inverseBindMatrices);
+        std::string idleWhy;
+        const std::string idleKey = toLowerAscii(skeleton);
+        if (const auto idle = idleBySkeleton.find(idleKey);
+            idle != idleBySkeleton.end()) {
+            actor.idleClip = idle->second;
+        } else if (!unavailableIdleSkeletons.contains(idleKey)) {
+            if (loadActorIdleClip(
+                    m_streamer->assets(), skeleton, actor.character.skeleton,
+                    builtActors, actor.idleClip, idleWhy)) {
+                idleBySkeleton.emplace(idleKey, actor.idleClip);
+            } else {
+                unavailableIdleSkeletons.insert(idleKey);
+            }
+        }
+        if (const auto walk = walkBySkeleton.find(idleKey);
+            walk != walkBySkeleton.end()) {
+            actor.walkClip = walk->second.clip;
+            actor.walkSpeedUnitsPerSecond = walk->second.speedUnitsPerSecond;
+        } else if (!unavailableWalkSkeletons.contains(idleKey)) {
+            CachedWalk walk;
+            std::string walkWhy;
+            if (loadActorWalkClip(
+                    m_streamer->assets(), skeleton, actor.character.skeleton,
+                    false, walk.clip, walk.speedUnitsPerSecond, walkWhy)) {
+                actor.walkClip = walk.clip;
+                actor.walkSpeedUnitsPerSecond = walk.speedUnitsPerSecond;
+                walkBySkeleton.emplace(idleKey, std::move(walk));
+            } else {
+                unavailableWalkSkeletons.insert(idleKey);
+            }
+        }
+        actor.wanders = !actor.walkClip.tracks.empty() &&
+            actor.walkSpeedUnitsPerSecond > 1.0f;
+        for (int axis = 0; axis < 3; ++axis) {
+            actor.wanderOrigin[axis] = actor.position[axis];
+            actor.wanderTarget[axis] = actor.position[axis];
+        }
+        actor.wanderRng = 0x9e3779b9u ^
+            (static_cast<std::uint32_t>(builtActors + 1u) * 2654435761u);
+        actor.wanderPauseSeconds =
+            static_cast<float>(builtActors % 7u) * 0.9f;
+        if (traceActor && std::getenv("ODAI_TES3_ACTOR_VERBOSE") != nullptr &&
+            !actor.idleClip.tracks.empty()) {
+            for (const float sampleTime : {0.0f, 0.65f, 1.3f, 1.95f}) {
+                std::vector<odai::math::Matrix4> sampledPose;
+                actor.sampler.sample(
+                    actor.character.skeleton, actor.idleClip, sampleTime, sampledPose);
+                float minimum[3] = {
+                    std::numeric_limits<float>::max(),
+                    std::numeric_limits<float>::max(),
+                    std::numeric_limits<float>::max()};
+                float maximum[3] = {
+                    std::numeric_limits<float>::lowest(),
+                    std::numeric_limits<float>::lowest(),
+                    std::numeric_limits<float>::lowest()};
+                for (const auto& vertex : actor.character.vertices) {
+                    odai::math::Vector4 posed{0.0f, 0.0f, 0.0f, 0.0f};
+                    float totalWeight = 0.0f;
+                    for (int influence = 0; influence < 4; ++influence) {
+                        const float weight = vertex.boneWeights[influence];
+                        const std::size_t bone = vertex.boneIndices[influence];
+                        if (weight <= 0.0f || bone >= sampledPose.size()) continue;
+                        const odai::math::Vector4 transformed = sampledPose[bone] *
+                            odai::math::Vector4{
+                                vertex.position[0], vertex.position[1],
+                                vertex.position[2], 1.0f};
+                        posed.x += transformed.x * weight;
+                        posed.y += transformed.y * weight;
+                        posed.z += transformed.z * weight;
+                        totalWeight += weight;
+                    }
+                    if (totalWeight <= 1e-6f) continue;
+                    minimum[0] = std::min(minimum[0], posed.x);
+                    minimum[1] = std::min(minimum[1], posed.y);
+                    minimum[2] = std::min(minimum[2], posed.z);
+                    maximum[0] = std::max(maximum[0], posed.x);
+                    maximum[1] = std::max(maximum[1], posed.y);
+                    maximum[2] = std::max(maximum[2], posed.z);
+                }
+                VOX_LOGI("tes3") << "actor trace " << actor.name
+                                  << " idle t=" << sampleTime << " bounds=("
+                                  << minimum[0] << ".." << maximum[0] << ", "
+                                  << minimum[1] << ".." << maximum[1] << ", "
+                                  << minimum[2] << ".." << maximum[2] << ")";
+            }
+            for (const char* boneName : {
+                     "Bip01 Pelvis", "Bip01 Spine1", "Bip01 Head",
+                     "Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 L Hand"}) {
+                const int boneIndex = actor.character.skeleton.findBone(boneName);
+                if (boneIndex < 0) continue;
+                const auto& bone = actor.character.skeleton.bones[
+                    static_cast<std::size_t>(boneIndex)];
+                const auto track = std::find_if(
+                    actor.idleClip.tracks.begin(), actor.idleClip.tracks.end(),
+                    [boneIndex](const anim::BoneTrack& candidate) {
+                        return candidate.boneIndex == boneIndex;
+                    });
+                VOX_LOGI("tes3") << "actor trace " << actor.name << " bone="
+                                  << boneName << " bindT=(" << bone.localTranslation.x
+                                  << ", " << bone.localTranslation.y << ", "
+                                  << bone.localTranslation.z << ") bindQ=("
+                                  << bone.localRotation.x << ", " << bone.localRotation.y
+                                  << ", " << bone.localRotation.z << ", "
+                                  << bone.localRotation.w << ") keys="
+                                  << (track != actor.idleClip.tracks.end()
+                                          ? track->rotationKeys.size()
+                                          : 0u);
+                if (track != actor.idleClip.tracks.end() &&
+                    !track->rotationKeys.empty()) {
+                    const auto& key = track->rotationKeys.front();
+                    VOX_LOGI("tes3") << "actor trace " << actor.name << " bone="
+                                      << boneName << " firstQ=(" << key.value.x << ", "
+                                      << key.value.y << ", " << key.value.z << ", "
+                                      << key.value.w << ")";
+                }
+            }
+        }
+        ++builtActors;
+        VOX_LOGI("tes3") << "  actor " << actor.name << " slot="
+                          << actor.instanceSlot << " verts="
+                          << actor.character.vertices.size() << " parts="
+                          << actor.character.parts.size();
+    }
+    if (!m_balmoraSkyrimPlayerShowcase &&
+        !addSkyrimGuardsToBalmora(nextSlot)) return false;
+    arrangeActorParadeIfRequested();
+    queueActorUploads();
+    VOX_LOGI("tes3") << "bound " << m_actors.size()
+                      << " nearby FRMR actor(s) for activation/dialogue; built "
+                      << builtActors << " visible actor(s); actor refs="
+                      << actorReferences << " exterior=" << exteriorActorReferences
+                      << " nearest=" << (nearestActorId.empty() ? "<none>" : nearestActorId)
+                      << " distance="
+                      << (nearestActorId.empty()
+                              ? -1.0f
+                              : std::sqrt(nearestActorDistanceSquared));
+    for (const auto& id : previousActors) {
+        if (std::none_of(m_actors.begin(), m_actors.end(), [&](const auto& actor) { return actor.runtimeObjectId == id; }))
+            (void)m_bethesdaSession.unregisterActorController(id);
+    }
+    restoreBethesdaActorsFromSession();
+    m_tes3ActorResidencyDirty = false;
+    return true;
+}
+
 bool BethesdaApp::initBethesdaSession() {
     m_bethesdaPlayerControllerRegistered = false;
     m_bethesdaControllerOwnsCamera = false;
@@ -12024,406 +12630,17 @@ bool BethesdaApp::initBethesdaSession() {
             }
         }
 
-        // TES3 NPCs/creatures are FRMR attachments inside CELL records rather
-        // than the ACHR/ACRE records used by the later games. Publish actors at
-        // those exact transforms so activation and dynamic dialogue address the
-        // visible resident, not a second synthetic scan-order identity.
-        m_actors.clear();
-        constexpr float kTes3ActorProxyRadius = 7000.0f;
-        const std::string currentInteriorKey =
-            odai::bethesda::normalizeTes3Symbol(m_currentInteriorEditorId);
-        std::size_t scannedReferences = 0u;
-        std::size_t actorReferences = 0u;
-        std::size_t exteriorActorReferences = 0u;
-        float nearestActorDistanceSquared = std::numeric_limits<float>::max();
-        std::string nearestActorId;
-        for (const auto& [referenceId, reference] : content->references()) {
-            (void)referenceId;
-            // Content construction owns tens of thousands of references and
-            // runs before GameApp::run starts. Service the platform queue while
-            // selecting presentation actors so a close request during startup
-            // is not forced to wait for the whole catalog walk.
-            if ((++scannedReferences & 1023u) == 0u) {
-                glfwPollEvents();
-                if (m_window != nullptr && glfwWindowShouldClose(m_window)) {
-                    VOX_LOGI("tes3") << "actor population canceled by window close";
-                    return false;
-                }
-            }
-            if (!reference.enabled || reference.deleted || !reference.hasTransform) continue;
-            const auto definition = content->actors().find(reference.base);
-            if (definition == content->actors().end()) continue;
-            ++actorReferences;
-            const std::string& cellId = reference.cell.textId;
-            const bool exteriorCell = !reference.interior;
-            if (m_interiorStarted) {
-                // Interior transforms are cell-local. Comparing them to the
-                // player's local coordinates without first matching the CELL
-                // made actors from every interior in Morrowind/TR look nearby:
-                // Almas Thirr alone queued 12,605 activation proxies.
-                if (currentInteriorKey.empty() ||
-                    odai::bethesda::normalizeTes3Symbol(cellId) != currentInteriorKey) {
-                    continue;
-                }
-            } else if (!exteriorCell) {
-                // Exterior transforms are world-space and may legitimately
-                // cross a neighboring cell within the radius; interior-local
-                // coordinates must never enter that distance test.
-                continue;
-            }
-            ++exteriorActorReferences;
-            const float engineX = reference.position[0];
-            const float engineY = reference.position[2];
-            const float engineZ = -reference.position[1];
-            const float dx = engineX - m_cameraX;
-            const float dz = engineZ - m_cameraZ;
-            const float distanceSquared = (dx * dx) + (dz * dz);
-            if (distanceSquared < nearestActorDistanceSquared) {
-                nearestActorDistanceSquared = distanceSquared;
-                nearestActorId = definition->second.id;
-            }
-            if (distanceSquared > kTes3ActorProxyRadius * kTes3ActorProxyRadius) continue;
-            SkinnedActor actor;
-            actor.name = definition->second.id;
-            actor.fullName = definition->second.name;
-            actor.runtimeObjectId = referenceId;
-            actor.position[0] = engineX;
-            actor.position[1] = engineY;
-            actor.position[2] = engineZ;
-            actor.yawRadians = -reference.rotationRadians[2];
-            actor.standingHeightUnits = 120.0f;
-            actor.humanoid = !definition->second.creature;
-            actor.placed = true;
-            actor.renderVisible = true;
-            if (m_bethesdaSession.world().find(referenceId) == nullptr) {
-                odai::bethesda::RuntimeObject object;
-                object.id = referenceId;
-                object.base = definition->second.record;
-                object.kind = odai::bethesda::RuntimeObjectKind::Actor;
-                object.transform.position = {engineX, engineY, engineZ};
-                object.transform.rotationRadians[1] = actor.yawRadians;
-                object.enabled = true;
-                object.persistent = true;
-                object.interior = reference.interior;
-                object.actorValues.emplace();
-                object.actorValues->health = definition->second.health;
-                object.actorValues->magicka = definition->second.magicka;
-                object.actorValues->stamina = definition->second.fatigue;
-                object.actorValues->maxHealth = definition->second.health;
-                object.actorValues->maxMagicka = definition->second.magicka;
-                object.actorValues->maxStamina = definition->second.fatigue;
-                for (const auto& [item, count] : definition->second.inventory) {
-                    object.inventory.push_back({item, count, false});
-                }
-                const float enginePosition[3] = {engineX, engineY, engineZ};
-                odai::bethesda::RuntimeSpaceState space;
-                if (runtimeSpaceForPosition(enginePosition, space)) {
-                    object.originSpace = space;
-                    object.currentSpace = std::move(space);
-                }
-                std::string runtimeError;
-                if (!m_bethesdaSession.world().addInitialObject(
-                        std::move(object), runtimeError)) {
-                    VOX_LOGW("tes3") << "could not register placed actor "
-                                      << actor.name << ": " << runtimeError;
-                    actor.runtimeObjectId = {};
-                }
-            }
-            m_actors.push_back(std::move(actor));
-        }
-        std::sort(m_actors.begin(), m_actors.end(), [&](const SkinnedActor& left,
-                                                        const SkinnedActor& right) {
-            const float ldx = left.position[0] - m_cameraX;
-            const float ldz = left.position[2] - m_cameraZ;
-            const float rdx = right.position[0] - m_cameraX;
-            const float rdz = right.position[2] - m_cameraZ;
-            return (ldx * ldx) + (ldz * ldz) < (rdx * rdx) + (rdz * rdz);
-        });
-        std::uint32_t nextSlot = kFirstCrowdSkinnedInstance;
-        std::size_t builtActors = 0u;
-        std::unordered_map<std::string, anim::AnimationClip> idleBySkeleton;
-        std::unordered_set<std::string> unavailableIdleSkeletons;
-        struct CachedWalk {
-            anim::AnimationClip clip;
-            float speedUnitsPerSecond = 0.0f;
-        };
-        std::unordered_map<std::string, CachedWalk> walkBySkeleton;
-        std::unordered_set<std::string> unavailableWalkSkeletons;
-        std::size_t actorBuildCount = 0u;
-        for (SkinnedActor& actor : m_actors) {
-            if ((actorBuildCount++ & 3u) == 0u) {
-                glfwPollEvents();
-                if (m_window != nullptr && glfwWindowShouldClose(m_window)) {
-                    VOX_LOGI("tes3") << "actor assembly canceled by window close";
-                    return false;
-                }
-            }
-            const std::uint32_t actorSlotLimit = thirdPersonPlayerShowcase()
-                ? kFirstPersonWeaponInstance : render::kMaxSkinnedInstances;
-            if (nextSlot >= actorSlotLimit) break;
-            const odai::bethesda::Tes3ActorDefinition* definition =
-                content->findActor("NPC_", actor.name);
-            if (definition == nullptr) definition = content->findActor("CREA", actor.name);
-            if (definition == nullptr) continue;
-            std::string skeleton;
-            std::vector<std::string> parts;
-            std::vector<std::string> rigidAttachmentBones;
-            std::string why;
-            if (!tes3ActorGeometry(
-                    *content, *definition, skeleton, parts,
-                    rigidAttachmentBones, why)) {
-                VOX_LOGW("tes3") << "actor " << actor.name
-                                  << " remains activation-only: " << why;
-                continue;
-            }
-            const char* requestedTrace = std::getenv("ODAI_TES3_ACTOR_TRACE");
-            const bool traceActor = requestedTrace != nullptr &&
-                toLowerAscii(requestedTrace) == toLowerAscii(actor.name);
-            if (traceActor) {
-                const odai::bethesda::Tes3NamedRecord* source = content->findRecord(
-                    definition->creature ? "CREA" : "NPC_", definition->id);
-                VOX_LOGI("tes3") << "actor trace " << actor.name
-                                  << ": position=(" << actor.position[0] << ", "
-                                  << actor.position[1] << ", " << actor.position[2]
-                                  << ") skeleton=" << skeleton << " explicitModel="
-                                  << (source != nullptr
-                                          ? tes3SubrecordText(
-                                                *source, "MODL", content->encoding())
-                                          : std::string());
-                for (std::size_t part = 0u; part < parts.size(); ++part) {
-                    VOX_LOGI("tes3") << "actor trace " << actor.name << " part["
-                                      << part << "]=" << parts[part];
-                }
-                if (const char* requestedPart =
-                        std::getenv("ODAI_TES3_ACTOR_PART_FILTER")) {
-                    const std::string wantedPart = toLowerAscii(requestedPart);
-                    // Rebuild both arrays together: their indices are the
-                    // authored BODY-slot association.
-                    std::vector<std::string> filteredParts;
-                    std::vector<std::string> filteredAttachments;
-                    for (std::size_t part = 0u; part < parts.size(); ++part) {
-                        if (toLowerAscii(parts[part]).find(wantedPart) ==
-                            std::string::npos) {
-                            continue;
-                        }
-                        filteredParts.push_back(parts[part]);
-                        filteredAttachments.push_back(rigidAttachmentBones[part]);
-                    }
-                    parts = std::move(filteredParts);
-                    rigidAttachmentBones = std::move(filteredAttachments);
-                    VOX_LOGI("tes3") << "actor trace " << actor.name
-                                      << ": retained " << parts.size()
-                                      << " matching part(s) for diagnostic capture";
-                }
-            }
-            if (!buildSkinnedActor(
-                    m_streamer->assets(), skeleton, parts, actor.character,
-                    actor.textures, actor.draws, why, &rigidAttachmentBones)) {
-                VOX_LOGW("tes3") << "actor " << actor.name
-                                  << " remains activation-only: " << why;
-                continue;
-            }
-            if (traceActor && std::getenv("ODAI_TES3_ACTOR_VERBOSE") != nullptr) {
-                std::vector<odai::math::Matrix4> bindPose;
-                importer::bethesda::computeFalloutBindPose(actor.character, bindPose);
-                for (std::size_t partIndex = 0u;
-                     partIndex < actor.character.parts.size(); ++partIndex) {
-                    const importer::bethesda::FalloutCharacterPart& part =
-                        actor.character.parts[partIndex];
-                    float minimum[3] = {
-                        std::numeric_limits<float>::max(),
-                        std::numeric_limits<float>::max(),
-                        std::numeric_limits<float>::max()};
-                    float maximum[3] = {
-                        std::numeric_limits<float>::lowest(),
-                        std::numeric_limits<float>::lowest(),
-                        std::numeric_limits<float>::lowest()};
-                    for (std::uint32_t offset = 0u; offset < part.indexCount; ++offset) {
-                        const std::size_t indexOffset =
-                            static_cast<std::size_t>(part.firstIndex) + offset;
-                        if (indexOffset >= actor.character.indices.size()) break;
-                        const std::uint32_t vertexIndex = actor.character.indices[indexOffset];
-                        if (vertexIndex >= actor.character.vertices.size()) continue;
-                        const auto& vertex = actor.character.vertices[vertexIndex];
-                        odai::math::Vector4 posed{0.0f, 0.0f, 0.0f, 0.0f};
-                        float totalWeight = 0.0f;
-                        for (int influence = 0; influence < 4; ++influence) {
-                            const float weight = vertex.boneWeights[influence];
-                            const std::size_t bone = vertex.boneIndices[influence];
-                            if (weight <= 0.0f || bone >= bindPose.size()) continue;
-                            const odai::math::Vector4 transformed = bindPose[bone] *
-                                odai::math::Vector4{
-                                    vertex.position[0], vertex.position[1],
-                                    vertex.position[2], 1.0f};
-                            posed.x += transformed.x * weight;
-                            posed.y += transformed.y * weight;
-                            posed.z += transformed.z * weight;
-                            totalWeight += weight;
-                        }
-                        if (totalWeight <= 1e-6f) {
-                            posed = {vertex.position[0], vertex.position[1],
-                                     vertex.position[2], 1.0f};
-                        }
-                        minimum[0] = std::min(minimum[0], posed.x);
-                        minimum[1] = std::min(minimum[1], posed.y);
-                        minimum[2] = std::min(minimum[2], posed.z);
-                        maximum[0] = std::max(maximum[0], posed.x);
-                        maximum[1] = std::max(maximum[1], posed.y);
-                        maximum[2] = std::max(maximum[2], posed.z);
-                    }
-                    VOX_LOGI("tes3")
-                        << "actor trace " << actor.name << " boundPart[" << partIndex
-                        << "] source=" << part.sourcePath << " shape=" << part.name
-                        << " bounds=(" << minimum[0] << ".." << maximum[0] << ", "
-                        << minimum[1] << ".." << maximum[1] << ", "
-                        << minimum[2] << ".." << maximum[2] << ") texture="
-                        << part.diffuseTexturePath;
-                }
-            }
-            actor.instanceSlot = nextSlot++;
-            actor.standingHeightUnits = actorStandingHeight(actor.character);
-            findActorHeadAnchor(
-                actor.character, actor.headAnchorBone, actor.headAnchorLocal,
-                actor.headHeightUnits);
-            actor.sampler.bindSkeleton(
-                actor.character.skeleton, actor.character.inverseBindMatrices);
-            std::string idleWhy;
-            const std::string idleKey = toLowerAscii(skeleton);
-            if (const auto idle = idleBySkeleton.find(idleKey);
-                idle != idleBySkeleton.end()) {
-                actor.idleClip = idle->second;
-            } else if (!unavailableIdleSkeletons.contains(idleKey)) {
-                if (loadActorIdleClip(
-                        m_streamer->assets(), skeleton, actor.character.skeleton,
-                        builtActors, actor.idleClip, idleWhy)) {
-                    idleBySkeleton.emplace(idleKey, actor.idleClip);
-                } else {
-                    unavailableIdleSkeletons.insert(idleKey);
-                }
-            }
-            if (const auto walk = walkBySkeleton.find(idleKey);
-                walk != walkBySkeleton.end()) {
-                actor.walkClip = walk->second.clip;
-                actor.walkSpeedUnitsPerSecond = walk->second.speedUnitsPerSecond;
-            } else if (!unavailableWalkSkeletons.contains(idleKey)) {
-                CachedWalk walk;
-                std::string walkWhy;
-                if (loadActorWalkClip(
-                        m_streamer->assets(), skeleton, actor.character.skeleton,
-                        false, walk.clip, walk.speedUnitsPerSecond, walkWhy)) {
-                    actor.walkClip = walk.clip;
-                    actor.walkSpeedUnitsPerSecond = walk.speedUnitsPerSecond;
-                    walkBySkeleton.emplace(idleKey, std::move(walk));
-                } else {
-                    unavailableWalkSkeletons.insert(idleKey);
-                }
-            }
-            actor.wanders = !actor.walkClip.tracks.empty() &&
-                actor.walkSpeedUnitsPerSecond > 1.0f;
-            for (int axis = 0; axis < 3; ++axis) {
-                actor.wanderOrigin[axis] = actor.position[axis];
-                actor.wanderTarget[axis] = actor.position[axis];
-            }
-            actor.wanderRng = 0x9e3779b9u ^
-                (static_cast<std::uint32_t>(builtActors + 1u) * 2654435761u);
-            actor.wanderPauseSeconds =
-                static_cast<float>(builtActors % 7u) * 0.9f;
-            if (traceActor && std::getenv("ODAI_TES3_ACTOR_VERBOSE") != nullptr &&
-                !actor.idleClip.tracks.empty()) {
-                for (const float sampleTime : {0.0f, 0.65f, 1.3f, 1.95f}) {
-                    std::vector<odai::math::Matrix4> sampledPose;
-                    actor.sampler.sample(
-                        actor.character.skeleton, actor.idleClip, sampleTime, sampledPose);
-                    float minimum[3] = {
-                        std::numeric_limits<float>::max(),
-                        std::numeric_limits<float>::max(),
-                        std::numeric_limits<float>::max()};
-                    float maximum[3] = {
-                        std::numeric_limits<float>::lowest(),
-                        std::numeric_limits<float>::lowest(),
-                        std::numeric_limits<float>::lowest()};
-                    for (const auto& vertex : actor.character.vertices) {
-                        odai::math::Vector4 posed{0.0f, 0.0f, 0.0f, 0.0f};
-                        float totalWeight = 0.0f;
-                        for (int influence = 0; influence < 4; ++influence) {
-                            const float weight = vertex.boneWeights[influence];
-                            const std::size_t bone = vertex.boneIndices[influence];
-                            if (weight <= 0.0f || bone >= sampledPose.size()) continue;
-                            const odai::math::Vector4 transformed = sampledPose[bone] *
-                                odai::math::Vector4{
-                                    vertex.position[0], vertex.position[1],
-                                    vertex.position[2], 1.0f};
-                            posed.x += transformed.x * weight;
-                            posed.y += transformed.y * weight;
-                            posed.z += transformed.z * weight;
-                            totalWeight += weight;
-                        }
-                        if (totalWeight <= 1e-6f) continue;
-                        minimum[0] = std::min(minimum[0], posed.x);
-                        minimum[1] = std::min(minimum[1], posed.y);
-                        minimum[2] = std::min(minimum[2], posed.z);
-                        maximum[0] = std::max(maximum[0], posed.x);
-                        maximum[1] = std::max(maximum[1], posed.y);
-                        maximum[2] = std::max(maximum[2], posed.z);
-                    }
-                    VOX_LOGI("tes3") << "actor trace " << actor.name
-                                      << " idle t=" << sampleTime << " bounds=("
-                                      << minimum[0] << ".." << maximum[0] << ", "
-                                      << minimum[1] << ".." << maximum[1] << ", "
-                                      << minimum[2] << ".." << maximum[2] << ")";
-                }
-                for (const char* boneName : {
-                         "Bip01 Pelvis", "Bip01 Spine1", "Bip01 Head",
-                         "Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 L Hand"}) {
-                    const int boneIndex = actor.character.skeleton.findBone(boneName);
-                    if (boneIndex < 0) continue;
-                    const auto& bone = actor.character.skeleton.bones[
-                        static_cast<std::size_t>(boneIndex)];
-                    const auto track = std::find_if(
-                        actor.idleClip.tracks.begin(), actor.idleClip.tracks.end(),
-                        [boneIndex](const anim::BoneTrack& candidate) {
-                            return candidate.boneIndex == boneIndex;
-                        });
-                    VOX_LOGI("tes3") << "actor trace " << actor.name << " bone="
-                                      << boneName << " bindT=(" << bone.localTranslation.x
-                                      << ", " << bone.localTranslation.y << ", "
-                                      << bone.localTranslation.z << ") bindQ=("
-                                      << bone.localRotation.x << ", " << bone.localRotation.y
-                                      << ", " << bone.localRotation.z << ", "
-                                      << bone.localRotation.w << ") keys="
-                                      << (track != actor.idleClip.tracks.end()
-                                              ? track->rotationKeys.size()
-                                              : 0u);
-                    if (track != actor.idleClip.tracks.end() &&
-                        !track->rotationKeys.empty()) {
-                        const auto& key = track->rotationKeys.front();
-                        VOX_LOGI("tes3") << "actor trace " << actor.name << " bone="
-                                          << boneName << " firstQ=(" << key.value.x << ", "
-                                          << key.value.y << ", " << key.value.z << ", "
-                                          << key.value.w << ")";
-                    }
-                }
-            }
-            ++builtActors;
-            VOX_LOGI("tes3") << "  actor " << actor.name << " slot="
-                              << actor.instanceSlot << " verts="
-                              << actor.character.vertices.size() << " parts="
-                              << actor.character.parts.size();
-        }
-        if (!m_balmoraSkyrimPlayerShowcase &&
-            !addSkyrimGuardsToBalmora(nextSlot)) return false;
-        arrangeActorParadeIfRequested();
-        queueActorUploads();
-        VOX_LOGI("tes3") << "bound " << m_actors.size()
-                          << " nearby FRMR actor(s) for activation/dialogue; built "
-                          << builtActors << " visible actor(s); actor refs="
-                          << actorReferences << " exterior=" << exteriorActorReferences
-                          << " nearest=" << (nearestActorId.empty() ? "<none>" : nearestActorId)
-                          << " distance="
-                          << (nearestActorId.empty()
-                                  ? -1.0f
-                                  : std::sqrt(nearestActorDistanceSquared));
+        if (!reloadMorrowindActorsForCurrentSpace()) return false;
         registerCachedBethesdaCollision();
+        if (m_interiorStarted) {
+            const importer::CellCoord cell{static_cast<std::int32_t>(std::floor(m_cameraX / 4096.0f)),
+                static_cast<std::int32_t>(std::floor(m_cameraZ / 4096.0f))};
+            bindTes3InteriorPathgrid(m_actorNavigation, content.get(), cell, m_currentInteriorEditorId);
+        }
+        if (const char* scenePath = std::getenv("ODAI_TES3_OPENING_SCENE");
+            scenePath && m_currentInteriorSourceScene.has_value()) {
+            (void)importer::saveImportedScene(*m_currentInteriorSourceScene, scenePath);
+        }
         if (!registerBethesdaPlayerController()) return false;
         m_tes3FreshGame = false;
         if (thirdPersonPlayerShowcase() && !initSkyrimPlayerAvatar()) return false;
@@ -12936,9 +13153,11 @@ void BethesdaApp::pullBethesdaPlayerControllerState() {
     if (thirdPersonPlayerShowcase()) {
         reconstructPlayerCamera(1.0f / 60.0f);
     } else {
-        m_cameraX = physical->position.x;
-        m_cameraY = physical->position.y + kEyeHeightUnits;
-        m_cameraZ = physical->position.z;
+        const auto position = m_bethesdaSession.interpolatedPlayerPosition(m_sessionInterpolationAlpha)
+            .value_or(physical->position);
+        m_cameraX = position.x;
+        m_cameraY = position.y + kEyeHeightUnits;
+        m_cameraZ = position.z;
     }
 }
 
@@ -13441,8 +13660,18 @@ void BethesdaApp::stepBethesdaActorControllers(float fixedDeltaSeconds) {
                     (package->second.number == 0.0 || package->second.number == 1.0 ||
                      package->second.number == 2.0)) {
                     const auto& ai = *runtime->aiState;
-                    applyActorScriptedMovement(actor, ai.wanderTarget.data(),
-                        ai.scriptedMoveRevision, ai.scriptedMoveActive);
+                    if (ai.scriptedMoveRevision != actor.scriptedMoveRevision &&
+                        m_bethesdaSession.clock().tick() >= actor.scriptedMoveRetryTick) {
+                        actor.scriptedMoveRetryTick = m_bethesdaSession.clock().tick() + 30u;
+                        const auto& destination = ai.path.empty()
+                            ? ai.wanderTarget : ai.path.back().position;
+                        const bool planned = applyActorScriptedMovement(actor, destination.data(),
+                            ai.scriptedMoveRevision, ai.scriptedMoveActive, &m_actorNavigation);
+                        if (std::getenv("ODAI_TES3_OPENING_TRACE") != nullptr) {
+                            VOX_LOGI("tes3-opening") << actor.name << " coordinate route planned="
+                                << planned << " steps=" << actor.wanderPath.size();
+                        }
+                    }
                 }
             }
         }
@@ -13456,19 +13685,33 @@ void BethesdaApp::stepBethesdaActorControllers(float fixedDeltaSeconds) {
     const ActorNavigationWorld* navigation =
         (m_streamer && m_streamer->isStreamingIdle()) ? &m_actorNavigation : nullptr;
     const auto* scenario = odai::bethesda::findScenario(m_scenarioId);
-    const auto* player = m_bethesdaSession.world().find(m_bethesdaSession.playerObject());
     for (auto& actor : m_actors) {
-        actor.followsPlayer = m_scenarioId == "skyrim-helgen-ralof" && scenario &&
-            actor.referenceFormId == scenario->companionReferenceFormId;
-        if (!actor.followsPlayer) continue;
         const auto id = runtimeObjectIdForActor(actor);
         const auto* runtime = id ? m_bethesdaSession.world().find(*id) : nullptr;
-        const bool available = player && runtime && player->currentSpace == runtime->currentSpace &&
-            player->interior == runtime->interior;
-        const odai::math::Vector3 target = player ? odai::math::Vector3{
-            static_cast<float>(player->transform.position[0]), static_cast<float>(player->transform.position[1]),
-            static_cast<float>(player->transform.position[2])} : odai::math::Vector3{};
-        updateActorFollowTarget(actor, navigation, target, available, fixedDeltaSeconds);
+        const auto tes3Target = m_streamIsMorrowind && id
+            ? m_bethesdaSession.tes3FollowTarget(*id) : odai::bethesda::ObjectId{};
+        const bool previewFollow = m_scenarioId == "skyrim-helgen-ralof" && scenario &&
+            actor.referenceFormId == scenario->companionReferenceFormId;
+        const auto combatTarget = m_streamIsMorrowind && runtime && runtime->combatState
+            ? runtime->combatState->combatTarget : odai::bethesda::ObjectId{};
+        const auto movementTarget = combatTarget.valid() ? combatTarget : tes3Target;
+        actor.followsPlayer = previewFollow || movementTarget.valid();
+        if (!actor.followsPlayer) continue;
+        const auto* targetObject = m_bethesdaSession.world().find(movementTarget.valid()
+            ? movementTarget : m_bethesdaSession.playerObject());
+        const bool sameSpace = targetObject && runtime &&
+            (targetObject->currentSpace == runtime->currentSpace ||
+             (targetObject->currentSpace.kind == odai::bethesda::RuntimeSpaceKind::Exterior &&
+              runtime->currentSpace.kind == odai::bethesda::RuntimeSpaceKind::Exterior &&
+              targetObject->currentSpace.worldspace == runtime->currentSpace.worldspace));
+        const bool available = sameSpace && targetObject->enabled &&
+            (!targetObject->actorValues || !targetObject->actorValues->dead);
+        const odai::math::Vector3 target = targetObject ? odai::math::Vector3{
+            static_cast<float>(targetObject->transform.position[0]), static_cast<float>(targetObject->transform.position[1]),
+            static_cast<float>(targetObject->transform.position[2])} : odai::math::Vector3{};
+        if (combatTarget.valid())
+            updateActorFollowTarget(actor, navigation, target, available, fixedDeltaSeconds, 100.0f, 140.0f);
+        else updateActorFollowTarget(actor, navigation, target, available, fixedDeltaSeconds);
     }
     updateActorWandering(
         m_actors, fixedDeltaSeconds, navigation,
@@ -13870,16 +14113,23 @@ void BethesdaApp::syncBethesdaActors(bool addMissing, bool applyNow) {
         }
     }
     for (SkinnedActor& actor : m_actors) {
-        if (actor.referenceFormId == 0u || actor.baseFormId == 0u) continue;
+        const auto runtimeId = runtimeObjectIdForActor(actor);
+        if (!runtimeId.has_value()) continue;
+        const odai::bethesda::ObjectId id = *runtimeId;
+        const odai::bethesda::RuntimeObject* existing = m_bethesdaSession.world().find(id);
         odai::bethesda::RecordKey reference;
         odai::bethesda::RecordKey base;
         std::string error;
-        if (!odai::bethesda::stableRecordKey(m_streamLoadOrder, actor.referenceFormId, reference, error) ||
+        // TES3 actors already have a materialized runtime identity; their FRMR
+        // references do not populate the later games' numeric FormID fields.
+        if (m_streamIsMorrowind) {
+            if (existing == nullptr) continue;
+            base = existing->base;
+        } else if (!odai::bethesda::stableRecordKey(m_streamLoadOrder, actor.referenceFormId, reference, error) ||
             !odai::bethesda::stableRecordKey(m_streamLoadOrder, actor.baseFormId, base, error)) {
             VOX_LOGW("runtime") << "actor identity unavailable for " << actor.name << ": " << error;
             continue;
         }
-        const odai::bethesda::ObjectId id = odai::bethesda::ObjectId::persistent(std::move(reference));
         odai::bethesda::RuntimeTransform transform;
         transform.position = {actor.position[0], actor.position[1], actor.position[2]};
         transform.rotationRadians[1] = actor.yawRadians;
@@ -13891,6 +14141,7 @@ void BethesdaApp::syncBethesdaActors(bool addMissing, bool applyNow) {
             ? m_streamer->locationFormIdForInterior(m_currentInteriorEditorId)
             : m_streamer->locationFormIdAtFallout(falloutPosition[0], falloutPosition[1]);
         odai::bethesda::RecordKey location;
+        if (m_streamIsMorrowind) location = existing->location;
         if (locationFormId != 0u &&
             !odai::bethesda::stableRecordKey(m_streamLoadOrder, locationFormId, location, error)) {
             VOX_LOGW("runtime") << "location identity unavailable for " << actor.name
@@ -13899,11 +14150,10 @@ void BethesdaApp::syncBethesdaActors(bool addMissing, bool applyNow) {
         }
         odai::bethesda::RuntimeSpaceState originSpace;
         const bool hasOriginSpace =
-            runtimeOriginSpaceForReference(actor.referenceFormId, originSpace);
+            !m_streamIsMorrowind && runtimeOriginSpaceForReference(actor.referenceFormId, originSpace);
         odai::bethesda::RuntimeSpaceState currentSpace;
         const bool hasCurrentSpace =
             runtimeSpaceForPosition(enginePosition, currentSpace);
-        const odai::bethesda::RuntimeObject* existing = m_bethesdaSession.world().find(id);
         if (existing == nullptr) {
             if (!addMissing) continue;
             odai::bethesda::RuntimeObject object;
@@ -14087,7 +14337,9 @@ void BethesdaApp::syncBethesdaActors(bool addMissing, bool applyNow) {
             (void)m_bethesdaSession.world().queue(std::move(context));
         }
         const odai::bethesda::RuntimeAiState aiState =
-            runtimeAiStateFor(actor, m_streamLoadOrder);
+            m_streamIsMorrowind && existing->aiState.has_value() &&
+            existing->aiState->scriptedMoveRevision > actor.scriptedMoveRevision
+                ? *existing->aiState : runtimeAiStateFor(actor, m_streamLoadOrder);
         if (!existing->aiState.has_value() || *existing->aiState != aiState) {
             odai::bethesda::WorldCommand ai;
             ai.type = odai::bethesda::WorldCommandType::SetAiState;
@@ -14152,11 +14404,43 @@ bool BethesdaApp::loadGameplayState() {
     std::string error;
     odai::bethesda::SaveLoadOptions options;
     options.recordAvailable = [this](const odai::bethesda::RecordKey& key) {
+        if (key.kind == odai::bethesda::RecordKeyKind::Tes3Named ||
+            key.kind == odai::bethesda::RecordKeyKind::Tes3Reference) {
+            if (key == odai::bethesda::makeTes3RecordKey("WRLD", "vardenfell"))
+                return m_streamIsMorrowind;
+            const auto content = m_bethesdaSession.tes3().content();
+            return content != nullptr && content->containsRecord(key);
+        }
         if (m_streamLoadOrder.empty()) return false;
         std::uint32_t formId = 0u;
         std::string resolutionError;
         return odai::bethesda::resolvedFormId(m_streamLoadOrder, key, formId, resolutionError);
     };
+    if (m_streamIsMorrowind) {
+        options.preparePlayerScene = [this](const odai::bethesda::OdaiPlayerStart& start, std::string& sceneError) {
+            importer::ImportedSceneDoor destination;
+            if (start.space.kind == odai::bethesda::RuntimeSpaceKind::Interior &&
+                start.space.cell.kind == odai::bethesda::RecordKeyKind::Tes3Named) {
+                if (m_interiorStarted && start.space.cell ==
+                    odai::bethesda::makeTes3RecordKey("CELL", m_currentInteriorEditorId)) return true;
+                destination.targetKind = importer::ImportedSceneDoorTargetKind::Interior;
+                destination.targetCellEditorId = start.space.cell.textId;
+            } else if (start.space.kind == odai::bethesda::RuntimeSpaceKind::Exterior &&
+                start.space.worldspace == odai::bethesda::makeTes3RecordKey("WRLD", "vardenfell")) {
+                // An exterior reload must also refresh residency around a
+                // potentially distant checkpoint in the same world.
+                destination.targetKind = importer::ImportedSceneDoorTargetKind::Exterior;
+                destination.targetWorldspaceEditorId = "Vvardenfell";
+            } else {
+                return true; // Preserve legacy synthetic-space loading.
+            }
+            for (int axis = 0; axis < 3; ++axis)
+                destination.arrivalPosition[axis] = static_cast<float>(start.transform.position[axis]);
+            if (!start.feetOrigin) destination.arrivalPosition[1] -= kEyeHeightUnits;
+            destination.arrivalYawDegrees = start.transform.rotationRadians[1] * (180.0f / kPi);
+            return completeDoorTransition(destination, sceneError, true);
+        };
+    }
     if (!odai::bethesda::loadOdaiGame(path, m_bethesdaSession, options, report, error)) {
         VOX_LOGE("save") << error;
         m_toasts.push("Save/load failed", error, "gameplay-save-error");
@@ -14205,6 +14489,7 @@ bool BethesdaApp::loadGameplayState() {
         m_bethesdaControllerOwnsCamera = m_walkMode;
         if (m_bethesdaControllerOwnsCamera) pullBethesdaPlayerControllerState();
     }
+    if (m_streamIsMorrowind && !reloadMorrowindActorsForCurrentSpace()) return false;
     restoreBethesdaActorsFromSession();
     std::string puzzleError;
     if (!configureGoldenClawPuzzleForCurrentSpace(puzzleError)) {
@@ -14225,6 +14510,13 @@ bool BethesdaApp::loadGameplayState() {
     m_gameplayLoadPath.clear();
     m_tes3LevelUi.reset();
     m_tes3ClassUi.reset();
+    if (m_streamIsMorrowind) {
+        if (auto* actor = talkingActor()) actor->talking = false;
+        m_talkingActor = -1;
+        m_tes3DialogueActive = false;
+        m_tes3DialogueActions.clear();
+        syncTes3Conversation();
+    }
     return true;
 }
 
@@ -14240,7 +14532,7 @@ void BethesdaApp::drawTes3CharacterMenu() {
     const ui::UiColor muted{0.68f, 0.61f, 0.50f, 1.0f};
     m_uiDrawList.addRectFilled({left, top, right, bottom}, parchment);
     m_uiDrawList.addRect({left, top, right, bottom}, muted, 2.0f * scale);
-    const auto& font = m_tes3JournalFont.valid() ? m_tes3JournalFont : m_uiFont;
+    const auto& font = m_tes3DialogueFont.valid() ? m_tes3DialogueFont : m_uiFont;
     const auto& player = m_bethesdaSession.tes3().playerState();
     const std::string title = m_tes3CharacterMenu == 1 ? "Your name" :
         m_tes3CharacterMenu == 2 ? (m_tes3RaceStage == 0 ? "Choose race" :
@@ -14254,7 +14546,7 @@ void BethesdaApp::drawTes3CharacterMenu() {
         m_tes3CharacterMenu == 10 ? m_tes3ClassUi.prompt() : m_tes3CharacterMenu == 11 ? "Persuasion" :
         m_tes3CharacterMenu == 12 ? (m_tes3RepairTool ? "Choose item to repair" : "Choose repair tool") : "Rest";
     const float x = left + 24.0f * scale;
-    const float line = std::min(font.lineHeightPx() * 1.35f, (bottom - top - 44.0f * scale) / 13.0f);
+    const float line = font.lineHeightPx() * 1.2f;
     m_uiDrawList.addText(font, title.c_str(), {x, top + 22.0f * scale}, gold);
     if (m_tes3CharacterMenu == 1) {
         const std::string name = player.name.empty() ? "Type your name" : player.name + "_";
@@ -14347,8 +14639,10 @@ void BethesdaApp::drawTes3CharacterMenu() {
         const auto choices = tes3CharacterChoices(
             *m_bethesdaSession.tes3().content(), m_tes3CharacterMenu, m_tes3RaceStage,
             player.race, player.gender);
-        const int first = std::max(0, m_tes3CharacterChoice - 8);
-        const int last = std::min(static_cast<int>(choices.size()), first + 12);
+        const int visible = std::max(1, static_cast<int>(
+            (bottom - top - 44.0f * scale) / line) - 4);
+        const int first = std::max(0, m_tes3CharacterChoice - visible + 1);
+        const int last = std::min(static_cast<int>(choices.size()), first + visible);
         for (int index = first; index < last; ++index) {
             const std::string label = (index == m_tes3CharacterChoice ? "> " : "  ") +
                 choices[static_cast<std::size_t>(index)].first;
@@ -14357,8 +14651,10 @@ void BethesdaApp::drawTes3CharacterMenu() {
                 index == m_tes3CharacterChoice ? gold : muted);
         }
     }
-    m_uiDrawList.addText(font, m_tes3CharacterMenu == 10 ?
-        "Enter / A  confirm   Up / Down  choose   Esc / B  back" : "Enter / A  confirm     Up / Down  choose",
+    const char* controls = m_navDriving
+        ? (m_tes3CharacterMenu == 10 ? "A  Confirm   D-pad  Choose   B  Back" : "A  Confirm   D-pad  Choose")
+        : (m_tes3CharacterMenu == 10 ? "Enter  Confirm   Up / Down  Choose   Esc  Back" : "Enter  Confirm   Up / Down  Choose");
+    m_uiDrawList.addText(font, controls,
         {x, bottom - line * 1.7f}, muted);
 }
 
@@ -14375,11 +14671,25 @@ void BethesdaApp::drawTes3MessageBox() {
     const ui::UiColor muted{0.68f, 0.61f, 0.50f, 1.0f};
     m_uiDrawList.addRectFilled({left, top, right, bottom}, panel);
     m_uiDrawList.addRect({left, top, right, bottom}, muted, 2.0f * scale);
-    const auto& font = m_tes3JournalFont.valid() ? m_tes3JournalFont : m_uiFont;
+    const auto& font = m_tes3DialogueFont.valid() ? m_tes3DialogueFont : m_uiFont;
     const float x = left + 22.0f * scale;
     const float line = font.lineHeightPx() * 1.35f;
+    std::string message = dialogue.messageBoxText;
+    const std::pair<const char*, const char*> keyboardLabels[]{
+        {"^ActionForward", "W"}, {"^ActionBack", "S"},
+        {"^ActionSlideLeft", "A"}, {"^ActionSlideRight", "D"},
+        {"^ActionActivate", "E"}, {"^ActionJournal", "J"},
+        {"^ActionRestMenu", "T"}};
+    for (const auto& [token, label] : keyboardLabels) {
+        std::size_t offset = 0;
+        const std::size_t tokenLength = std::strlen(token);
+        while ((offset = message.find(token, offset)) != std::string::npos) {
+            message.replace(offset, tokenLength, label);
+            offset += std::strlen(label);
+        }
+    }
     const auto lines = wrapTextToWidth(
-        font, dialogue.messageBoxText, right - left - 44.0f * scale);
+        font, message, right - left - 44.0f * scale);
     for (std::size_t index = 0; index < lines.size(); ++index)
         m_uiDrawList.addText(font, lines[index].c_str(),
             {x, top + 22.0f * scale + line * static_cast<float>(index)}, gold);
@@ -15173,17 +15483,17 @@ void BethesdaApp::drawDialoguePanel(
     const bool compactTes3 = m_streamIsMorrowind;
     // Fall back to the body face when a dialogue bake failed; the layout below
     // measures whatever font it is handed, so it stays correct either way.
-    const ui::Font& lineFont = m_streamIsSkyrim ? m_uiFont : compactTes3 && m_tes3JournalFont.valid()
-        ? m_tes3JournalFont
+    const ui::Font& lineFont = m_streamIsSkyrim ? m_uiFont : compactTes3 && m_tes3DialogueFont.valid()
+        ? m_tes3DialogueFont
         : (m_dialogueFont.valid() ? m_dialogueFont : m_uiFont);
-    const ui::Font& choiceFont = m_streamIsSkyrim ? m_uiFont : compactTes3 && m_tes3JournalFont.valid()
-        ? m_tes3JournalFont
+    const ui::Font& choiceFont = m_streamIsSkyrim ? m_uiFont : compactTes3 && m_tes3DialogueFont.valid()
+        ? m_tes3DialogueFont
         : (m_dialogueChoiceFont.valid() ? m_dialogueChoiceFont : m_uiFont);
-    const ui::Font& speakerFont = compactTes3 && m_tes3JournalBoldFont.valid()
-        ? m_tes3JournalBoldFont
+    const ui::Font& speakerFont = compactTes3 && m_tes3DialogueBoldFont.valid()
+        ? m_tes3DialogueBoldFont
         : (m_uiFontBold.valid() ? m_uiFontBold : m_uiFont);
-    const ui::Font& footerFont = compactTes3 && m_tes3JournalFont.valid()
-        ? m_tes3JournalFont : m_uiFont;
+    const ui::Font& footerFont = compactTes3 && m_tes3DialogueFont.valid()
+        ? m_tes3DialogueFont : m_uiFont;
 
     const auto width = static_cast<float>(screenWidth);
     const auto height = static_cast<float>(screenHeight);
@@ -15226,7 +15536,7 @@ void BethesdaApp::drawDialoguePanel(
     const auto choices = speakingActor != nullptr
         ? speakingActor->runtime.availableChoices()
         : decltype(speakingActor->runtime.availableChoices()){};
-    const std::size_t choiceCount = std::min<std::size_t>(choices.size(), 9u);
+    const std::size_t choiceCount = choices.size();
     std::vector<std::vector<std::string>> choiceLines;
     std::vector<float> choiceHeights;
     choiceLines.reserve(choiceCount);
@@ -15248,8 +15558,14 @@ void BethesdaApp::drawDialoguePanel(
     const float footerHeight =
         footerFont.lineHeightPx() + ((compactTes3 ? 8.0f : 18.0f) * scale);
     const float speakerGap = (compactTes3 ? 5.0f : 12.0f) * scale;
+    const std::size_t visibleSpokenLines = compactTes3
+        ? std::min(spokenLines.size(), std::max<std::size_t>(1u,
+            static_cast<std::size_t>(height * 0.25f / spokenLineHeight)))
+        : spokenLines.size();
+    m_dialogueTextScroll = std::clamp(m_dialogueTextScroll, 0,
+        static_cast<int>(spokenLines.size() - visibleSpokenLines));
     const float spokenHeight =
-        static_cast<float>(std::max<std::size_t>(spokenLines.size(), 1u)) * spokenLineHeight;
+        static_cast<float>(std::max<std::size_t>(visibleSpokenLines, 1u)) * spokenLineHeight;
 
     // THE CARD IS CAPPED, AND THE REPLIES SCROLL INSIDE IT.
     //
@@ -15265,7 +15581,7 @@ void BethesdaApp::drawDialoguePanel(
     // is enough for a head and shoulders at conversation distance.
     const float fixedHeight = (padding * 2.0f) + speakerHeight + speakerGap + spokenHeight +
                               ruleGap + footerHeight;
-    const float maxPanelHeight = height * (compactTes3 ? 0.43f : 0.62f);
+    const float maxPanelHeight = height * (compactTes3 ? 0.75f : 0.62f);
     const float choiceBudget = std::max(0.0f, maxPanelHeight - fixedHeight);
 
     // The window of replies that fits, slid just far enough to keep the
@@ -15350,7 +15666,9 @@ void BethesdaApp::drawDialoguePanel(
 
     // What Victor says: centred, because it is one short block and centring it
     // under the name reads as a single unit.
-    for (const std::string& text : spokenLines) {
+    const std::size_t firstSpokenLine = compactTes3 ? static_cast<std::size_t>(m_dialogueTextScroll) : 0u;
+    for (std::size_t i = firstSpokenLine; i < firstSpokenLine + visibleSpokenLines; ++i) {
+        const std::string& text = spokenLines[i];
         m_uiDrawList.addText(
             lineFont, text,
             ui::UiVec2{panel.minX + ((panelWidth - lineFont.measureText(text)) * 0.5f), y},
@@ -15428,6 +15746,19 @@ void BethesdaApp::drawDialoguePanel(
         footer = m_navDriving
             ? "D-pad  select" + range + "     A  choose     B  leave"
             : "Up/Down  select" + range + "     Enter  choose     Esc  leave";
+    }
+    if (compactTes3 && visibleSpokenLines < spokenLines.size()) {
+        footer = m_navDriving
+            ? "Left/Right: read   Up/Down: topics   A/B"
+            : "Left/Right: read   Up/Down: topics   Enter/Esc";
+        if (choicesClipped) {
+            footer += " (" + std::to_string(firstChoice + 1u) + "-" +
+                std::to_string(firstChoice + visibleChoices) + "/" + std::to_string(choiceCount) + ")";
+        }
+        const std::string position = std::to_string(firstSpokenLine + 1u) + "-" +
+            std::to_string(firstSpokenLine + visibleSpokenLines) + "/" + std::to_string(spokenLines.size());
+        m_uiDrawList.addText(footerFont, position,
+            {panel.maxX - padding - footerFont.measureText(position), panel.minY + padding}, dialogueMuted);
     }
     m_uiDrawList.addText(
         footerFont, footer,

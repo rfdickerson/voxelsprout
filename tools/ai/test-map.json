@@ -1,6 +1,6 @@
 {
   "build": "build-linux",
-  "cmake_sha256": "b641d5e641c3d8d029a474380b8a4386dbacde9c9a27c500b949124b4584c78f",
+  "cmake_sha256": "906aaa42b51910e6b4ab7f21d9532ae1dde65961b0a7fdfa96ea9753cee5ecf1",
   "configuration": "Debug",
   "schema_version": 1,
   "scope": "Configured targets only; include closure is textual, test association is not coverage.",
@@ -2057,6 +2057,8 @@
       "source_evidence": [
         "src/bethesda/navigation_world.cc",
         "src/bethesda/navigation_world.h",
+        "src/bethesda/runtime_ids.h",
+        "src/bethesda/tes3_content.h",
         "src/import/bethesda/esm_reader.h",
         "src/import/bethesda/fallout_records.h",
         "src/import/bethesda/nif_particles.h",

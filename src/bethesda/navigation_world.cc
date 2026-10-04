@@ -400,23 +400,27 @@ void ActorNavigationWorld::installGeneratedCell(
 void ActorNavigationWorld::removeCell(const importer::CellCoord& cell) {
     m_cells.erase(cell);
     m_generatedCells.erase(cell);
+    m_pathgridCells.erase({cell.x, cell.z});
 }
 
 std::shared_ptr<void> ActorNavigationWorld::detachCell(const importer::CellCoord& cell) {
     auto authored = m_cells.extract(cell);
     auto generated = m_generatedCells.extract(cell);
-    if (authored.empty() && generated.empty()) return {};
+    auto pathgrid = m_pathgridCells.extract({cell.x, cell.z});
+    if (authored.empty() && generated.empty() && pathgrid.empty()) return {};
     struct RetiredCell {
         decltype(m_cells)::node_type authored;
         decltype(m_generatedCells)::node_type generated;
+        decltype(m_pathgridCells)::node_type pathgrid;
     };
     return std::make_shared<RetiredCell>(
-        RetiredCell{std::move(authored), std::move(generated)});
+        RetiredCell{std::move(authored), std::move(generated), std::move(pathgrid)});
 }
 
 void ActorNavigationWorld::clear() {
     m_cells.clear();
     m_generatedCells.clear();
+    m_pathgridCells.clear();
     m_residentDoors.clear();
 }
 
@@ -964,12 +968,84 @@ bool ActorNavigationWorld::buildWanderPath(
     return !outWaypoints.empty();
 }
 
+void ActorNavigationWorld::addPathgridCell(const importer::CellCoord& cell,
+    std::vector<odai::bethesda::Tes3PathgridPoint> points) {
+    if (points.empty()) m_pathgridCells.erase({cell.x, cell.z});
+    else m_pathgridCells.insert_or_assign({cell.x, cell.z}, std::move(points));
+}
+
+bool ActorNavigationWorld::buildPathgridPath(const Vector3& start, const Vector3& goal,
+    std::vector<ActorNavigationStep>& outWaypoints) const {
+    const std::vector<odai::bethesda::Tes3PathgridPoint>* chosen = nullptr;
+    std::size_t first = 0u, last = 0u;
+    float best = std::numeric_limits<float>::infinity();
+    const auto position = [](const auto& point) {
+        return Vector3{point.position[0], point.position[1], point.position[2]};
+    };
+    for (const auto& [cell, points] : m_pathgridCells) {
+        (void)cell;
+        float startScore = std::numeric_limits<float>::infinity();
+        float goalScore = startScore;
+        std::size_t from = 0u, to = 0u;
+        for (std::size_t i = 0u; i < points.size(); ++i) {
+            const auto p = position(points[i]);
+            const auto score = [&](const Vector3& requested) {
+                const float dy = requested.y - p.y;
+                const float horizontal = distanceSquaredXZ(requested, p);
+                return horizontal <= 500.0f * 500.0f && std::abs(dy) <= 300.0f
+                    ? horizontal + 4.0f * dy * dy : std::numeric_limits<float>::infinity();
+            };
+            if (score(start) < startScore) { startScore = score(start); from = i; }
+            if (score(goal) < goalScore) { goalScore = score(goal); to = i; }
+        }
+        if (startScore + goalScore < best) {
+            best = startScore + goalScore;
+            chosen = &points; first = from; last = to;
+        }
+    }
+    if (!chosen) return false;
+    const auto& points = *chosen;
+    std::vector<float> costs(points.size(), std::numeric_limits<float>::infinity());
+    std::vector<std::ptrdiff_t> parents(points.size(), -1);
+    using Entry = std::pair<float, std::size_t>;
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<>> queue;
+    costs[first] = 0.0f;
+    queue.emplace(0.0f, first);
+    while (!queue.empty()) {
+        const auto [cost, node] = queue.top(); queue.pop();
+        if (cost > costs[node]) continue;
+        if (node == last) break;
+        for (auto next : points[node].connections) {
+            if (next >= points.size()) continue;
+            const float candidate = cost + odai::math::length(position(points[node]) - position(points[next]));
+            if (candidate < costs[next]) {
+                costs[next] = candidate;
+                parents[next] = static_cast<std::ptrdiff_t>(node);
+                queue.emplace(candidate, next);
+            }
+        }
+    }
+    if (!std::isfinite(costs[last])) return false;
+    std::vector<std::size_t> route;
+    for (auto node = static_cast<std::ptrdiff_t>(last); node >= 0; node = parents[node]) {
+        route.push_back(static_cast<std::size_t>(node));
+        if (static_cast<std::size_t>(node) == first) break;
+    }
+    std::reverse(route.begin(), route.end());
+    for (auto node : route)
+        outWaypoints.push_back({ActorNavigationStepKind::Walk, position(points[node])});
+    if (odai::math::length(position(points[last]) - goal) > 0.01f)
+        outWaypoints.push_back({ActorNavigationStepKind::Walk, goal});
+    return true;
+}
+
 bool ActorNavigationWorld::buildPath(
     const Vector3& start,
     const Vector3& goal,
     std::vector<ActorNavigationStep>& outWaypoints,
     bool allowPartial) const {
     outWaypoints.clear();
+    if (!m_pathgridCells.empty()) return buildPathgridPath(start, goal, outWaypoints);
     GeneratedLocation generatedStart;
     GeneratedLocation generatedGoal;
     if (findNearestGenerated(start, 220.0f, 300.0f, generatedStart) &&

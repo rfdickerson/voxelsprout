@@ -100,11 +100,28 @@ does not certify navigation or UI input. All 64 registered CTest targets pass.
 
 The replay reaches Caius's normal level-3 prerequisite: INFO
 `7418104811174331576` retains `A1_4_MuzgobInformant=25` rather than offering the
-Vivec informant assignment. Normal skill growth/level-up is not implemented in
-the runtime, so that prerequisite cannot currently be earned by this replay.
-The level gate is preserved.
+Vivec informant assignment. The opening replay does not earn skill growth or
+confirm a level-up. Progression is partially implemented under MECH-TES3-006,
+but earning level 3 and returning to Caius through ordinary input remains
+unverified. The level gate is preserved.
 
-Remaining acceptance work: provide normal player progression, then earn the
+### Conversation presentation follow-up (2026-10-03)
+
+Scripted greetings and restored active dialogue now adopt the existing runtime
+response in the application panel without replaying result scripts. The eight-topic
+construction limit and nine-choice rendering limit are removed. Long responses
+use bounded text scrolling with Left/Right or the mouse wheel, and a smaller serif
+face keeps topics visible at a 768x432 logical window with native-DPI rendering.
+Local base-game captures verify a highlighted topic 12 in a 20-topic Caius list
+and a seven-line Nerevarine response showing lines 1-5 alongside topic 12 of 16.
+Evidence stays under `/tmp/mech-002-caius-dialogue*` and
+`/tmp/mech-002-caius-long-dialogue*`. Synthetic scripted-greeting and mid-dialogue
+save/load tests verify read-only presentation without repeating authored effects.
+The optimized runtime builds and the five focused runtime, script, save, dialogue,
+and UI test targets pass. The captures use replay saves; ordinary-input route
+verification remains required.
+
+Remaining acceptance work: verify normal player progression, then earn the
 remaining prerequisites and assert every retail main-quest gate, including the
 Vivec informants, lost prophecies, all seven recognitions, Archcanon, and Vivec.
 The opening replay and synthetic recognitions do not satisfy the complete

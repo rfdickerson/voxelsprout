@@ -37,15 +37,19 @@ void StackLayout::layoutChildren(bool isHorizontal) const {
     }
 }
 
+void HorizontalStack::layout() { layoutChildren(true); Widget::layout(); }
+
+void VerticalStack::layout() { layoutChildren(false); Widget::layout(); }
+
 void HorizontalStack::draw(UiDrawList& dl) const {
     if (!visible) return;
-    layoutChildren(true);
+
     drawChildren(dl);
 }
 
 void VerticalStack::draw(UiDrawList& dl) const {
     if (!visible) return;
-    layoutChildren(false);
+
     drawChildren(dl);
 }
 

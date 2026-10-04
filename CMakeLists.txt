@@ -225,10 +225,7 @@ add_library(odai_ui STATIC
     src/ui/widgets/radio_button.cc src/ui/widgets/spinner.cc src/ui/widgets/context_menu.cc
     src/ui/widgets/modal.cc src/ui/widgets/toast.cc src/ui/widgets/icon_button.cc
     src/ui/widgets/minimap_panel.cc src/ui/widgets/dialogue_panel.cc
-    src/ui/widgets/event_tracker_panel.cc src/ui/widgets/faction_panel.cc
-    src/ui/widgets/tes3_journal_panel.cc
-    src/ui/widgets/grid_picker_panel.cc src/ui/widgets/resource_bar_panel.cc
-    src/ui/widgets/selection_inspector_panel.cc)
+    src/ui/widgets/tes3_journal_panel.cc)
 odai_source_includes(odai_ui)
 target_include_directories(odai_ui PRIVATE ${Stb_INCLUDE_DIR})
 target_link_libraries(odai_ui PUBLIC odai_core nlohmann_json::nlohmann_json ZLIB::ZLIB)

@@ -16,6 +16,34 @@ than product capability definitions, so they do not add entries to PARITY.md.
 | 6 | [ARCH-006](ARCH-006-integration-ownership.md) | P2 | Give streaming and navigation integration explicit build ownership | Proposed |
 | 7 | [ARCH-007](ARCH-007-vulkan-resource-locality.md) | P2 | Localize Vulkan effect resource state and lifecycle | Proposed |
 | 8 | [ARCH-008](ARCH-008-probe-command-locality.md) | P2 | Partition Bethesda probe commands and publish dispatch metadata | Proposed |
+| 9 | [ARCH-009](ARCH-009-retire-unused-ui-panels.md) | P2 | Delete unused composite UI panels | Implemented |
+| 10 | [ARCH-010](ARCH-010-retire-compatibility-scaffolding.md) | P3 | Retire unused include/package compatibility scaffolding | Implemented |
+| 11 | [ARCH-011](ARCH-011-enforce-include-boundaries.md) | P1 | Enforce include boundaries with focused CI diagnostics | Proposed |
+| 12 | [ARCH-012](ARCH-012-navigation-evidence-freshness.md) | P1 | Detect stale include/configuration navigation evidence | Proposed |
+| 13 | [ARCH-013](ARCH-013-shader-build-dependencies.md) | P1 | Consolidate shader commands and fix incremental dependency tracking | Proposed |
+
+## Follow-up audit: 2026-10-03
+
+ARCH-009–013 extend the existing backlog without duplicating ARCH-002–008.
+Ranks 1–8 retain the original audit ordering; appended ranks identify this follow-up
+batch, not a claim that a P1 build correctness issue should wait behind P3 cleanup.
+For the new batch, address ARCH-013 and ARCH-012 first for trustworthy validation,
+then ARCH-011 for boundary enforcement. ARCH-009 is an independent deletion slice;
+ARCH-010 has lower payoff and requires a source-compatibility decision.
+
+The bounded review used current CMake declarations, navigation queries, local
+ownership guides and targeted source/reference searches. It identified 1,278 lines
+in five apparently unused composite UI panels and 176 lines in 44 old-path forwarding
+headers as candidates, not approved deletions or guaranteed savings. Tickets state
+the revalidation and compatibility checks required before removal. Source/build
+files, existing gameplay work and product capability statuses were not changed.
+No engine builds or runtime tests were run for this documentation-only audit.
+
+Do not delete `src/world/spatial_index.h`: the Vulkan backend still includes it.
+Do not infer that `oblivion_nif_lab` is disposable from its absence in CMake: the
+active NIF decoder cites its investigation tooling. Internal newvegas names,
+ODAI_FNV environment variables, Vulkan GI voxel shaders, and Bethesda puzzle logic
+are not obsolete merely because their names resemble retired features.
 
 ## Working a ticket
 

@@ -223,20 +223,21 @@ void addCell(std::vector<std::uint8_t>& file, std::uint32_t frmr, bool deleted) 
     addRecord(file, "CELL", body);
 }
 
-void addNamedExteriorCell(std::vector<std::uint8_t>& file, std::uint32_t frmr) {
+void addNamedExteriorCell(std::vector<std::uint8_t>& file, std::uint32_t frmr,
+    std::int32_t gridX = 2, std::int32_t gridZ = -3) {
     std::vector<std::uint8_t> body;
     addSubrecord(body, "NAME", "Test Town");
     std::vector<std::uint8_t> cellData(12u, 0u);
-    const std::int32_t gridX = 2;
-    const std::int32_t gridZ = -3;
     std::memcpy(cellData.data() + 4u, &gridX, sizeof(gridX));
     std::memcpy(cellData.data() + 8u, &gridZ, sizeof(gridZ));
     addSubrecord(body, "DATA", cellData);
-    std::vector<std::uint8_t> referenceId;
-    append(referenceId, frmr);
-    addSubrecord(body, "FRMR", referenceId);
-    addSubrecord(body, "NAME", "tr_test_actor");
-    addSubrecord(body, "DATA", std::vector<std::uint8_t>(24u, 0u));
+    if (frmr != 0u) {
+        std::vector<std::uint8_t> referenceId;
+        append(referenceId, frmr);
+        addSubrecord(body, "FRMR", referenceId);
+        addSubrecord(body, "NAME", "tr_test_actor");
+        addSubrecord(body, "DATA", std::vector<std::uint8_t>(24u, 0u));
+    }
     addRecord(file, "CELL", body);
 }
 
@@ -269,6 +270,7 @@ void testContentStore() {
     addActorAndItem(base);
     addCell(base, 0x00000042u, false);
     addNamedExteriorCell(base, 0x00000043u);
+    addNamedExteriorCell(base, 0u, 1, -3);
     writePlugin(root / "Morrowind.esm", base);
 
     std::vector<std::uint8_t> patch;
@@ -288,6 +290,26 @@ void testContentStore() {
     Tes3ContentStore content;
     check(content.load(order, "windows-1252", error), error);
     const Tes3DialogueDefinition* quest = content.findDialogue("tr_testquest");
+    const auto exteriorCell = content.findExteriorCell(2, -3);
+    check(exteriorCell != nullptr && exteriorCell->record == makeTes3RecordKey("CELL", "Test Town") &&
+              content.findExteriorCell(1, -3) != nullptr &&
+              content.findExteriorCell(1, -3)->record == exteriorCell->record &&
+              content.findExteriorCell(100, 100) == nullptr,
+          "exterior grids sharing an authored name retain their cell identity for player saves");
+    check(content.containsRecord(makeTes3RecordKey("DIAL", "TR_TestQuest")) &&
+              content.containsRecord(makeTes3RecordKey("INFO", "a")) &&
+              content.containsRecord(makeTes3RecordKey("INFO", "c")) &&
+              content.containsRecord(makeTes3RecordKey("STAT", "TR_TEST_STAT")),
+          "save reconciliation recognizes winning named records and dialogue entries");
+    check(!content.containsRecord(makeTes3RecordKey("INFO", "b")) &&
+              !content.containsRecord(makeTes3RecordKey("BOOK", "tr_test_stat")) &&
+              !content.containsRecord(makeRecordKey("Morrowind.esm", 0x43u)) &&
+              !content.containsRecord(RecordKey{}),
+          "save reconciliation rejects deleted INFOs, wrong types, and non-TES3 keys");
+    check(content.containsRecord(makeTes3ReferenceKey("Morrowind.esm", 0x43u)) &&
+              !content.containsRecord(makeTes3ReferenceKey("Morrowind.esm", 0x42u)) &&
+              !content.containsRecord(makeTes3ReferenceKey("Patch.esp", 0x43u)),
+          "save reconciliation checks defining-plugin FRMR identity and deletions");
     check(quest != nullptr && quest->type == Tes3DialogueType::Journal,
           "journal DIAL is keyed case-insensitively");
     check(quest != nullptr && quest->infos.size() == 2u &&
@@ -383,6 +405,37 @@ void testContentStore() {
 }  // namespace
 
 int main() {
+    {
+        Tes3NamedRecord grid;
+        grid.record = makeTes3RecordKey("PGRD", "Opening Ship");
+        Tes3SubrecordData data{"DATA", {}};
+        append(data.data, std::int32_t{0}); append(data.data, std::int32_t{0});
+        append(data.data, std::int16_t{64}); append(data.data, std::int16_t{2});
+        Tes3SubrecordData points{"PGRP", {}};
+        for (const auto target : {1u, 0u}) {
+            append(points.data, std::int32_t{90}); append(points.data, std::int32_t{-90});
+            append(points.data, std::int32_t{-88});
+            append(points.data, std::uint8_t{0}); append(points.data, std::uint8_t{1});
+            append(points.data, std::uint16_t{0});
+            (void)target;
+        }
+        Tes3SubrecordData edges{"PGRC", {}};
+        append(edges.data, std::uint32_t{1}); append(edges.data, std::uint32_t{0});
+        grid.subrecords = {data, points, edges};
+        std::vector<Tes3PathgridPoint> decoded;
+        std::string error;
+        check(decodeTes3Pathgrid(grid, decoded, error) && decoded.size() == 2u &&
+            decoded[0].position == std::array<float, 3>{90.0f, -88.0f, 90.0f} &&
+            decoded[0].connections == std::vector<std::uint32_t>{1u},
+            "authored pathgrid points convert to engine space and retain their connections");
+        grid.subrecords.back().data.resize(4u);
+        check(!decodeTes3Pathgrid(grid, decoded, error) && decoded.empty(),
+            "truncated pathgrid connections never publish a partial route");
+        grid.subrecords.back() = edges;
+        grid.subrecords.back().data[0] = 7u;
+        check(!decodeTes3Pathgrid(grid, decoded, error) && decoded.empty(),
+            "out-of-range pathgrid edges are rejected");
+    }
     testContentStore();
     if (failures == 0) std::cout << "tes3 content tests passed\n";
     return failures == 0 ? 0 : 1;

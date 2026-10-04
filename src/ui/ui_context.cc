@@ -25,6 +25,8 @@ void UiContext::update(const UiInput& input) {
         return;
     }
 
+    root_->layout();
+
     UiEvent move{};
     move.type = UiEvent::Type::MouseMove;
     move.mousePx = input.mousePx;
@@ -88,6 +90,7 @@ void UiContext::buildAppend(UiDrawList& drawList) const {
     if (root_ == nullptr || root_->opacity <= 0.0f || !root_->visible) {
         return;
     }
+    root_->layout();
     if (root_->opacity < 1.0f) {
         drawList.pushOpacity(root_->opacity);
         root_->draw(drawList);

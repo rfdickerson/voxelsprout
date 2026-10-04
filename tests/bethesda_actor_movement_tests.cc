@@ -75,6 +75,63 @@ std::uint64_t replayHash(const std::vector<double>& frameDeltas) {
 
 int main() {
     {
+        auto actor = walkingActor(false);
+        actor.position[0] = 200;
+        actor.standingHeightUnits = 128;
+        const float eye[3] = {0, 120, 0};
+        assert(actorIsInReach(actor, eye, 0, 0));
+        assert(actorIsInReach(actor, eye, 0, -0.3f));
+        assert(!actorIsInReach(actor, eye, 0, 0.675f));
+        assert(!actorIsInReach(actor, eye, 0, -1.2f));
+        assert(!actorIsInReach(actor, eye, 3.14159f, 0));
+        actor.standingHeightUnits = 64;
+        assert(!actorIsInReach(actor, eye, 0, 0));
+        assert(actorIsInReach(actor, eye, 0, -0.4f));
+    }
+    {
+        using namespace odai::bethesda;
+        BethesdaSession session;
+        BethesdaSessionConfig config;
+        config.game = odai::importer::bethesda::BethesdaGame::Morrowind;
+        config.contentFingerprint = "camera-interpolation-fixture";
+        config.playerObject = ObjectId::persistent(makeTes3RecordKey("NPC_", "player"));
+        std::string error;
+        assert(session.configure(config, error));
+        RuntimeObject player;
+        player.id = config.playerObject;
+        player.base = makeTes3RecordKey("NPC_", "player");
+        player.kind = RuntimeObjectKind::Actor;
+        assert(session.world().addInitialObject(player, error));
+        PhysicsCharacterConfig body;
+        body.position = {0, 100, 0};
+        assert(session.registerActorController(player.id, body, error));
+        PhysicsCharacterInput input;
+        input.desiredVelocity = {120, 0, 0};
+        assert(session.setActorControllerInput(player.id, input));
+        const auto before = session.physics().characterState(player.id)->position;
+        (void)session.advance(1.0 / 60.0);
+        const auto after = session.physics().characterState(player.id)->position;
+        assert(after.x > before.x);
+        const auto halfFrame = session.advance(1.0 / 120.0);
+        const auto visual = session.interpolatedPlayerPosition(
+            static_cast<float>(halfFrame.clock.interpolationAlpha));
+        assert(visual && std::abs(visual->x - (before.x + after.x) * 0.5f) < 0.001f);
+        assert(session.world().find(player.id)->transform.position[0] == after.x);
+        auto saved = session.physicsSnapshots();
+        saved.front().position = {1000, 100, 0};
+        assert(session.restorePhysicsSnapshots(saved, error));
+        assert(session.interpolatedPlayerPosition(0.0f)->x == 1000.0f);
+    }
+    {
+        odai::importer::ImportedSceneDoor hatch;
+        hatch.position[1] = 180.0f;
+        const float eye[3] = {};
+        assert(findDoorInReach({hatch}, eye, 0.0f, 1.57079632679f) == 0);
+        assert(findDoorInReach({hatch}, eye, 0.0f, 0.0f) == -1);
+        hatch.position[1] = 300.0f;
+        assert(findDoorInReach({hatch}, eye, 0.0f, 1.57079632679f) == -1);
+    }
+    {
         std::vector<SkinnedActor> actors{walkingActor(false)};
         const float destination[3] = {90.0f, 0.0f, 90.0f};
         applyActorScriptedMovement(actors[0], destination, 1u, true);
@@ -289,6 +346,139 @@ int main() {
     assert(std::fabs(tes3Actors[0].position[2] - 32.0f) < 1.0e-4f);
     assert(tes3Actors[0].runtimeControllerNeedsRelocation);
 
+    // A coordinate script must follow a route around a wall, rather than
+    // walking straight at it forever while GetAIPackageDone stays false.
+    {
+        auto scene = generatedScene;
+        for (auto& triangle : scene.collisionTriangles)
+            for (float& coordinate : triangle.vertices) coordinate *= 4.0f;
+        const float wall[2][9] = {
+            {256, 0, 0, 256, 200, 0, 256, 0, 384},
+            {256, 0, 384, 256, 200, 0, 256, 200, 384}};
+        for (const auto& vertices : wall) {
+            odai::importer::ImportedSceneCollisionTriangle triangle;
+            std::copy_n(vertices, 9u, triangle.vertices);
+            scene.collisionTriangles.push_back(triangle);
+        }
+        ActorNavigationWorld nav;
+        nav.addGeneratedCell({0, 0}, scene);
+        std::vector<SkinnedActor> guards{walkingActor(false)};
+        guards[0].position[0] = guards[0].position[2] = 32.0f;
+        const float destination[3] = {480.0f, 0.0f, 32.0f};
+        assert(applyActorScriptedMovement(guards[0], destination, 1u, true, &nav));
+        assert(guards[0].wanderPath.size() > 2u && guards[0].projectedToNavigation);
+        float maximumZ = guards[0].position[2];
+        for (int tick = 0; tick < 1800 && !guards[0].scriptedMoveArrived; ++tick) {
+            updateActorWandering(guards, 1.0f / 60.0f, &nav, noGround, noWalls, -1);
+            maximumZ = std::max(maximumZ, guards[0].position[2]);
+        }
+        assert(maximumZ > 384.0f);
+        assert(guards[0].scriptedMoveArrived && guards[0].position[0] > 400.0f);
+        const float unreachable[3] = {5000.0f, 0.0f, 5000.0f};
+        assert(!applyActorScriptedMovement(guards[0], unreachable, 2u, true, &nav));
+        assert(guards[0].scriptedMoveRevision == 1u);
+    }
+
+    {
+        ActorNavigationWorld nav;
+        using Point = odai::bethesda::Tes3PathgridPoint;
+        nav.addPathgridCell({0, 0}, std::vector<Point>{
+            {{0, 0, 0}, {1}}, {{0, 0, 200}, {0, 2}},
+            {{100, 50, 200}, {1, 3}}, {{100, 100, 0}, {2}}});
+        std::vector<ActorNavigationStep> path;
+        assert(nav.buildPath({0, 0, 0}, {100, 100, 0}, path) && path.size() == 4u);
+        assert(path[1].position.z == 200.0f && path.back().position.y == 100.0f);
+        assert(nav.buildPath({0, 0, 0}, {120, 100, 0}, path) && path.size() == 5u);
+        assert(path.back().position.x == 120.0f);
+        nav.addPathgridCell({0, 0}, std::vector<Point>{
+            {{0, 0, 0}, {}}, {{100, 100, 0}, {}}});
+        assert(!nav.buildPath({0, 0, 0}, {100, 100, 0}, path) && path.empty());
+        assert(nav.detachCell({0, 0}) && !nav.hasNavigation());
+    }
+
+    if (const char* path = std::getenv("ODAI_TES3_GUARD_SCENE")) {
+        odai::importer::ImportedScene scene;
+        assert(odai::importer::loadImportedScene(path, scene));
+        const float hatchEye[3] = {49.0f, 237.0f, -93.0f};
+        const int hatch = findDoorInReach(scene.doors, hatchEye, 1.324f, 0.675f);
+        std::cout << "retail ship hatch: doors=" << scene.doors.size() << " selected=" << hatch << std::endl;
+        assert(hatch >= 0 && scene.doors[hatch].targetKind ==
+            odai::importer::ImportedSceneDoorTargetKind::Exterior);
+        assert(!scene.doors[hatch].targetWorldspaceEditorId.empty());
+        ActorNavigationWorld nav;
+        auto guard = walkingActor(false);
+        guard.position[0] = 34.291294f;
+        guard.position[1] = 134.416962f;
+        guard.position[2] = -806.351807f;
+        const float destination[3] = {90.0f, -88.0f, 90.0f};
+        const char* data = std::getenv("ODAI_TES3_GUARD_DATA");
+        assert(data);
+        odai::importer::bethesda::FalloutLoadOrder order;
+        std::string error;
+        assert(order.open(data, {"Morrowind.esm"}, error));
+        odai::bethesda::Tes3ContentStore content;
+        assert(content.load(order, "windows-1252", error));
+        const auto* record = content.findRecord("PGRD", "Imperial Prison Ship");
+        assert(record);
+        std::vector<odai::bethesda::Tes3PathgridPoint> points;
+        assert(odai::bethesda::decodeTes3Pathgrid(*record, points, error));
+        nav.addGeneratedCell({0, 0}, scene);
+        nav.addPathgridCell({0, 0}, std::move(points));
+        const bool planned = applyActorScriptedMovement(guard, destination, 1u, true, &nav);
+        std::cout << "retail ship guard: planned=" << planned << " steps=" << guard.wanderPath.size() << std::endl;
+        assert(planned);
+        odai::bethesda::BethesdaPhysicsWorld physics;
+        assert(physics.initialize(error));
+        std::vector<odai::math::Vector3> vertices;
+        std::vector<std::uint32_t> indices;
+        for (const auto& triangle : scene.collisionTriangles) {
+            for (std::size_t corner = 0; corner < 3u; ++corner) {
+                indices.push_back(static_cast<std::uint32_t>(vertices.size()));
+                vertices.push_back({triangle.vertices[corner * 3u], triangle.vertices[corner * 3u + 1u],
+                    triangle.vertices[corner * 3u + 2u]});
+            }
+        }
+        assert(physics.addStreamedStaticCollision(1u, vertices, indices, error));
+        const auto id = odai::bethesda::ObjectId::runtime(1u);
+        odai::bethesda::PhysicsCharacterConfig config;
+        config.position = {guard.position[0], guard.position[1], guard.position[2]};
+        assert(physics.addCharacter(id, config, error));
+        guard.runtimeControllerOwned = true;
+        std::vector<SkinnedActor> guards{guard};
+        for (int tick = 0; tick < 3600 && !guards[0].scriptedMoveArrived; ++tick) {
+            const auto physical = physics.characterState(id);
+            assert(physical);
+            guards[0].position[0] = physical->position.x;
+            guards[0].position[1] = physical->position.y;
+            guards[0].position[2] = physical->position.z;
+            updateActorWandering(guards, 1.0f / 60.0f, &nav, noGround, noWalls, -1);
+            odai::bethesda::PhysicsCharacterInput input;
+            input.desiredVelocity = guards[0].runtimeRequestedVelocity;
+            assert(physics.setCharacterInput(id, input));
+            physics.step(1.0f / 60.0f);
+        }
+        std::cout << "retail guard arrival=" << guards[0].scriptedMoveArrived << " position="
+            << guards[0].position[0] << "," << guards[0].position[1] << "," << guards[0].position[2] << std::endl;
+        assert(guards[0].scriptedMoveArrived && guards[0].position[1] < -80.0f);
+        const float escortDestination[3] = {195.0f, 170.0f, -100.0f};
+        assert(applyActorScriptedMovement(guards[0], escortDestination, 2u, true, &nav));
+        for (int tick = 0; tick < 3600 && !guards[0].scriptedMoveArrived; ++tick) {
+            const auto physical = physics.characterState(id);
+            assert(physical);
+            guards[0].position[0] = physical->position.x;
+            guards[0].position[1] = physical->position.y;
+            guards[0].position[2] = physical->position.z;
+            updateActorWandering(guards, 1.0f / 60.0f, &nav, noGround, noWalls, -1);
+            odai::bethesda::PhysicsCharacterInput input;
+            input.desiredVelocity = guards[0].runtimeRequestedVelocity;
+            assert(physics.setCharacterInput(id, input));
+            physics.step(1.0f / 60.0f);
+        }
+        std::cout << "retail guard escort arrival=" << guards[0].scriptedMoveArrived << " position="
+            << guards[0].position[0] << "," << guards[0].position[1] << "," << guards[0].position[2] << std::endl;
+        assert(guards[0].scriptedMoveArrived && guards[0].position[1] > 100.0f);
+    }
+
     odai::importer::bethesda::FalloutNavMeshRecord floor;
     floor.formId = 1u;
     floor.vertices = {0.0f, 0.0f, 0.0f, 100.0f, 0.0f, 0.0f,
@@ -340,6 +530,15 @@ int main() {
     follower.runtimeDead = true;
     updateActorFollowTarget(follower, &followNavigation, {800.f, 0.f, -20.f}, true, .5f);
     assert(!follower.wanders);
+
+    SkinnedActor pursuer = walkingActor(true);
+    pursuer.followsPlayer = true;
+    updateActorFollowTarget(pursuer, &followNavigation, {150.f, 0.f, -20.f}, true, .5f, 100.f, 140.f);
+    assert(pursuer.wanders && pursuer.scriptedMoveActive); // Follow spacing would stop outside melee reach.
+    updateActorFollowTarget(pursuer, &followNavigation, {90.f, 0.f, -20.f}, true, .5f, 100.f, 140.f);
+    assert(!pursuer.wanders && !pursuer.scriptedMoveActive);
+    updateActorFollowTarget(pursuer, &followNavigation, {150.f, 0.f, -20.f}, true, .5f, 100.f, 140.f);
+    assert(pursuer.wanders); // Pursuit resumes while the target is still in attack range.
 
     std::vector<SkinnedActor> doorActors{walkingActor(true)};
     doorActors[0].projectedToNavigation = true;

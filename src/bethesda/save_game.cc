@@ -1664,7 +1664,79 @@ void collectRecordKeys(const PapyrusVmSnapshot& vm, std::set<RecordKey>& keys) {
     }
 }
 
+bool readSaveRoot(const std::filesystem::path& path, Json& root,
+    std::uint32_t& saveVersion, SaveLoadReport& outReport, std::string& outError) {
+    outReport = {};
+    try {
+        std::filesystem::path readPath = path;
+        std::ifstream input(readPath, std::ios::binary);
+        if (!input) {
+            readPath = path.string() + ".previous";
+            input = std::ifstream(readPath, std::ios::binary);
+            if (!input) { outError = "could not open save " + path.string(); return false; }
+            outReport.recoveredPrevious = true;
+            outReport.diagnostics.push_back(
+                "main save was absent; recovered the previous atomic generation");
+        }
+        input >> root;
+        saveVersion = root.at("version").get<std::uint32_t>();
+        if (root.at("format").get<std::string>() != "odai-save" ||
+            saveVersion == 0u || saveVersion > kOdaiSaveVersion) {
+            outError = "unsupported ODAI save format/version"; return false;
+        }
+        if (root.at("checksum").get<std::string>() != checksum(root.at("payload").dump())) {
+            outError = "ODAI save checksum mismatch"; return false;
+        }
+    } catch (const std::exception& exception) {
+        outError = std::string("malformed ODAI save: ") + exception.what(); return false;
+    }
+    outError.clear();
+    return true;
+}
+
 }  // namespace
+
+bool readOdaiPlayerStart(const std::filesystem::path& path, ObjectId player,
+    OdaiPlayerStart& outStart, SaveLoadReport& outReport, std::string& outError) {
+    Json root;
+    std::uint32_t version = 0;
+    if (!readSaveRoot(path, root, version, outReport, outError)) return false;
+    OdaiPlayerStart staged;
+    try {
+        const auto& payload = root.at("payload");
+        bool found = false;
+        for (const auto& saved : payload.at("world").at("objects")) {
+            ObjectId id;
+            if (!objectIdFromJson(saved.at("id"), id, outError)) return false;
+            if (id != player) continue;
+            if (found) { outError = "duplicate saved player object"; return false; }
+            RuntimeObject object;
+            if (!objectFromJson(saved, object, outError)) return false;
+            staged.space = object.currentSpace;
+            staged.transform = object.transform;
+            found = true;
+        }
+        if (!found) { outError = "save has no player object"; return false; }
+        if (payload.contains("physics")) {
+            for (const auto& saved : payload.at("physics")) {
+                ObjectId id;
+                if (!objectIdFromJson(saved.at("object"), id, outError)) return false;
+                if (id != player) continue;
+                if (staged.feetOrigin) { outError = "duplicate saved player physics"; return false; }
+                odai::math::Vector3 position;
+                if (!vectorFromJson(saved.at("position"), position, outError)) return false;
+                staged.transform.position = {position.x, position.y, position.z};
+                staged.feetOrigin = true;
+            }
+        }
+    } catch (const std::exception& exception) {
+        outError = std::string("invalid saved player placement: ") + exception.what();
+        return false;
+    }
+    outStart = std::move(staged);
+    outError.clear();
+    return true;
+}
 
 bool saveOdaiGameAtomic(
     const std::filesystem::path& path,
@@ -1727,32 +1799,9 @@ bool loadOdaiGame(
     const SaveLoadOptions& options,
     SaveLoadReport& outReport,
     std::string& outError) {
-    outReport = {};
     Json root;
     std::uint32_t saveVersion = 0u;
-    try {
-        std::filesystem::path readPath = path;
-        std::ifstream input(readPath, std::ios::binary);
-        if (!input) {
-            readPath = path.string() + ".previous";
-            input = std::ifstream(readPath, std::ios::binary);
-            if (!input) { outError = "could not open save " + path.string(); return false; }
-            outReport.recoveredPrevious = true;
-            outReport.diagnostics.push_back(
-                "main save was absent; recovered the previous atomic generation");
-        }
-        input >> root;
-        saveVersion = root.at("version").get<std::uint32_t>();
-        if (root.at("format").get<std::string>() != "odai-save" ||
-            saveVersion == 0u || saveVersion > kOdaiSaveVersion) {
-            outError = "unsupported ODAI save format/version"; return false;
-        }
-        if (root.at("checksum").get<std::string>() != checksum(root.at("payload").dump())) {
-            outError = "ODAI save checksum mismatch"; return false;
-        }
-    } catch (const std::exception& exception) {
-        outError = std::string("malformed ODAI save: ") + exception.what(); return false;
-    }
+    if (!readSaveRoot(path, root, saveVersion, outReport, outError)) return false;
     const Json& payload = root.at("payload");
     const std::map<std::string, QuestRuntimeState> registeredQuests = session.quests();
 
@@ -2556,6 +2605,36 @@ bool loadOdaiGame(
     if (!tes3State.present && session.config().game == importer::bethesda::BethesdaGame::Morrowind) {
         outReport.diagnostics.push_back(
             "save has no TES3 extension; journal, MWScript, topics, and dialogue initialized empty");
+    }
+    if (options.preparePlayerScene) {
+        const RuntimeObject* player = stagedWorld.find(session.playerObject());
+        OdaiPlayerStart start;
+        if (player != nullptr) {
+            start.space = player->currentSpace;
+            start.transform = player->transform;
+            for (const auto& character : desiredPhysics) {
+                if (character.object != player->id) continue;
+                start.transform.position = {character.position.x, character.position.y, character.position.z};
+                start.feetOrigin = true;
+                break;
+            }
+        }
+        bool prepared = false;
+        try {
+            if (player == nullptr) restoreError = "save has no player object for scene restoration";
+            else prepared = options.preparePlayerScene(start, restoreError);
+        } catch (const std::exception& exception) {
+            restoreError = exception.what();
+        }
+        if (!prepared) {
+            std::string ignored;
+            (void)session.restoreAnimationSnapshots(oldAnimations, ignored);
+            (void)session.restorePhysicsSnapshots(oldPhysics, ignored);
+            (void)session.restoreRagdollSnapshots(oldRagdolls, ignored);
+            (void)session.papyrus().restore(oldVm, ignored);
+            outError = "could not restore saved scene: " + restoreError;
+            return false;
+        }
     }
     session.world() = std::move(stagedWorld);
     session.questsForRestore() = std::move(quests);

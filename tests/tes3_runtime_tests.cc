@@ -196,6 +196,13 @@ void addUnloadedScriptedReference(std::vector<std::uint8_t>& file) {
         "set countHits to HitOnMe sunder\n"
         "if ( countHits == 1 )\nset countHits to 2\nendif\nend");
     record(file, "SCPT", heartScript);
+    std::vector<std::uint8_t> sunder;
+    sub(sunder, "NAME", "sunder");
+    std::vector<std::uint8_t> weaponData(32u, 0u);
+    const std::int16_t bluntWeapon = 3;
+    std::memcpy(weaponData.data() + 8u, &bluntWeapon, sizeof(bluntWeapon));
+    sub(sunder, "WPDT", std::move(weaponData));
+    record(file, "WEAP", sunder);
     std::vector<std::uint8_t> watcherScript;
     std::vector<std::uint8_t> watcherHeader(52u, 0u);
     std::memcpy(watcherHeader.data(), "HeartWatcher", 12u);
@@ -215,7 +222,28 @@ void addUnloadedScriptedReference(std::vector<std::uint8_t>& file) {
     std::vector<std::uint8_t> questActor;
     sub(questActor, "NAME", "quest_actor");
     record(file, "NPC_", questActor);
-
+    std::vector<std::uint8_t> hostileActor;
+    sub(hostileActor, "NAME", "hostile_actor");
+    std::vector<std::uint8_t> hostileAi(12u, 0u);
+    hostileAi[2] = 85;
+    sub(hostileActor, "AIDT", std::move(hostileAi));
+    record(file, "NPC_", hostileActor);
+    std::vector<std::uint8_t> peacefulActor;
+    sub(peacefulActor, "NAME", "peaceful_actor");
+    sub(peacefulActor, "SCRI", "PeacefulHitProbe");
+    record(file, "NPC_", peacefulActor);
+    std::vector<std::uint8_t> peacefulScript;
+    std::vector<std::uint8_t> peacefulHeader(52u, 0u);
+    std::memcpy(peacefulHeader.data(), "PeacefulHitProbe", 16u);
+    sub(peacefulScript, "SCHD", std::move(peacefulHeader));
+    sub(peacefulScript, "SCTX", "begin PeacefulHitProbe\nshort OnPCHitMe\nend");
+    record(file, "SCPT", peacefulScript);
+    std::vector<std::uint8_t> greetingScript;
+    std::vector<std::uint8_t> greetingHeader(52u, 0u);
+    std::memcpy(greetingHeader.data(), "ForcedGreeting", 14u);
+    sub(greetingScript, "SCHD", std::move(greetingHeader));
+    sub(greetingScript, "SCTX", "begin ForcedGreeting\nForceGreeting\nend");
+    record(file, "SCPT", greetingScript);
     std::vector<std::uint8_t> script;
     std::vector<std::uint8_t> scriptHeader(52u, 0u);
     std::memcpy(scriptHeader.data(), "UnloadedDisable", 15u);
@@ -323,6 +351,18 @@ void addUnloadedScriptedReference(std::vector<std::uint8_t>& file) {
         "set done to quest_actor->GetAIPackageDone\nend");
     record(file, "SCPT", aiScript);
 
+    for (const auto& [name, source] : std::vector<std::pair<std::string, std::string>>{
+        {"FollowRouteProbe", "begin FollowRouteProbe\nshort stayOutside\nAIFollow Player 0 0 0 0\nend"},
+        {"StopFollowProbe", "begin StopFollowProbe\nAiWander 0 0 0\nend"},
+        {"FollowArrivalProbe", "begin FollowArrivalProbe\nshort done\nif ( done == 1 )\nreturn\nendif\n"
+         "if ( GetCurrentAIPackage == 3 )\nif ( GetPCCell \"Bride's Yurt\" == 1 )\n"
+         "set done to 1\nJournal TR_RuntimeQuest 20\nAiWander 128 0 0\nendif\nendif\nend"}}) {
+        std::vector<std::uint8_t> body, header(52u, 0u);
+        std::memcpy(header.data(), name.data(), name.size());
+        sub(body, "SCHD", std::move(header));
+        sub(body, "SCTX", source);
+        record(file, "SCPT", body);
+    }
     std::vector<std::uint8_t> escortScript;
     std::vector<std::uint8_t> escortHeader(52u, 0u);
     std::memcpy(escortHeader.data(), "EscortRouteProbe", 16u);
@@ -774,6 +814,21 @@ void testAuthoredOpeningPositionAndSave() {
 
     const fs::path savePath = root / "opening.odai";
     check(saveOdaiGameAtomic(savePath, session, error), error);
+    OdaiPlayerStart start;
+    SaveLoadReport startReport;
+    const auto hashBeforeRead = session.deterministicHash();
+    check(readOdaiPlayerStart(savePath, session.playerObject(), start, startReport, error), error);
+    check(start.space == spawned->currentSpace && start.transform.position[2] == 135.0 &&
+              !start.feetOrigin && session.deterministicHash() == hashBeforeRead,
+          "startup reads authored interior and legacy position without advancing quest state");
+    const auto retained = start.transform.position;
+    check(!readOdaiPlayerStart(savePath, ObjectId::persistent(makeTes3RecordKey("NPC_", "missing")),
+              start, startReport, error) && start.transform.position == retained,
+          "missing startup player rejects without replacing placement");
+    fs::rename(savePath, savePath.string() + ".previous");
+    check(readOdaiPlayerStart(savePath, session.playerObject(), start, startReport, error) &&
+              startReport.recoveredPrevious, "startup recovers previous atomic generation");
+    fs::rename(savePath.string() + ".previous", savePath);
     BethesdaSession restored;
     check(restored.configure(config, error), error);
     check(restored.configureTes3Content(content, error), error);
@@ -786,6 +841,19 @@ void testAuthoredOpeningPositionAndSave() {
     check(restored.bindTes3ActorLocalScript(guardId, error) &&
               restored.tes3().scripts().threads().size() == threadCount,
           "restored actor script is not duplicated or restarted");
+    auto* exteriorPlayer = restored.world().find(restored.playerObject());
+    exteriorPlayer->currentSpace = {};
+    exteriorPlayer->currentSpace.kind = RuntimeSpaceKind::Exterior;
+    exteriorPlayer->currentSpace.worldspace = makeTes3RecordKey("WRLD", "vardenfell");
+    exteriorPlayer->currentSpace.cell = makeTes3RecordKey("CELL", "Balmora");
+    exteriorPlayer->currentSpace.gridX = -3;
+    exteriorPlayer->currentSpace.gridZ = -2;
+    exteriorPlayer->transform.position = {-24000.0, 20.0, 16000.0};
+    check(saveOdaiGameAtomic(savePath, restored, error), error);
+    check(readOdaiPlayerStart(savePath, restored.playerObject(), start, startReport, error) &&
+              start.space == exteriorPlayer->currentSpace &&
+              start.transform.position == exteriorPlayer->transform.position,
+          "startup preserves named exterior cell, world identity, grid and coordinates");
     fs::remove_all(root, ec);
 }
 
@@ -854,11 +922,39 @@ void testSessionSaveReloadMidDialogue() {
     check(restored.tes3().dialogue().active &&
               restored.tes3().dialogue().choices == topic.choices,
           "mid-dialogue authored Choice survives save/reload");
+    const auto presented = restored.tes3().currentDialogueResponse();
+    check(presented.accepted && presented.text == topic.text &&
+              presented.topic == topic.topic && presented.info == topic.info &&
+              presented.choices == topic.choices && restored.deterministicHash() == expectedHash,
+          "restored dialogue can be presented without rerunning its authored result");
     check(restored.tes3().journal().index("TR_RuntimeQuest") == 10 &&
               restored.tes3().scripts().globals().at("tr_test_global").number == 7.0,
           "TES3 journal and globals survive save/reload");
     check(restored.tes3().referenceOverrides() == original.tes3().referenceOverrides(),
           "sparse unloaded-reference overrides survive save/reload");
+
+    BethesdaSession reconciled;
+    config.contentFingerprint = "tes3-save-fixture-new-profile";
+    check(reconciled.configure(config, error), error);
+    check(reconciled.configureTes3Content(content, error), error);
+    SaveLoadOptions options;
+    options.recordAvailable = [content](const RecordKey& key) {
+        return content->containsRecord(key);
+    };
+    check(loadOdaiGame(savePath, reconciled, options, report, error), error);
+    check(report.contentReconciled &&
+              reconciled.tes3().journal().index("TR_RuntimeQuest") == 10 &&
+              reconciled.tes3().dialogue().choices == topic.choices &&
+              reconciled.tes3().referenceOverrides() == original.tes3().referenceOverrides(),
+          "profile reconciliation preserves TES3 quest, dialogue, spell, and reference records");
+    const auto beforeRejectedLoad = reconciled.deterministicHash();
+    options.recordAvailable = [content](const RecordKey& key) {
+        return key.recordType != "INFO" && content->containsRecord(key);
+    };
+    check(!loadOdaiGame(savePath, reconciled, options, report, error) &&
+              error.find("required records") != std::string::npos &&
+              reconciled.deterministicHash() == beforeRejectedLoad,
+          "a missing quest INFO rejects reconciliation without changing live progression");
     fs::remove_all(root, ec);
 }
 
@@ -1283,6 +1379,107 @@ void testAiPackageSameTickAndSave() {
     fs::remove_all(root, ec);
 }
 
+void testPersistentFollowersAndDoorTransfer() {
+    const fs::path root = fs::temp_directory_path() / "odai_tes3_follow_tests";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+    const auto content = makeContent(root);
+    BethesdaSession session;
+    BethesdaSessionConfig config;
+    config.game = BethesdaGame::Morrowind;
+    config.contentFingerprint = "tes3-follow-fixture";
+    std::string error;
+    check(session.configure(config, error), error);
+    check(session.configureTes3Content(content, error), error);
+    RuntimeSpaceState exterior;
+    exterior.kind = RuntimeSpaceKind::Exterior;
+    exterior.worldspace = makeTes3RecordKey("WRLD", "vardenfell");
+    RuntimeObject player;
+    player.id = session.playerObject();
+    player.base = makeTes3RecordKey("NPC_", "player");
+    player.kind = RuntimeObjectKind::Actor;
+    player.actorValues.emplace();
+    player.currentSpace = exterior;
+    check(session.world().addInitialObject(player, error), error);
+    std::vector<ObjectId> followers;
+    for (int i = 0; i < 5; ++i) {
+        RuntimeObject actor;
+        actor.id = session.world().allocateRuntimeId();
+        actor.base = makeTes3RecordKey("NPC_", "quest_actor");
+        actor.kind = RuntimeObjectKind::Actor;
+        actor.actorValues.emplace();
+        actor.currentSpace = exterior;
+        actor.currentSpace.gridX = i; // Adjacent exterior grids remain one space.
+        actor.transform.position[0] = i == 1 ? 801 : 100;
+        actor.transform.scale = 1.5;
+        if (i == 3) actor.actorValues->dead = true;
+        if (i == 4) actor.currentSpace.worldspace = makeTes3RecordKey("WRLD", "other");
+        followers.push_back(actor.id);
+        check(session.world().addInitialObject(actor, error), error);
+        check(session.tes3().scripts().start("FollowRouteProbe", actor.id, error, false, true) != 0u, error);
+    }
+    check(session.advance(1.0 / 60.0).diagnostics.empty(), "authored follow package executes");
+    for (auto& [id, thread] : session.tes3().scripts().threadsForRestore()) {
+        (void)id;
+        if (thread.owner == followers[2]) thread.locals["stayoutside"] = Tes3Value::fromNumber(1);
+    }
+    check(session.tes3FollowTarget(followers[0]) == player.id,
+          "TES3 follow target remains a runtime identity for continuous movement");
+    session.world().find(followers[0])->navigationRequest->status = NavigationRequestStatus::Arrived;
+    check(session.tes3FollowTarget(followers[0]) == player.id,
+          "being near the target does not end an indefinite follow package");
+    PhysicsCharacterConfig physical;
+    physical.position = {100, 0, 0};
+    check(session.registerActorController(followers[0], physical, error), error);
+    RuntimeSpaceState interior;
+    interior.kind = RuntimeSpaceKind::Interior;
+    interior.cell = makeTes3RecordKey("CELL", "Bride's Yurt");
+    RuntimeTransform destination;
+    destination.position = {10, 20, 30};
+    check(session.transferTes3PlayerFollowers(exterior, player.transform, interior, destination) == 1,
+          "only nearby living followers transfer; distant, stayOutside and other-world actors remain");
+    const auto* transferred = session.world().find(followers[0]);
+    check(transferred->currentSpace == interior && transferred->interior &&
+              transferred->transform.position == destination.position && transferred->transform.scale == 1.5 &&
+              transferred->navigationRequest->status == NavigationRequestStatus::Pending &&
+              !transferred->aiState->scriptedMoveArrived,
+          "door transfer preserves actor identity and scale without completing follow");
+    const auto pending = session.physicsSnapshots();
+    check(std::any_of(pending.begin(), pending.end(), [&](const auto& actor) {
+        return actor.object == followers[0] && actor.position.x == 10 && actor.position.y == 20 && actor.position.z == 30;
+    }), "door transfer updates the saved controller position");
+    session.world().find(player.id)->currentSpace = interior;
+    session.world().find(player.id)->transform = destination;
+    const auto save = root / "follow.odai";
+    check(saveOdaiGameAtomic(save, session, error), error);
+    BethesdaSession restored;
+    check(restored.configure(config, error), error);
+    check(restored.configureTes3Content(content, error), error);
+    SaveLoadReport report;
+    check(loadOdaiGame(save, restored, {}, report, error), error);
+    check(restored.tes3FollowTarget(followers[0]) == player.id &&
+              restored.world().find(followers[0])->currentSpace == interior,
+          "follow package and moved cell survive checkpoint load");
+    check(restored.tes3().scripts().start("FollowArrivalProbe", followers[0], error, true, true) != 0u, error);
+    check(restored.advance(1.0 / 60.0).diagnostics.empty() &&
+              restored.tes3().journal().index("TR_RuntimeQuest") == 20 &&
+              !restored.tes3FollowTarget(followers[0]).valid(),
+          "authored follow arrival resolves the quest and replaces the follow package");
+    const auto completedSave = root / "follow_completed.odai";
+    check(saveOdaiGameAtomic(completedSave, restored, error), error);
+    check(loadOdaiGame(completedSave, restored, {}, report, error), error);
+    const auto chronologySize = restored.tes3().journal().chronology().size();
+    check(restored.advance(1.0 / 60.0).diagnostics.empty() &&
+              restored.tes3().journal().chronology().size() == chronologySize,
+          "completed arrival script does not repeat its quest transition after load");
+    check(restored.tes3().scripts().start("StopFollowProbe", followers[0], error) != 0u, error);
+    check(restored.advance(1.0 / 60.0).diagnostics.empty() &&
+              !restored.tes3FollowTarget(followers[0]).valid(),
+          "an authored replacement package stops following");
+    fs::remove_all(root, ec);
+}
+
 void testScriptedDoorActivation() {
     const fs::path root = fs::temp_directory_path() / "odai_tes3_scripted_door_tests";
     std::error_code ec;
@@ -1320,6 +1517,18 @@ void testScriptedDoorActivation() {
     (void)session.advance(1.0 / 60.0);
     check(session.takeTes3DoorActivations().empty(),
           "consumed OnActivate does not reopen the door on later ticks");
+    const ObjectId hatchId = ObjectId::persistent(makeTes3ReferenceKey("fixture.esp", 0x81u));
+    RuntimeObject hatch;
+    hatch.id = hatchId;
+    hatch.kind = RuntimeObjectKind::Door;
+    hatch.base = makeTes3RecordKey("DOOR", "tutorial_hatch");
+    check(session.world().addInitialObject(std::move(hatch), error), error);
+    // An attached proximity/voice tutorial does not override default activation.
+    check(session.tes3().scripts().start("VoiceGate", hatchId, error, true, true) != 0u, error);
+    check(session.activateTes3Reference(hatchId, false, error), error);
+    const auto hatchActivations = session.takeTes3DoorActivations();
+    check(hatchActivations.size() == 1u && hatchActivations.front() == hatchId,
+          "a tutorial-only script does not swallow the ship hatch activation");
     fs::remove_all(root, ec);
 }
 
@@ -1397,24 +1606,39 @@ void testWeaponHitAndCrossReferenceLocal() {
     player.kind = RuntimeObjectKind::Actor;
     player.base = makeTes3RecordKey("NPC_", "player");
     player.actorValues.emplace();
+    const RecordKey weapon = makeTes3RecordKey("WEAP", "sunder");
+    player.inventory.push_back({weapon, 1});
     check(session.world().addInitialObject(std::move(player), error), error);
+    check(session.useInventoryItem(session.playerObject(), weapon, error), error);
+    check(session.advance(1.0 / 60.0).diagnostics.empty(), "equip weapon before attacking");
+    // Isolate contact/event delivery from the random hit-chance formula.
+    session.tes3().playerState().numericFilters["bluntweapon"] = 200.0;
     const ObjectId heart = ObjectId::persistent(makeTes3ReferenceKey("Morrowind.esm", 0x43u));
     RuntimeObject actor;
     actor.id = heart;
     actor.kind = RuntimeObjectKind::Actor;
     actor.base = makeTes3RecordKey("NPC_", "quest_actor");
     actor.actorValues.emplace();
+    actor.actorValues->health = actor.actorValues->maxHealth = 1000.0f;
+    actor.transform.position = {100.0, 0.0, 0.0};
     check(session.world().addInitialObject(std::move(actor), error), error);
+    PhysicsCharacterConfig controller;
+    check(session.registerActorController(session.playerObject(), controller, error), error);
+    controller.position = {100.0f, 0.0f, 0.0f};
+    check(session.registerActorController(heart, controller, error), error);
     check(session.tes3().scripts().start("HeartProbe", heart, error, true, true) != 0u,
           error);
     check(session.tes3().scripts().start(
               "HeartWatcher", session.playerObject(), error) != 0u, error);
-    session.dispatchTes3GameplayEvent("hitonme", heart,
-        Tes3Value::fromString("sunder"));
-    const auto step = session.advance(1.0 / 60.0);
+    MeleeAttackResult attack;
+    const auto step = session.advance(1.0 / 60.0, [&](std::uint64_t, double) {
+        attack = session.performMeleeAttack(session.playerObject(), {1.0f, 0.0f, 0.0f});
+    });
+    check(attack.accepted && attack.hit && attack.target == heart && !attack.killed,
+          "equipped weapon contacts the heart through the ordinary melee path");
     check(step.diagnostics.empty() &&
               session.tes3().scripts().globals().at("observedhits").number == 2.0,
-          "HitOnMe consumes the matching weapon and another script reads the heart local");
+          "melee contact delivers HitOnMe and another script reads the heart local");
     const auto thread = std::find_if(session.tes3().scripts().threads().begin(),
         session.tes3().scripts().threads().end(), [](const auto& pair) {
             return pair.second.program == "heartprobe";
@@ -1422,6 +1646,203 @@ void testWeaponHitAndCrossReferenceLocal() {
     check(thread != session.tes3().scripts().threads().end() &&
               !thread->second.eventVariables.contains("hitonme"),
           "matching HitOnMe clears the attack event");
+    const auto* struck = session.world().find(heart);
+    check(struck && struck->actorValues && struck->actorValues->health < 1000.0f &&
+              !session.tes3().playerState().deathCounts.contains("quest_actor"),
+          "a nonlethal scripted encounter hit changes health without counting a death");
+    check(struck->combatState && struck->combatState->combatTarget == session.playerObject(),
+          "an attacked TES3 actor enters combat against the player");
+    const fs::path savePath = root / "heart-contact.odai";
+    const auto expectedHash = session.deterministicHash();
+    check(saveOdaiGameAtomic(savePath, session, error), error);
+    BethesdaSession restored;
+    check(restored.configure(config, error), error);
+    check(restored.configureTes3Content(content, error), error);
+    SaveLoadReport report;
+    check(loadOdaiGame(savePath, restored, {}, report, error), error);
+    check(restored.deterministicHash() == expectedHash,
+          "weapon contact, health, script state, and attack cooldown survive save/load");
+    check(restored.world().find(heart)->combatState->combatTarget == restored.playerObject(),
+          "retaliation target survives encounter save/load");
+    check(!restored.performMeleeAttack(restored.playerObject(), {1.0f, 0.0f, 0.0f}).accepted,
+          "reloading the encounter does not bypass the attack cooldown");
+    check(restored.advance(1.0 / 60.0).diagnostics.empty(), "advance restored encounter");
+    const auto restoredThread = std::find_if(restored.tes3().scripts().threads().begin(),
+        restored.tes3().scripts().threads().end(), [](const auto& pair) {
+            return pair.second.program == "heartprobe";
+        });
+    check(restoredThread != restored.tes3().scripts().threads().end() &&
+              restoredThread->second.locals.at("counthits").number == 0.0,
+          "the consumed weapon-hit event does not replay after loading");
+    fs::remove_all(root, ec);
+}
+
+void testAuthoredAggression() {
+    const fs::path root = fs::temp_directory_path() / "odai_tes3_aggression_tests";
+    fs::create_directories(root);
+    const auto content = makeContent(root);
+    for (const std::string mode : {"near", "distant", "wall", "calm", "invisible",
+                                  "follower", "override", "friendly", "dead", "othercell", "unloaded"}) {
+        BethesdaSession session;
+        BethesdaSessionConfig config;
+        config.game = BethesdaGame::Morrowind;
+        config.contentFingerprint = "tes3-aggression-fixture";
+        std::string error;
+        check(session.configure(config, error), error);
+        check(session.configureTes3Content(content, error), error);
+        RuntimeObject player;
+        player.id = session.playerObject(); player.kind = RuntimeObjectKind::Actor;
+        player.base = makeTes3RecordKey("NPC_", "player"); player.actorValues.emplace();
+        player.currentSpace.kind = RuntimeSpaceKind::Interior;
+        player.currentSpace.cell = makeTes3RecordKey("CELL", "Test Cell");
+        check(session.world().addInitialObject(player, error), error);
+        RuntimeObject enemy;
+        enemy.id = ObjectId::persistent(makeTes3ReferenceKey("Morrowind.esm", 0x43u));
+        enemy.kind = RuntimeObjectKind::Actor; enemy.actorValues.emplace();
+        enemy.base = makeTes3RecordKey("NPC_", "hostile_actor");
+        enemy.currentSpace = player.currentSpace;
+        enemy.transform.position = {mode == "distant" ? 1900.0 : 200.0, 0, 0};
+        if (mode == "othercell") enemy.currentSpace.cell = makeTes3RecordKey("CELL", "Elsewhere");
+        if (mode == "dead") enemy.actorValues->dead = true;
+        if (mode == "follower") {
+            enemy.navigationRequest.emplace();
+            enemy.navigationRequest->destination = player.id;
+        }
+        check(session.world().addInitialObject(enemy, error), error);
+        PhysicsCharacterConfig controller;
+        check(session.registerActorController(player.id, controller, error), error);
+        controller.position = {float(enemy.transform.position[0]), 0, 0};
+        if (mode != "unloaded") check(session.registerActorController(enemy.id, controller, error), error);
+        if (mode == "override")
+            session.tes3().referenceOverridesForRestore()[enemy.id].locals["stat:fight"] = Tes3Value::fromNumber(0);
+        if (mode == "friendly")
+            session.tes3().referenceOverridesForRestore()[enemy.id].locals["stat:disposition"] = Tes3Value::fromNumber(100);
+        if (mode == "follower") {
+            auto& state = session.tes3().referenceOverridesForRestore()[enemy.id];
+            state.locals["ai:package"] = Tes3Value::fromNumber(3);
+        }
+        if (mode == "calm" || mode == "invisible") {
+            Tes3ActiveSpell spell;
+            spell.spell = makeTes3RecordKey("SPEL", "test_effect");
+            Tes3ActiveSpellEffect effect;
+            effect.effectId = mode == "calm" ? 49 : 39;
+            effect.magnitude = 100; effect.expiresTick = 1000;
+            spell.effects.push_back(effect);
+            session.tes3().activeSpellsForRestore()[mode == "calm" ? enemy.id : player.id].push_back(spell);
+        }
+        if (mode == "wall") {
+            const std::vector<odai::math::Vector3> wall{
+                {100, -100, -100}, {100, 200, -100}, {100, 200, 100}, {100, -100, 100}};
+            const std::vector<std::uint32_t> triangles{0, 1, 2, 0, 2, 3};
+            check(session.physics().addStaticCollision(ObjectId::runtime(99), wall, triangles, error), error);
+        }
+        check(session.advance(1.0 / 60.0).diagnostics.empty(), "authored aggression step: " + mode);
+        const auto* actor = session.world().find(enemy.id);
+        const bool fighting = actor->combatState && actor->combatState->combatTarget == player.id;
+        check(fighting == (mode == "near"), "authored aggression gating: " + mode);
+    }
+    fs::remove_all(root);
+}
+
+void testMeleeMissRetaliationAndPeacefulScript() {
+    const fs::path root = fs::temp_directory_path() / "odai_tes3_retaliation_tests";
+    fs::create_directories(root);
+    const auto content = makeContent(root);
+    for (bool peaceful : {false, true}) {
+        BethesdaSession session;
+        BethesdaSessionConfig config;
+        config.game = BethesdaGame::Morrowind;
+        config.contentFingerprint = "tes3-retaliation-fixture";
+        std::string error;
+        check(session.configure(config, error), error);
+        check(session.configureTes3Content(content, error), error);
+        RuntimeObject player;
+        player.id = session.playerObject(); player.kind = RuntimeObjectKind::Actor;
+        player.base = makeTes3RecordKey("NPC_", "player"); player.actorValues.emplace();
+        check(session.world().addInitialObject(player, error), error);
+        RuntimeObject victim;
+        victim.id = ObjectId::persistent(makeTes3ReferenceKey("Morrowind.esm", 0x43u));
+        victim.kind = RuntimeObjectKind::Actor; victim.actorValues.emplace();
+        victim.base = makeTes3RecordKey("NPC_", peaceful ? "peaceful_actor" : "quest_actor");
+        victim.transform.position = {100, 0, 0};
+        check(session.world().addInitialObject(victim, error), error);
+        PhysicsCharacterConfig controller;
+        check(session.registerActorController(player.id, controller, error), error);
+        controller.position = {100, 0, 0};
+        check(session.registerActorController(victim.id, controller, error), error);
+        if (peaceful)
+            check(session.tes3().scripts().start("PeacefulHitProbe", victim.id, error, true, true) != 0,
+                  error);
+        // A guaranteed miss must still count as an attack attempt.
+        session.tes3().playerState().numericFilters["handtohand"] = -1000;
+        MeleeAttackResult attack;
+        const auto step = session.advance(1.0 / 60.0, [&](std::uint64_t, double) {
+            attack = session.performMeleeAttack(player.id, {1, 0, 0});
+        });
+        check(step.diagnostics.empty() && attack.accepted && !attack.hit && attack.target == victim.id,
+              "missed TES3 melee attack still identifies the victim");
+        const auto* target = session.world().find(victim.id);
+        check(target->actorValues->health == victim.actorValues->health,
+              "missed swing causes no health damage");
+        check(peaceful ? (!target->combatState || !target->combatState->combatTarget.valid())
+                       : (target->combatState && target->combatState->combatTarget == player.id),
+              "miss provokes retaliation except for authored Fight-zero OnPCHitMe actors");
+        if (peaceful) {
+            bool observed = false;
+            for (const auto& [id, thread] : session.tes3().scripts().threads()) {
+                (void)id;
+                if (thread.owner == victim.id && thread.locals.contains("onpchitme"))
+                    observed = thread.locals.at("onpchitme").number == 1;
+            }
+            check(observed, "peaceful actor receives the declared OnPCHitMe local");
+        }
+    }
+    fs::remove_all(root);
+}
+
+void testScriptedGreetingPresentation() {
+    const fs::path root = fs::temp_directory_path() / "odai_tes3_forced_greeting_tests";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+    const auto content = makeContent(root);
+    BethesdaSessionConfig config;
+    config.game = BethesdaGame::Morrowind;
+    config.contentFingerprint = "tes3-forced-greeting-fixture";
+    BethesdaSession session;
+    std::string error;
+    check(session.configure(config, error), error);
+    check(session.configureTes3Content(content, error), error);
+    RuntimeObject player;
+    player.id = session.playerObject();
+    player.base = makeTes3RecordKey("NPC_", "player");
+    player.kind = RuntimeObjectKind::Actor;
+    player.actorValues.emplace();
+    check(session.world().addInitialObject(std::move(player), error), error);
+    RuntimeObject actor;
+    actor.id = ObjectId::persistent(makeTes3ReferenceKey("Morrowind.esm", 0x43u));
+    const auto speaker = actor.id;
+    actor.base = makeTes3RecordKey("NPC_", "quest_actor");
+    actor.kind = RuntimeObjectKind::Actor;
+    actor.actorValues.emplace();
+    check(session.world().addInitialObject(std::move(actor), error), error);
+    check(!session.tes3().currentDialogueResponse().accepted,
+          "an inactive dialogue has no response to present");
+    check(session.tes3().scripts().start("ForcedGreeting", speaker, error) != 0u, error);
+    check(session.advance(1.0 / 60.0).diagnostics.empty(), "scripted greeting executes normally");
+    const auto hash = session.deterministicHash();
+    const auto greeting = session.tes3().currentDialogueResponse();
+    check(greeting.accepted && greeting.info == makeTes3RecordKey("INFO", "greet") &&
+              greeting.text == "Would you ask about the Sanctuary?" &&
+              session.tes3().dialogue().actor.object == speaker &&
+              session.tes3().knownTopics().contains(makeTes3RecordKey("DIAL", "Sanctuary")) &&
+              session.deterministicHash() == hash,
+          "ForceGreeting exposes its authored response and speaker without replaying the result");
+    check(session.selectTes3Topic("Sanctuary").accepted,
+          "the player can continue from a scripted greeting through ordinary topic selection");
+    session.tes3().endDialogue();
+    check(!session.tes3().currentDialogueResponse().accepted,
+          "ending the conversation removes its presentation response");
     fs::remove_all(root, ec);
 }
 
@@ -1974,9 +2395,13 @@ int main() {
     testArtifactEquipScriptAndSave();
     testScriptedWorldPickup();
     testAiPackageSameTickAndSave();
+    testPersistentFollowersAndDoorTransfer();
     testScriptedDoorActivation();
     testFinaleShieldAndRestoreAttribute();
     testWeaponHitAndCrossReferenceLocal();
+    testMeleeMissRetaliationAndPeacefulScript();
+    testAuthoredAggression();
+    testScriptedGreetingPresentation();
     testSayDoneWaitsAcrossTicks();
     testCharacterMenuRequestAndSave();
     testWorldMessageChoiceAndSave();

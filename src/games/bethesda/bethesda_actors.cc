@@ -2417,7 +2417,8 @@ void updateActorPoses(std::span<SkinnedActor> actors, float deltaSeconds) {
 }
 
 void updateActorFollowTarget(SkinnedActor& actor, const ActorNavigationWorld* navigation,
-    const odai::math::Vector3& target, bool targetAvailable, float deltaSeconds) {
+    const odai::math::Vector3& target, bool targetAvailable, float deltaSeconds,
+    float stoppingDistance, float resumeDistance) {
     if (!actor.followsPlayer) return;
     actor.followRepathSeconds = std::max(0.f, actor.followRepathSeconds - std::max(0.f, deltaSeconds));
     const odai::math::Vector3 start{actor.position[0], actor.position[1], actor.position[2]};
@@ -2430,7 +2431,7 @@ void updateActorFollowTarget(SkinnedActor& actor, const ActorNavigationWorld* na
         actor.followSpeedMultiplier = 1.f;
     };
     if (!targetAvailable || actor.runtimeDead || actor.talking || !navigation ||
-        !navigation->hasNavigation() || distance < (actor.wanders ? 160.f : 230.f)) {
+        !navigation->hasNavigation() || distance < (actor.wanders ? stoppingDistance : resumeDistance)) {
         stop(); return;
     }
     // Separate enter/exit thresholds prevent walk/run oscillation while
@@ -2450,9 +2451,15 @@ void updateActorFollowTarget(SkinnedActor& actor, const ActorNavigationWorld* na
     actor.scriptedMoveArrived = false;
 }
 
-void applyActorScriptedMovement(SkinnedActor& actor, const float destination[3],
-    std::uint64_t revision, bool moving) {
-    if (revision == actor.scriptedMoveRevision) return;
+bool applyActorScriptedMovement(SkinnedActor& actor, const float destination[3],
+    std::uint64_t revision, bool moving, const ActorNavigationWorld* navigation) {
+    if (revision == actor.scriptedMoveRevision) return true;
+    std::vector<ActorNavigationStep> path;
+    if (moving && navigation && navigation->hasNavigation()) {
+        const odai::math::Vector3 start{actor.position[0], actor.position[1], actor.position[2]};
+        const odai::math::Vector3 goal{destination[0], destination[1], destination[2]};
+        if (!navigation->buildPath(start, goal, path) || path.empty()) return false;
+    }
     actor.scriptedMoveRevision = revision;
     actor.scriptedMoveActive = moving;
     actor.scriptedMoveArrived = false;
@@ -2462,6 +2469,16 @@ void applyActorScriptedMovement(SkinnedActor& actor, const float destination[3],
     actor.wanderPath.clear();
     actor.wanderPathIndex = 0u;
     std::copy_n(destination, 3u, actor.wanderTarget);
+    if (!path.empty()) {
+        actor.wanderPath = std::move(path);
+        actor.wanderPathIndex = 1u;
+        const auto& first = actor.wanderPath.front().position;
+        actor.wanderTarget[0] = first.x;
+        actor.wanderTarget[1] = first.y;
+        actor.wanderTarget[2] = first.z;
+        actor.projectedToNavigation = true;
+    }
+    return true;
 }
 
 void updateActorWandering(
@@ -2881,6 +2898,25 @@ float conversationFaceHeight(const SkinnedActor& actor) {
         : kFallbackUnits;
 }
 
+int findDoorInReach(const std::vector<importer::ImportedSceneDoor>& doors,
+    const float cameraPosition[3], float yaw, float pitch) {
+    const odai::math::Vector3 forward{std::cos(yaw) * std::cos(pitch),
+        std::sin(pitch), std::sin(yaw) * std::cos(pitch)};
+    int best = -1;
+    float bestDistanceSquared = 260.0f * 260.0f;
+    for (std::size_t i = 0u; i < doors.size(); ++i) {
+        const odai::math::Vector3 delta{doors[i].position[0] - cameraPosition[0],
+            doors[i].position[1] - cameraPosition[1], doors[i].position[2] - cameraPosition[2]};
+        const float distanceSquared = odai::math::lengthSquared(delta);
+        if (distanceSquared > bestDistanceSquared) continue;
+        if (distanceSquared > 1.0e-6f &&
+            odai::math::dot(delta, forward) / std::sqrt(distanceSquared) < 0.35f) continue;
+        best = static_cast<int>(i);
+        bestDistanceSquared = distanceSquared;
+    }
+    return best;
+}
+
 bool actorIsInReach(
     const SkinnedActor& actor, const float cameraPosition[3], float cameraYawRadians
 ) {
@@ -2901,6 +2937,20 @@ bool actorIsInReach(
     const float forwardX = std::cos(cameraYawRadians);
     const float forwardZ = std::sin(cameraYawRadians);
     return (((dx / horizontal) * forwardX) + ((dz / horizontal) * forwardZ)) >= kActorTalkFacingDot;
+}
+
+bool actorIsInReach(const SkinnedActor& actor, const float cameraPosition[3],
+    float cameraYawRadians, float cameraPitchRadians) {
+    if (!std::isfinite(cameraPitchRadians) ||
+        !actorIsInReach(actor, cameraPosition, cameraYawRadians)) return false;
+    const float horizontal = std::hypot(actor.position[0] - cameraPosition[0],
+                                        actor.position[2] - cameraPosition[2]);
+    const float feet = actor.position[1] - actor.demoFootOffset;
+    const float height = actor.standingHeightUnits > 1 ? actor.standingHeightUnits : 128;
+    constexpr float padding = 0.105f; // six degrees around the actor's vertical extent
+    const float low = std::atan2(feet - cameraPosition[1], horizontal) - padding;
+    const float high = std::atan2(feet + height - cameraPosition[1], horizontal) + padding;
+    return cameraPitchRadians >= low && cameraPitchRadians <= high;
 }
 
 int findActorInReach(

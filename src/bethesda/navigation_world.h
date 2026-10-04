@@ -12,6 +12,7 @@
 #include "import/bethesda/fallout_records.h"
 #include "import/imported_scene.h"
 #include "math/math.h"
+#include "bethesda/tes3_content.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -89,6 +90,9 @@ public:
         const importer::CellCoord& cell,
         const std::vector<importer::bethesda::FalloutNavMeshRecord>& records);
 
+    void addPathgridCell(const importer::CellCoord& cell,
+        std::vector<odai::bethesda::Tes3PathgridPoint> points);
+
     // Builds navigation from ImportedScene collision for formats without
     // authored navmeshes, notably Morrowind and Tamriel Rebuilt.  Multiple
     // floor samples may occupy the same XZ raster coordinate, so bridges,
@@ -152,7 +156,7 @@ public:
     // Actor planning must not infer availability from meshCount(): generated
     // Morrowind/Tamriel Rebuilt cells intentionally have no authored meshes.
     [[nodiscard]] bool hasNavigation() const {
-        return !m_cells.empty() || !m_generatedCells.empty();
+        return !m_cells.empty() || !m_generatedCells.empty() || !m_pathgridCells.empty();
     }
 
 private:
@@ -200,6 +204,8 @@ private:
         const odai::math::Vector3& start,
         const odai::math::Vector3& goal,
         std::vector<ActorNavigationStep>& outWaypoints) const;
+    [[nodiscard]] bool buildPathgridPath(const odai::math::Vector3& start,
+        const odai::math::Vector3& goal, std::vector<ActorNavigationStep>& outWaypoints) const;
     [[nodiscard]] bool buildGeneratedWanderPath(
         const odai::math::Vector3& start,
         const odai::math::Vector3& origin,
@@ -210,6 +216,8 @@ private:
     std::unordered_map<importer::CellCoord, std::vector<Mesh>, importer::CellCoordHash> m_cells;
     std::unordered_map<importer::CellCoord, GeneratedCell, importer::CellCoordHash>
         m_generatedCells;
+    std::map<std::pair<std::int32_t, std::int32_t>,
+        std::vector<odai::bethesda::Tes3PathgridPoint>> m_pathgridCells;
     std::vector<importer::ImportedSceneDoor> m_residentDoors;
 };
 

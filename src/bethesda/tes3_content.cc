@@ -613,6 +613,7 @@ bool Tes3ContentStore::load(
     m_factions.clear();
     m_spells.clear();
     m_namedRecords.clear();
+    m_exteriorCells.clear();
     m_references.clear();
     m_stats = {};
     if (order.empty()) {
@@ -688,6 +689,18 @@ bool Tes3ContentStore::load(
             const std::string id = recordId(record, m_encoding);
             if (id.empty()) return;
             const RecordKey key = makeTes3RecordKey(record.type, id);
+            if (record.type == "CELL" && !cellIsInterior(record)) {
+                // Exterior CELL identity is its grid; several grids may share
+                // one authored name (for example Balmora).
+                for (const auto& sub : record.subrecords) {
+                    if (sub.type == "DATA" && sub.size >= 12u) {
+                        const auto grid = std::make_pair(readI32(sub.data + 4), readI32(sub.data + 8));
+                        if (hasDeletion(record)) m_exteriorCells.erase(grid);
+                        else m_exteriorCells.insert_or_assign(grid, key);
+                        break;
+                    }
+                }
+            }
             if (hasDeletion(record)) {
                 m_namedRecords.erase(key);
                 if (record.type == "SCPT") m_scripts.erase(key);
@@ -845,6 +858,80 @@ const Tes3NamedRecord* Tes3ContentStore::findRecord(
     std::string_view type, std::string_view id) const {
     const auto found = m_namedRecords.find(makeTes3RecordKey(std::string(type), std::string(id)));
     return found == m_namedRecords.end() ? nullptr : &found->second;
+}
+
+const Tes3NamedRecord* Tes3ContentStore::findExteriorCell(std::int32_t gridX, std::int32_t gridZ) const {
+    const auto found = m_exteriorCells.find({gridX, gridZ});
+    if (found == m_exteriorCells.end()) return nullptr;
+    const auto record = m_namedRecords.find(found->second);
+    return record == m_namedRecords.end() ? nullptr : &record->second;
+}
+
+bool Tes3ContentStore::containsRecord(const RecordKey& key) const {
+    if (!key.valid()) return false;
+    if (key.kind == RecordKeyKind::Tes3Reference) {
+        return m_references.contains(ObjectId::persistent(key));
+    }
+    if (key.kind != RecordKeyKind::Tes3Named) return false;
+    if (key.recordType == "DIAL") return m_dialogues.contains(key);
+    if (key.recordType == "INFO") {
+        for (const auto& [topicKey, topic] : m_dialogues) {
+            (void)topicKey;
+            for (const auto& info : topic.infos) {
+                if (info.record == key) return true;
+            }
+        }
+        return false;
+    }
+    return m_namedRecords.contains(key);
+}
+
+bool decodeTes3Pathgrid(const Tes3NamedRecord& record,
+    std::vector<Tes3PathgridPoint>& outPoints, std::string& outError) {
+    outPoints.clear();
+    outError.clear();
+    const std::vector<std::uint8_t>* points = nullptr;
+    const std::vector<std::uint8_t>* edges = nullptr;
+    std::optional<std::size_t> declaredCount;
+    for (const auto& sub : record.subrecords) {
+        if (sub.type == "PGRP") points = &sub.data;
+        if (sub.type == "PGRC") edges = &sub.data;
+        if (sub.type == "DATA" && sub.data.size() == 12u)
+            declaredCount = static_cast<std::uint16_t>(readI16(sub.data.data() + 10u));
+    }
+    if (!points || !edges || points->size() % 16u != 0u || edges->size() % 4u != 0u ||
+        !declaredCount || *declaredCount != points->size() / 16u) {
+        outError = "invalid TES3 pathgrid point/count/connection data";
+        return false;
+    }
+    std::vector<Tes3PathgridPoint> decoded;
+    std::size_t cursor = 0u;
+    for (std::size_t index = 0u; index < *declaredCount; ++index) {
+        const auto* point = points->data() + index * 16u;
+        const auto count = point[13u];
+        if (cursor + count > edges->size() / 4u) {
+            outError = "truncated TES3 pathgrid connections";
+            return false;
+        }
+        Tes3PathgridPoint value;
+        value.position = {static_cast<float>(readI32(point)),
+            static_cast<float>(readI32(point + 8u)), -static_cast<float>(readI32(point + 4u))};
+        for (std::size_t edge = 0u; edge < count; ++edge) {
+            const auto target = readU32(edges->data() + cursor++ * 4u);
+            if (target >= *declaredCount) {
+                outError = "TES3 pathgrid connection is out of range";
+                return false;
+            }
+            value.connections.push_back(target);
+        }
+        decoded.push_back(std::move(value));
+    }
+    if (cursor != edges->size() / 4u) {
+        outError = "unused TES3 pathgrid connections";
+        return false;
+    }
+    outPoints = std::move(decoded);
+    return true;
 }
 
 }  // namespace odai::bethesda

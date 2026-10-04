@@ -1377,6 +1377,24 @@ void retailRecords(const fs::path& dataRoot) {
     std::cout << "Local retail record and initialization checks completed; this is not a normal-input playthrough.\n";
 }
 void tests(const fs::path& root) {
+    {
+        Tes3NamedRecord record;
+        record.record = makeTes3RecordKey("CLAS", "choice");
+        record.subrecords.push_back({"CLDT", std::vector<std::uint8_t>(60)});
+        check(!tes3CharacterChoiceIsPlayable(record), "NPC class excluded from character choices");
+        put(record.subrecords.front().data, 52, std::uint32_t(1));
+        check(tes3CharacterChoiceIsPlayable(record), "playable class included in character choices");
+        record.subrecords.front().data.resize(52);
+        check(!tes3CharacterChoiceIsPlayable(record), "truncated class flags rejected");
+        record.record = makeTes3RecordKey("RACE", "choice");
+        record.subrecords.front() = {"RADT", std::vector<std::uint8_t>(140)};
+        put(record.subrecords.front().data, 136, std::uint32_t(2));
+        check(!tes3CharacterChoiceIsPlayable(record), "beast flag alone does not make a race playable");
+        put(record.subrecords.front().data, 136, std::uint32_t(3));
+        check(tes3CharacterChoiceIsPlayable(record), "playable beast race included");
+        record.subrecords.front().data.resize(136);
+        check(!tes3CharacterChoiceIsPlayable(record), "truncated race flags rejected");
+    }
     const auto content = fixture(root); testImportedRepairCondition(content, root); testGameplayRepair(content, root); testInventoryCondition(content, root); testNpcReputation(content, root); testAutomaticTrainers(content); testTrainerAbilities(content, root); testDerivedDisposition(content, root); testPersuasion(content, root); testCustomClassInput(content, root); testRestEffectTime(content);
     testGameplayFalls(content, root); testArmorContacts(content, root); testWeaponHitEligibility(content, root);
     testGameplaySwimming(content, root); testGameplayMotion(content); BethesdaSession session; setup(session, content);

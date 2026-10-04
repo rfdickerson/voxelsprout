@@ -13,6 +13,7 @@ parser.add_argument('--smoke', type=Path, help='Synthetic renderer test executab
 args = parser.parse_args()
 root = args.package.resolve()
 required = ['bin/odai', 'bin/odai-launcher', 'share/odai/skyrim-slice.json',
+            'share/applications/odai.desktop', 'share/doc/odai/SECURITY.md',
             'share/odai/assets/fonts/Inter-Regular.ttf', 'share/doc/odai/LICENSE',
             'share/doc/odai/THIRD_PARTY_NOTICES.md']
 for name in required:

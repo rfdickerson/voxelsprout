@@ -350,6 +350,7 @@ protected:
     bool loadScenarioQuestDefinitions(const odai::bethesda::ScenarioDefinition& scenario);
     bool saveGameplayState();
     bool loadGameplayState();
+    bool reloadMorrowindActorsForCurrentSpace();
     bool registerBethesdaPlayerController();
     bool settleSkyrimCityShowcasePlayer();
     bool recoverBethesdaPlayerControllerFromIntersectingFloor();
@@ -586,7 +587,8 @@ private:
     bool useGoldenClawPuzzle();
     bool refreshGoldenClawPresentation(std::string& outError);
     void useDoor(const importer::ImportedSceneDoor& door);
-    bool completeDoorTransition(const importer::ImportedSceneDoor& door, std::string& outError);
+    bool completeDoorTransition(const importer::ImportedSceneDoor& door, std::string& outError,
+        bool preserveSavedController = false);
     // Diagnostic/demo placement shared by startup and Skyrim space reloads.
     // Keeping it here prevents Skyrim's deferred population pass from silently
     // bypassing ODAI_FNV_ACTORS_PARADE.
@@ -656,10 +658,13 @@ private:
     ui::Font m_tes3JournalFont;
     ui::Font m_tes3JournalBoldFont;
     ui::Font m_tes3JournalItalicFont;
+    ui::Font m_tes3DialogueFont;
+    ui::Font m_tes3DialogueBoldFont;
     // Which reply is highlighted. Reset whenever the conversation moves to a
     // new node, tracked by id rather than by a "node changed" flag because the
     // runtime offers no such signal.
     int m_dialogueChoice = 0;
+    int m_dialogueTextScroll = 0;
     std::string m_dialogueChoiceNodeId;
     // Top edge of the conversation card in framebuffer pixels, published by
     // drawDialoguePanel and consumed by updateCamera's aim.
@@ -895,6 +900,7 @@ private:
     }
     void beginConversation(int actorIndex);
     [[nodiscard]] bool beginTes3Conversation(int actorIndex);
+    void syncTes3Conversation();
     [[nodiscard]] bool beginBethesdaConversation(int actorIndex);
     void rebuildTes3ConversationTree(
         SkinnedActor& actor, const odai::bethesda::Tes3DialogueResponse& response);
@@ -903,7 +909,7 @@ private:
     [[nodiscard]] int findBethesdaDialogueActorInReach(
         const float cameraPosition[3], float cameraYawRadians);
     [[nodiscard]] int findTes3DialogueActorInReach(
-        const float cameraPosition[3], float cameraYawRadians) const;
+        const float cameraPosition[3], float cameraYawRadians, float cameraPitchRadians) const;
     void chooseConversationChoice(std::size_t index);
     void endConversation();
     bool m_bethesdaDialogueActive = false;
@@ -924,6 +930,7 @@ private:
     // ring settles. This keeps Skyrim actor/quest residency aligned with the
     // streamer's planner without rescanning the plugin once per arriving cell.
     bool m_skyrimActorResidencyDirty = false;
+    bool m_tes3ActorResidencyDirty = false;
     // Engine space; y == 0 means "use his authored ACRE position".
     float m_victorSpawnPosition[3] = {};
     // The actor "press E to talk" is currently offering, or -1. Resolved once

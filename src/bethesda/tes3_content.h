@@ -193,6 +193,14 @@ struct Tes3NamedRecord {
     std::string sourcePlugin;
 };
 
+struct Tes3PathgridPoint {
+    std::array<float, 3> position{}; // Engine Y-up coordinates.
+    std::vector<std::uint32_t> connections;
+};
+
+bool decodeTes3Pathgrid(const Tes3NamedRecord& record,
+    std::vector<Tes3PathgridPoint>& outPoints, std::string& outError);
+
 struct Tes3ReferenceDefinition {
     ObjectId id;
     RecordKey cell;
@@ -271,6 +279,8 @@ public:
     [[nodiscard]] const Tes3SpellDefinition* findSpell(std::string_view id) const;
     [[nodiscard]] const Tes3NamedRecord* findRecord(
         std::string_view type, std::string_view id) const;
+    [[nodiscard]] const Tes3NamedRecord* findExteriorCell(std::int32_t gridX, std::int32_t gridZ) const;
+    [[nodiscard]] bool containsRecord(const RecordKey& key) const;
 
 private:
     std::string m_encoding = "windows-1252";
@@ -281,6 +291,7 @@ private:
     std::map<RecordKey, Tes3FactionDefinition> m_factions;
     std::map<RecordKey, Tes3SpellDefinition> m_spells;
     std::map<RecordKey, Tes3NamedRecord> m_namedRecords;
+    std::map<std::pair<std::int32_t, std::int32_t>, RecordKey> m_exteriorCells;
     std::map<ObjectId, Tes3ReferenceDefinition> m_references;
     Tes3ContentStats m_stats;
 };
