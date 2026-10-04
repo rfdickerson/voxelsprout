@@ -566,6 +566,9 @@ add_library(odai_renderer STATIC
     src/render/backend/vulkan/ui_renderer.cc src/render/backend/vulkan/vma_usage.cc
 )
 odai_source_includes(odai_renderer)
+# Honor FindVulkan's selected headers ahead of the shared vcpkg include root.
+# An external SDK may be newer than the Vulkan headers bundled with vcpkg.
+target_include_directories(odai_renderer SYSTEM BEFORE PUBLIC ${Vulkan_INCLUDE_DIRS})
 target_include_directories(odai_renderer PRIVATE ${Stb_INCLUDE_DIR})
 target_compile_definitions(odai_renderer PUBLIC ODAI_HAS_VULKAN=1)
 target_link_libraries(odai_renderer PUBLIC odai_core odai_ui odai_upscale odai_bethesda_import
@@ -589,6 +592,7 @@ if(ODAI_BUILD_RUNTIME)
         src/games/bethesda/bethesda_actors.cc src/import/bethesda/cell_streamer.cc
         src/engine/game_app.cc)
     target_include_directories(odai PRIVATE src ${Stb_INCLUDE_DIR})
+    target_include_directories(odai SYSTEM BEFORE PRIVATE ${Vulkan_INCLUDE_DIRS})
     target_compile_definitions(odai PRIVATE ODAI_HAS_GLFW=1
         ODAI_VERSION="${PROJECT_VERSION}")
     target_link_libraries(odai PRIVATE odai_renderer odai_audio odai_traversal odai_bethesda_runtime)
@@ -684,6 +688,7 @@ if(BUILD_TESTING)
 
     add_executable(odai_imported_scene_vulkan_smoke tests/imported_scene_vulkan_smoke.cc)
     odai_source_includes(odai_imported_scene_vulkan_smoke)
+    target_include_directories(odai_imported_scene_vulkan_smoke SYSTEM BEFORE PRIVATE ${Vulkan_INCLUDE_DIRS})
     target_link_libraries(odai_imported_scene_vulkan_smoke PRIVATE odai_renderer)
     odai_warnings(odai_imported_scene_vulkan_smoke)
     find_program(XVFB_RUN_EXECUTABLE NAMES xvfb-run)

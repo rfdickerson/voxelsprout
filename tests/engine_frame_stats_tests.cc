@@ -166,7 +166,12 @@ void testCsvAttribution() {
     waitStall.cpuMs = 21;
     waitStall.tickMs = 1;
     waitStall.renderMs = 20;
-    waitStall.acquireWaitMs = 18;
+    waitStall.presentWaitMs = 18;
+    waitStall.completionWaitMs = 18;
+    waitStall.completionEnabled = waitStall.completionTimedOut = true;
+    waitStall.swapchainGeneration = 2;
+    waitStall.completedPresentId = 10;
+    waitStall.pendingPresents = 2;
     waitStall.renderAttempted = true; // timed-out acquire: no submission
     waitStall.gpuSubmissionId = 41;
     waitStall.gpuMs = 4;
@@ -206,8 +211,8 @@ void testCsvAttribution() {
                rows[0]["streamer_renderer_remove_ms"] == "3" &&
                rows[0]["eviction_collision_ms"] == "2",
                "nested game-update stages stay on the same frame");
-    expectTrue(rows[1]["interval_ms"] == "22" && rows[1]["wait_acquire_ms"] == "18",
-               "wait stall and interval belong to the same frame");
+    expectTrue(rows[1]["interval_ms"] == "22" && rows[1]["wait_present_ms"] == "18",
+               "presentation wait stall and interval belong to the same frame");
     expectTrue(rows[1]["cpu_work_ms"] == "3" && rows[1]["render_work_ms"] == "2",
                "known waits are excluded from work times");
     expectTrue(rows[1]["submission_id"] == "0" && rows[1]["present_accepted"] == "0",
@@ -217,6 +222,11 @@ void testCsvAttribution() {
     expectTrue(rows[2]["interval_ms"].empty() && rows[2]["gpu_ms"].empty(),
                "terminal interval and unavailable GPU timing remain missing");
     expectTrue(rows[0]["schema_version"] == "3", "CSV attribution is versioned");
+    expectTrue(rows[1]["wait_present_completion_ms"] == "18", "CSV separates completion wait duration");
+    expectTrue(rows[1]["present_completion_timeout"] == "1" && rows[1]["present_id"] == "0",
+               "completion timeout is visible without inventing an accepted present");
+    expectTrue(rows[1]["pending_presents"] == "2" && rows[1]["swapchain_generation"] == "2",
+               "CSV retains queue depth and swapchain generation on an early return");
 }
 
 }  // namespace

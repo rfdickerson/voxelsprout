@@ -113,6 +113,25 @@ bool GameApp::init(const char* title) {
                         << actualFramebufferWidth << "x" << actualFramebufferHeight
                         << ", content scale " << actualScaleX << "x" << actualScaleY;
 
+    const char* wsi = glfwGetPlatform() == GLFW_PLATFORM_WAYLAND ? "wayland" :
+        glfwGetPlatform() == GLFW_PLATFORM_X11 ? "x11" : "other";
+    const char* session = std::getenv("XDG_SESSION_TYPE");
+    const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
+    VOX_LOGI("engine") << "presentation environment: wsi=" << wsi
+        << ", session=" << (session ? session : "unavailable")
+        << ", desktop=" << (desktop ? desktop : "unavailable")
+        << ", windowOutput=unavailable(windowed), vrr=unavailable";
+    int monitorCount = 0;
+    GLFWmonitor** monitors = glfwGetMonitors(&monitorCount);
+    for (int index = 0; index < monitorCount; ++index) {
+        const GLFWvidmode* mode = glfwGetVideoMode(monitors[index]);
+        if (!mode) continue;
+        VOX_LOGI("engine") << "presentation monitor: name=" << glfwGetMonitorName(monitors[index])
+            << ", mode=" << mode->width << "x" << mode->height
+            << ", refreshHz=" << mode->refreshRate
+            << ", primary=" << (monitors[index] == glfwGetPrimaryMonitor() ? "yes" : "no");
+    }
+
     glfwSetWindowUserPointer(m_window, this);
     // Hide the OS cursor; the custom-rendered one takes over (see submitFrame).
     glfwSetInputMode(m_window, GLFW_CURSOR, GLFW_CURSOR_HIDDEN);
@@ -246,9 +265,20 @@ void GameApp::run() {
         if (heapBegin) heapBegin(measuredFrame);
 #endif
 
+        static const bool presentationDiagnostics = [] {
+            const char* value = std::getenv("ODAI_PRESENT_DIAGNOSTICS");
+            return value != nullptr && std::string_view(value) == "1";
+        }();
+        float eventDispatchMs = 0.0f;
         {
             core::ScopedTimerMs zone(m_frameProfiler.zoneMs(GameZone::Poll));
+            const auto eventStart = presentationDiagnostics ? std::chrono::steady_clock::now()
+                : std::chrono::steady_clock::time_point{};
             glfwPollEvents();
+            if (presentationDiagnostics) {
+                eventDispatchMs = std::chrono::duration<float, std::milli>(
+                    std::chrono::steady_clock::now() - eventStart).count();
+            }
             if (!m_window || glfwWindowShouldClose(m_window)) break;
 
             int fbW = 0, fbH = 0;
@@ -331,6 +361,18 @@ void GameApp::run() {
         }
 
         m_frameProfiler.endFrame(frameWatch.elapsedMs());
+        const float loopCpuMs = m_frameProfiler.channel(GameZone::Frame).lastMs();
+        if (presentationDiagnostics && loopCpuMs >= 25.0f) {
+            VOX_LOGI("pacing-loop") << "frame=" << measuredFrame
+                << " submission=" << m_renderer.framePacingStats().submissionId
+                << " cpuMs=" << loopCpuMs
+                << " pollMs=" << m_frameProfiler.channel(GameZone::Poll).lastMs()
+                << " eventDispatchMs=" << eventDispatchMs
+                << " uiMs=" << m_frameProfiler.channel(GameZone::UiUpdate).lastMs()
+                << " tickMs=" << m_frameProfiler.channel(GameZone::Tick).lastMs()
+                << " audioMs=" << m_frameProfiler.channel(GameZone::Audio).lastMs()
+                << " renderMs=" << m_frameProfiler.channel(GameZone::Render).lastMs();
+        }
 #if defined(__linux__)
         if (heapEnd) heapEnd(measuredFrame);
 #endif
@@ -352,6 +394,13 @@ void GameApp::run() {
                     sample.slotWaitMs = pacing.cpuWaitFrameSlotMs;
                     sample.acquireWaitMs = pacing.cpuWaitAcquireMs;
                     sample.presentWaitMs = pacing.cpuWaitPresentMs;
+                    sample.completionWaitMs = pacing.cpuWaitPresentCompletionMs;
+                    sample.completionEnabled = pacing.presentCompletionEnabled;
+                    sample.completionTimedOut = pacing.presentCompletionTimedOut;
+                    sample.swapchainGeneration = pacing.swapchainGeneration;
+                    sample.presentId = pacing.presentId;
+                    sample.completedPresentId = pacing.completedPresentId;
+                    sample.pendingPresents = pacing.pendingPresents;
                     sample.transferWaitMs = pacing.cpuWaitTransferMs;
                 }
                 const std::uint64_t serial = m_renderer.benchmarkGpuSampleSerial();

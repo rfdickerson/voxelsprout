@@ -33,6 +33,39 @@ default; `--data` selects another installation. `--output` retains raw CSVs,
 runtime logs, and the JSON report in a chosen directory. `--report <report.json>`
 checks a saved report against a budget without replaying the route.
 
+For native 1080p, use `--extent 1920x1080` and a separate `--budget` path.
+The framebuffer, render extent and render scale are checked; the existing
+768x432 calibration is not reused for 1080p. New reports retain each timing
+repetition and the strict 120 Hz gate requires every repetition to pass.
+
+`balmora-cell` is a separate resident-cell scenario with a versioned canal-district
+route inside exterior cell (-3,-2). It permits initial asset loading and the
+same warm-up before measurement; streaming remains enabled. Use a separate
+local budget, for example `./iridius-bench balmora-cell --extent 1920x1080
+--budget /tmp/balmora-cell.json --calibrate`. This scenario does not replace
+cross-cell `balmora` traversal acceptance for PERF-001.
+
+`balmora-stationary` holds the initial pose of `balmora-cell` for a resident
+presentation control. `--present-mode fifo` or `--present-mode mailbox` selects
+a requested diagnostic mode; the runtime logs the supported and actual modes.
+`--present-completion enabled|disabled` compares capability-gated presentation
+completion pacing; `automatic` leaves the runtime default in place.
+New run records and reports retain WSI/session, monitor inventory, surface modes, presentation-completion capability state,
+and swapchain image count. New hardware fingerprints also include the environment,
+monitors and image count, so display changes invalidate a newly calibrated budget.
+Old saved reports remain readable; rerunning with the new runtime requires a new
+local calibration. Window-to-output association and VRR remain explicitly
+unavailable where GLFW cannot establish them. Monitor inventory alone does not
+pin the output used by a window.
+
+`ODAI_PRESENT_DIAGNOSTICS=1` enables submission-keyed logs for GI occupancy CPU
+work, queue submission and existing waits on expensive render frames. Application
+`pacing-loop` logs also expose poll, UI, tick, audio and render durations when the
+loop exceeds 25 ms; `eventDispatchMs` isolates `glfwPollEvents` from other input
+sampling in the poll zone. These logs
+are investigative and disabled by the benchmark's normal acceptance environment.
+They do not provide actual display timestamps or count replaced mailbox images.
+
 The scenario warms up for 240 frames, then measures 1200 route frames at
 768x432. Three normal runs determine timing and RSS; three separate runs with a
 glibc allocator interposer determine allocation p95 across engine threads.

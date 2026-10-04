@@ -15,6 +15,7 @@
 #include "render/backend/vulkan/pipeline_manager.h"
 #include "render/backend/vulkan/ui_renderer.h"
 #include "render/renderer_types.h"
+#include "render/present_completion_queue.h"
 #include "world/spatial_index.h"
 #include "math/math.h"
 #include <limits>
@@ -1563,6 +1564,14 @@ private:
     // Presentable image chain for the window.
     // Future render-graph integration can manage this as a backend target.
     VkSwapchainKHR m_swapchain = VK_NULL_HANDLE;
+    bool m_hasSurfaceCapabilities2 = false;
+    bool m_presentCompletionDeviceEnabled = false;
+    bool m_presentCompletionEnabled = false;
+    std::uint64_t m_swapchainGeneration = 0;
+    PresentCompletionQueue m_presentCompletionQueue;
+#if defined(VK_KHR_present_wait2) && defined(VK_KHR_present_id2)
+    PFN_vkWaitForPresent2KHR m_waitForPresent2 = nullptr;
+#endif
     VkFormat m_swapchainFormat = VK_FORMAT_UNDEFINED;
     // Swapchain index of the most recent successful present.
     uint32_t m_lastPresentedImageIndex = UINT32_MAX;

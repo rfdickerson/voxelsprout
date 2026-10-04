@@ -40,6 +40,13 @@ struct FramePacingStats {
     std::uint64_t renderAttempt = 0;
     std::uint64_t submissionId = 0;
     bool presentAccepted = false;
+    bool presentCompletionEnabled = false;
+    bool presentCompletionTimedOut = false;
+    std::uint64_t swapchainGeneration = 0;
+    std::uint64_t presentId = 0;
+    std::uint64_t completedPresentId = 0;
+    std::uint32_t pendingPresents = 0;
+    float cpuWaitPresentCompletionMs = 0.0f;
     bool displayTimingSupported = false;
     bool displayTimingEnabled = false;
     bool schedulingActive = false;

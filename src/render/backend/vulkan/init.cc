@@ -460,6 +460,10 @@ bool RendererBackend::createInstance() {
     }
 
     std::vector<const char*> extensions(glfwExtensions, glfwExtensions + glfwExtensionCount);
+    m_hasSurfaceCapabilities2 = isInstanceExtensionAvailable(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+    if (m_hasSurfaceCapabilities2) {
+        appendInstanceExtensionIfMissing(extensions, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+    }
     m_debugUtilsEnabled = isInstanceExtensionAvailable(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     if (m_debugUtilsEnabled) {
         appendInstanceExtensionIfMissing(extensions, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
@@ -1068,6 +1072,31 @@ bool RendererBackend::createLogicalDevice() {
     // is why none of these can be linked unconditionally.
     void* optionalFeatureChainHead = &vulkan14Features;
 
+    m_presentCompletionDeviceEnabled = false;
+#if defined(VK_KHR_present_wait2) && defined(VK_KHR_present_id2)
+    VkPhysicalDevicePresentId2FeaturesKHR presentId2{};
+    presentId2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR;
+    VkPhysicalDevicePresentWait2FeaturesKHR presentWait2{};
+    presentWait2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR;
+    const char* completionSetting = std::getenv("ODAI_PRESENT_COMPLETION");
+    const bool completionRequested = completionSetting == nullptr || std::strcmp(completionSetting, "0") != 0;
+    if (completionRequested && m_hasSurfaceCapabilities2 &&
+        isDeviceExtensionAvailable(m_physicalDevice, VK_KHR_PRESENT_ID_2_EXTENSION_NAME) &&
+        isDeviceExtensionAvailable(m_physicalDevice, VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME)) {
+        presentId2.pNext = &presentWait2;
+        VkPhysicalDeviceFeatures2 available{};
+        available.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        available.pNext = &presentId2;
+        vkGetPhysicalDeviceFeatures2(m_physicalDevice, &available);
+        m_presentCompletionDeviceEnabled = presentId2.presentId2 && presentWait2.presentWait2;
+        if (m_presentCompletionDeviceEnabled) {
+            presentWait2.pNext = optionalFeatureChainHead;
+            optionalFeatureChainHead = &presentId2;
+        }
+    }
+#endif
+
+
     // Enable the descriptor-buffer feature so the renderer can back all descriptor
     // sets with mapped descriptor buffers (VK_EXT_descriptor_buffer) instead of
     // pool-allocated sets.
@@ -1119,6 +1148,12 @@ bool RendererBackend::createLogicalDevice() {
     }
 
     std::vector<const char*> enabledDeviceExtensions(kDeviceExtensions.begin(), kDeviceExtensions.end());
+#if defined(VK_KHR_present_wait2) && defined(VK_KHR_present_id2)
+    if (m_presentCompletionDeviceEnabled) {
+        appendDeviceExtensionIfMissing(enabledDeviceExtensions, VK_KHR_PRESENT_ID_2_EXTENSION_NAME);
+        appendDeviceExtensionIfMissing(enabledDeviceExtensions, VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME);
+    }
+#endif
     if (m_supportsMemoryPriority) {
         appendDeviceExtensionIfMissing(enabledDeviceExtensions, kOptionalMemoryPriorityExtension);
     }
@@ -1205,6 +1240,11 @@ bool RendererBackend::createLogicalDevice() {
         VOX_LOGI("render") << "bindless descriptor support disabled (missing descriptor-indexing features)\n";
     }
 
+#if defined(VK_KHR_present_wait2) && defined(VK_KHR_present_id2)
+    m_waitForPresent2 = m_presentCompletionDeviceEnabled ? reinterpret_cast<PFN_vkWaitForPresent2KHR>(
+        vkGetDeviceProcAddr(m_device, "vkWaitForPresent2KHR")) : nullptr;
+    if (!m_waitForPresent2) m_presentCompletionDeviceEnabled = false;
+#endif
     vkGetDeviceQueue(m_device, m_graphicsQueueFamilyIndex, m_graphicsQueueIndex, &m_graphicsQueue);
     vkGetDeviceQueue(m_device, m_transferQueueFamilyIndex, m_transferQueueIndex, &m_transferQueue);
     m_getRefreshCycleDurationGoogle = reinterpret_cast<PFN_vkGetRefreshCycleDurationGOOGLE>(
@@ -1670,8 +1710,42 @@ bool RendererBackend::createSwapchain() {
         return false;
     }
 
+    m_presentCompletionEnabled = false;
+    m_presentCompletionQueue.reset();
+#if defined(VK_KHR_present_wait2) && defined(VK_KHR_present_id2)
+    if (m_presentCompletionDeviceEnabled && glfwGetWindowAttrib(m_window, GLFW_VISIBLE)) {
+        const auto getCapabilities2 = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR>(
+            vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR"));
+        VkSurfaceCapabilitiesPresentId2KHR idSupport{};
+        idSupport.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_ID_2_KHR;
+        VkSurfaceCapabilitiesPresentWait2KHR waitSupport{};
+        waitSupport.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_WAIT_2_KHR;
+        idSupport.pNext = &waitSupport;
+        VkSurfaceCapabilities2KHR caps{};
+        caps.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR;
+        caps.pNext = &idSupport;
+        VkPhysicalDeviceSurfaceInfo2KHR surfaceInfo{};
+        surfaceInfo.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR;
+        surfaceInfo.surface = m_surface;
+        m_presentCompletionEnabled = getCapabilities2 &&
+            getCapabilities2(m_physicalDevice, &surfaceInfo, &caps) == VK_SUCCESS &&
+            idSupport.presentId2Supported && waitSupport.presentWait2Supported;
+    }
+#endif
     const VkSurfaceFormatKHR surfaceFormat = chooseSwapchainFormat(support.formats);
     const VkPresentModeKHR presentMode = choosePresentMode(support.presentModes);
+    std::string supportedPresentModes;
+    for (const auto mode : support.presentModes) {
+        if (!supportedPresentModes.empty()) supportedPresentModes += ",";
+        supportedPresentModes += presentModeName(mode);
+    }
+    const char* requestedPresentMode = std::getenv("ODAI_PRESENT_MODE");
+    VOX_LOGI("render") << "presentation surface: supportedModes=" << supportedPresentModes
+        << ", requestedMode=" << (requestedPresentMode ? requestedPresentMode : "automatic")
+        << ", selectedMode=" << presentModeName(presentMode)
+        << ", minImages=" << support.capabilities.minImageCount
+        << ", maxImages=" << support.capabilities.maxImageCount
+        << ", maxGpuFrames=" << kMaxFramesInFlight;
     const VkExtent2D extent = chooseExtent(m_window, support.capabilities);
 
     uint32_t imageCount = std::max(support.capabilities.minImageCount, kMaxFramesInFlight);
@@ -1687,6 +1761,11 @@ bool RendererBackend::createSwapchain() {
     VkSwapchainCreateInfoKHR createInfo{};
     createInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     createInfo.surface = m_surface;
+#if defined(VK_KHR_present_wait2) && defined(VK_KHR_present_id2)
+    if (m_presentCompletionEnabled) {
+        createInfo.flags |= VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR | VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR;
+    }
+#endif
     createInfo.minImageCount = imageCount;
     createInfo.imageFormat = surfaceFormat.format;
     createInfo.imageColorSpace = surfaceFormat.colorSpace;
@@ -1703,11 +1782,24 @@ bool RendererBackend::createSwapchain() {
     createInfo.presentMode = presentMode;
     createInfo.clipped = VK_TRUE;
 
-    const VkResult swapchainResult = vkCreateSwapchainKHR(m_device, &createInfo, nullptr, &m_swapchain);
+    VkResult swapchainResult = vkCreateSwapchainKHR(m_device, &createInfo, nullptr, &m_swapchain);
+    if (swapchainResult != VK_SUCCESS && m_presentCompletionEnabled &&
+        swapchainResult != VK_ERROR_DEVICE_LOST && swapchainResult != VK_ERROR_SURFACE_LOST_KHR) {
+        logVkFailure("vkCreateSwapchainKHR(present completion)", swapchainResult);
+        m_presentCompletionEnabled = false;
+        createInfo.flags = 0;
+        VOX_LOGW("render") << "retrying swapchain without optional presentation completion";
+        swapchainResult = vkCreateSwapchainKHR(m_device, &createInfo, nullptr, &m_swapchain);
+    }
     if (swapchainResult != VK_SUCCESS) {
         logVkFailure("vkCreateSwapchainKHR", swapchainResult);
         return false;
     }
+    ++m_swapchainGeneration;
+    VOX_LOGI("render") << "presentation completion: enabled=" << (m_presentCompletionEnabled ? "yes" : "no")
+        << ", deviceEnabled=" << (m_presentCompletionDeviceEnabled ? "yes" : "no")
+        << ", maxPending=" << PresentCompletionQueue::capacity << ", waitBudgetMs=20"
+        << ", generation=" << m_swapchainGeneration;
     setObjectName(VK_OBJECT_TYPE_SWAPCHAIN_KHR, vkHandleToUint64(m_swapchain), "swapchain.main");
 
     vkGetSwapchainImagesKHR(m_device, m_swapchain, &imageCount, nullptr);
@@ -2053,6 +2145,8 @@ bool RendererBackend::recreateSwapchain() {
 
 
 void RendererBackend::destroySwapchain() {
+    m_presentCompletionEnabled = false;
+    m_presentCompletionQueue.reset();
     resetDisplayTimingTracking();
     destroyTaaTargets();
     destroyWaterReflectionHistoryTargets();

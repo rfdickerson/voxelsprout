@@ -131,6 +131,65 @@ presentation jitter on a fixed reference display. The local Vulkan surface
 exposes FIFO presentation even when immediate mode is requested. Keep this
 capability Partial until the strict gate and full suite pass together.
 
+## Native 1080p Balmora work — 2026-10-03
+
+The user permits a short initial asset-loading phase for the starting cell.
+Keep that phase outside steady-state measurements, and keep cross-cell traversal
+acceptance separate. `balmora-cell` now moves within Balmora exterior cell
+(-3,-2), with streaming enabled, 240 warm-up frames and 1200 measured frames.
+Both scenarios accept `--extent 1920x1080`; render scale stays 1 and the runtime
+framebuffer and swapchain extent must match. Use separate local budgets rather
+than replacing the committed 768x432 budget.
+
+The application now retains TES3 actor instances, uploaded templates, textures,
+clips and animation clocks across residency refreshes. It pins an immutable
+actor-reference catalog instead of rescanning every placed object. The optional
+Balmora Skyrim guard templates prepare during exterior startup and are reused
+on later visits; their publication remains restricted to the city radius.
+Initial nearby actor assembly may complete during loading. Subsequent refreshes
+attempt at most one new actor template, retain activation proxies meanwhile,
+and avoid repeatedly rebuilding failed optional geometry. Free instance slots
+are selected around retained actors. No scene/cache serialization changes.
+
+On Intel Core Ultra 7 258V / Intel LNL, optimized native 1920x1080 / FIFO:
+
+| Scenario/run | Median ms | p95 ms | p99 ms | Max ms | Stddev ms | >16.67 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Original traversal diagnostic | 13.524 | 25.780 | 39.101 | 581.505 | 22.982 | 139 |
+| Final traversal 0 | 13.276 | 25.888 | 32.499 | 85.135 | 5.822 | 127 |
+| Final traversal 1 | 14.847 | 27.954 | 42.818 | 121.615 | 7.508 | 394 |
+| Final traversal 2 | 16.832 | 30.622 | 46.652 | 168.857 | 8.547 | 633 |
+| Resident cell 0 | 12.032 | 14.187 | 19.700 | 26.124 | 1.897 | 21 |
+| Resident cell 1 | 12.067 | 14.092 | 19.044 | 26.466 | 1.823 | 19 |
+| Resident cell 2 | 12.059 | 15.235 | 19.345 | 33.992 | 2.049 | 31 |
+
+Evidence: `/tmp/perf001-1080-before`, `/tmp/perf001-1080-amortized`, and
+`/tmp/perf001-1080-cell`. Intermediate runs overlapping compilation were
+excluded. The original diagnostic is one repetition, not a calibrated baseline;
+run-to-run GPU slowdown in traversal remains a limitation of this comparison.
+The final traversal logs verify no post-start refresh builds more than one mesh.
+Resident-cell measured frames contain no arriving-cell publication; tick maxima
+are 9.73–11.11 ms, and the largest intervals include substantial residual render
+work. This does not establish a driver/WSI cause.
+
+The short initial load and actor retention remove the repeated whole-crowd
+rebuild mechanism, but neither scenario passes the strict 120 Hz gate. In
+particular, entering the city still adds guard publication, actor preparation,
+and whole-cell renderer/gameplay work to the frame. GPU median in the resident
+cell is about 12 ms, already above 8.33 ms. Render-side spikes remain even in a
+resident cell. Keep the capability Partial; startup loading permission does not
+waive the post-warm-up stutter criteria or cross-cell traversal acceptance.
+
+Reports now retain each timing repetition, and the strict gate evaluates each
+one instead of accepting the median of three p95/p99 values. Synthetic tests
+cover one failing repetition among two passing runs, explicit 1080p extent,
+incomplete repetitions and non-finite pacing data. Verification: optimized build,
+all 66 configured CTest tests and 13 reporter tests pass. The Vulkan imported-scene
+smoke passes with Khronos validation enabled after adding the installed SDK's
+layer library directory to `LD_LIBRARY_PATH`. The opt-in TES3 preservation probe
+passes for one uploaded startup actor in `/tmp/perf001-actor-preservation`; this
+is not yet a populated-crowd or teleport/revisit regression test.
+
 ## Completion plan — streaming and presentation are P0
 
 This is an investigation and implementation plan, not evidence of a completed
@@ -276,6 +335,96 @@ publication cleanup, and unchanged collision/navigation results. Reuse residency
 physics, navigation, bindless, GPU-arena, and Vulkan smoke coverage. Confirm a
 streamed arrival adds no synchronous cache I/O or worker join to the frame path.
 
+### Presentation investigation — 2026-10-04
+
+Added stationary Balmora and explicit FIFO/mailbox controls, WSI/session and
+monitor inventory, surface modes and swapchain image count, plus opt-in
+submission-keyed renderer and application-loop diagnostics. Benchmark hardware
+fingerprints include display inventory, image count and presentation-completion
+capability state. Diagnostic logs remain disabled in acceptance runs.
+
+The initial diagnostic sweep (before SDK 1.4.363.0) used one 1200-frame run per
+control after a 240-frame warm-up. Temporary files from that sweep were lost during
+an interrupted session; these figures are retained from the notes as exploratory
+evidence. The later captures below are stored under
+`captures/perf001-completion-sdk363/`.
+
+| Control | Median ms | p95 ms | p99 ms | Max ms | Stddev ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stationary 768x432 FIFO | 8.36 | 14.64 | 15.40 | 30.89 | 5.41 |
+| Resident motion 768x432 FIFO | 8.33 | 9.05 | 16.57 | 40.67 | 1.82 |
+| Resident motion 768x432 mailbox | 4.13 | 5.33 | 8.79 | 15.11 | 1.06 |
+| Stationary 1920x1080 FIFO | 18.37 | 20.46 | 22.38 | 45.13 | 1.74 |
+| Resident motion 1920x1080 FIFO | 17.13 | 19.95 | 26.25 | 34.80 | 2.43 |
+| Resident motion 1920x1080 mailbox | 11.85 | 13.72 | 19.70 | 25.22 | 1.81 |
+| Streaming 768x432 FIFO | 8.29 | 21.14 | 29.18 | 88.11 | 6.00 |
+
+The old GNOME Wayland inventory had an external 120 Hz DP-1 and a 60 Hz eDP-1;
+Mutter and GLFW disagreed about the primary monitor, and the window-to-output
+mapping was unavailable. In the resumed captures only DP-1 at 3840x2160@120 Hz
+was active. VRR state and actual displayed cadence remain unverified. FIFO used
+three swapchain images, and the surface supported MAILBOX and FIFO.
+
+The diagnostic timings separated several causes. A resident-motion FIFO frame
+at 768x432 spent 39.03 ms acquiring an image; a CPU GI occupancy rebuild took
+14.64 ms on a later moving frame. A streaming interval spent 80.17 ms in tick
+work. At 1080p, one long application poll-zone stall was later traced to
+`glfwPollEvents` itself (23.77 ms during warm-up); other long poll-zone stalls
+did not recur. These CPU costs remain independent of presentation pacing.
+
+### Present completion pacing — 2026-10-04
+
+SDK 1.4.363.0 is selected in the optimized build, ahead of the shared vcpkg
+headers. The active Intel Wayland surface and device expose the `VK_KHR_present_id2`
+and `VK_KHR_present_wait2` features. The renderer checks the device features and
+per-surface capabilities, enables both device extensions, sets both required
+swapchain flags, attaches monotonically increasing present IDs, and resolves the
+wait function through `vkGetDeviceProcAddr`. Unsupported devices or surfaces use
+the existing FIFO path.
+
+The renderer tracks at most two accepted presents per swapchain, independently
+of its two GPU frame slots. It polls the oldest completion without blocking while
+there is room. At capacity it waits up to 20 ms before acquiring an image. A
+successful wait retires accepted IDs through its target; timeout keeps the IDs
+and acquire semaphore untouched. Three full-queue timeouts disable completion
+pacing for that swapchain and resume normal FIFO submissions. Swapchain recreation
+waits for device idle before resetting IDs and the timeout count. The benchmark
+can compare this path with `--present-completion enabled|disabled`; the default
+`automatic` follows runtime capability checks.
+
+The display API does not promise a precise relationship between wait completion
+and scanout; a present may also have been replaced. Consequently, these waits
+bound outstanding presentation work and do not prove that frames reached the
+display at 120 Hz. See the Vulkan specification for
+[present-wait2 behavior](https://docs.vulkan.org/refpages/latest/refpages/source/vkWaitForPresent2KHR.html)
+and [swapchain flag requirements](https://docs.vulkan.org/refpages/latest/refpages/source/VkSwapchainCreateFlagBitsKHR.html).
+
+Three optimized stationary 768x432 FIFO runs per mode measured median p95
+8.99 ms with completion enabled and 8.94 ms disabled; median p99 was 16.56 ms
+and 16.61 ms. The worst run maximum was 32.01 ms enabled and 25.34 ms disabled.
+All six runs had full GPU coverage and no skipped submissions. Variance overlaps,
+so this test does not establish a pacing improvement. A separate early enabled
+run did hit 77 bounded-wait timeouts and skipped attempts, which exposed the need
+for the three-timeout fallback.
+
+At 1920x1080, the first enabled run encountered 149 timeouts and missed its final
+screenshot frame. After adding the fallback, a fresh FIFO Balmora motion run
+started with completion enabled, disabled it after three full-queue timeouts
+during warm-up, then completed all measured frames and the endpoint capture. It
+measured median 11.14 ms, p95 12.99 ms, p99 17.00 ms, maximum 23.64 ms, and zero
+skipped submissions in the measured window. A same-build disabled run measured
+median 11.77 ms, p95 13.26 ms, p99 18.25 ms, maximum 24.25 ms, and zero skipped
+submissions. These are single runs with overlapping variance; the fallback keeps
+the workload running but does not demonstrate that completion pacing fixes the
+1080p stutter. The strict 120 Hz gate remains unmet.
+
+A Vulkan validation run with completion pacing active passed with full GPU sample
+coverage and no validation errors. All 66 CTest tests passed with SDK 1.4.363.0;
+the focused queue, frame-stats and reporter tests also pass. PERF-001 remains
+Partial: presentation completion is implemented with capability checks and a
+bounded fallback, while actual display cadence, CPU GI work and 1080p pacing still
+need work.
+
 ### P0: establish and fix presentation pacing
 
 The reference log shows two graphics frames in flight, three swapchain images,
@@ -296,14 +445,11 @@ presentation. Display scheduling is inactive without its timing extension.
    GPU/upload scheduling work; acquire/present stalls with stable CPU/GPU work
    require WSI queue/pacing investigation. Account for timeouts and skipped
    submissions rather than treating every main-loop tick as a displayed frame.
-4. If queue depth is implicated, evaluate capability-gated present IDs and
-   `VK_KHR_present_wait2` (with the required device feature, surface support,
-   swapchain flag, and `VK_KHR_present_id2`); use the older present-wait path
-   only where supported and needed. Bound waits and handle timeout, resize,
-   out-of-date swapchains, minimization, and recreation. Preserve a FIFO fallback.
-   Present completion controls outstanding presents; it does not supply precise
-   display timestamps. Use actual presentation feedback or platform evidence to
-   verify display cadence separately from CPU loop intervals.
+4. Capability-gated present-id2/present-wait2 with bounded waits and FIFO
+   fallback is implemented. Retain timeout, resize, out-of-date, minimized-window
+   and recreation checks. Completion limits outstanding presents; it does not
+   give precise display timestamps. Verify display cadence with actual presentation
+   feedback or platform evidence, separately from CPU loop intervals.
 
 Vulkan references: [presentation modes](https://docs.vulkan.org/refpages/latest/refpages/source/VkPresentModeKHR.html),
 [present wait 2](https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_present_wait2.html),
@@ -316,18 +462,17 @@ and [actual presentation timing](https://docs.vulkan.org/refpages/latest/refpage
   Resolve units/rounding explicitly before final display acceptance; do not add
   a broad jitter tolerance to conceal the current 8.8 ms p95 or long frames.
 - Retain per-run distributions and require every acceptance repetition to pass.
-  Current `aggregate` takes medians of run p95/p99 values, which can hide one
-  failing repetition. Add a fixture with one failing run and two passing runs,
-  as well as the existing recurring-stall fixture. Reject incomplete, non-finite,
-  or mismatched timing/configuration data.
+  The strict 120 Hz gate checks each run, including incomplete, non-finite, or
+  mismatched timing/configuration data; regression tests cover a single failing
+  repetition among passing runs.
 - Run three optimized timing repetitions and separate allocation repetitions;
   retain raw frames, phase data, reference display metadata, binary/build identity,
   cache state, and report. Run diagnostic cold-cache cases separately without
   deleting the user's caches. Streaming stays enabled in the acceptance route.
 - Run focused regression coverage, Vulkan validation smoke, and the full CTest
-  suite. Enforce `./iridius-bench balmora --target-120hz` on a suitable reference
-  machine; shared CI continues to exercise synthetic regressions only.
-- Change this capability and `docs/PARITY.md` to Implemented only after all
-  acceptance criteria pass. Initial investigation verification: all seven existing
-  reporter tests passed; rechecking the retained report correctly failed the
-  strict 120 Hz gate. Subsequent instrumentation verification is recorded above.
+  suite. These pass with the 1.4.363.0 SDK. Enforce
+  `./iridius-bench balmora --target-120hz` on a pinned reference display; the
+  native 1080p gate remains unmet and shared CI exercises synthetic regressions.
+- Keep PERF-001 Partial in `docs/PARITY.md` until the frame-time thresholds pass
+  on the pinned reference display and displayed cadence is verified. The
+  presentation-completion control comparison shows no consistent 120 Hz pass.

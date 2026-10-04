@@ -166,6 +166,69 @@ class PerformanceReporterTests(unittest.TestCase):
         self.assertTrue(any('p99' in failure for failure in failures))
         self.assertTrue(any('routine frames' in failure for failure in failures))
 
+    def test_1080p_extent_is_explicit(self):
+        env = bench.environment(Path('/tmp/frames.csv'), extent='1920x1080')
+        self.assertEqual(env['ODAI_WINDOW_SIZE'], '1920x1080')
+        self.assertEqual(env['ODAI_RENDER_SIZE'], '1920x1080')
+        self.assertEqual(env['ODAI_RENDER_SCALE'], '1')
+        log = ('selected GPU: synthetic\n'
+               'window: logical 1920x1080, framebuffer 1920x1080\n'
+               'swapchain ready: extent=1920x1080, presentMode=FIFO')
+        self.assertEqual(bench.hardware(log, '1920x1080')['extent'], '1920x1080')
+        with self.assertRaisesRegex(ValueError, 'framebuffer'):
+            bench.hardware(log)
+
+    def test_one_bad_repetition_fails_strict_gate(self):
+        def timing(interval):
+            return bench.summarize_timing([dict(cpu_ms='2', gpu_ms='4',
+                interval_ms=str(interval), draw_calls='10', triangles='100')] * 100)
+        runs = [timing(8), timing(11), timing(8)]
+        _, summary = bench.aggregate([dict(timing=t, peak_rss_mb=500) for t in runs],
+                                     [dict(allocations_p95=3)] * 3)
+        self.assertEqual(bench.validate_120hz({'summary': summary}), [])
+        failures = bench.validate_120hz({'summary': summary, 'timing_runs': runs,
+                                        'repetitions': 3})
+        self.assertTrue(any('run 1: frame p95' in f for f in failures))
+
+    def test_display_inventory_change_invalidates_budget(self):
+        log = ('selected GPU: synthetic\n'
+               'window: logical 768x432, framebuffer 768x432\n'
+               'swapchain ready: images=3, extent=768x432, presentMode=FIFO\n'
+               'presentation environment: wsi=wayland, vrr=unavailable\n'
+               'presentation monitor: name=DP-1, mode=3840x2160, refreshHz=120\n'
+               'presentation completion: enabled=yes, deviceEnabled=yes, maxPending=2')
+        host = bench.hardware(log)
+        self.assertEqual(host['swapchain_images'], 3)
+        self.assertEqual(host['presentation_completion'], 'yes')
+        changed = bench.hardware(log.replace('refreshHz=120', 'refreshHz=60'))
+        with self.assertRaisesRegex(ValueError, 'uncalibrated hardware'):
+            bench.validate_budget({'hardware': changed}, {'hardware': host})
+
+    def test_stationary_control_route_meets_runtime_contract(self):
+        def points(name):
+            return [tuple(map(float, line.split())) for line in
+                    (bench.ROOT / 'benchmarks/routes' / name).read_text().splitlines()
+                    if line.strip() and not line.lstrip().startswith('#')]
+        control = points('balmora-stationary.tour')
+        self.assertGreaterEqual(len(control), 4)
+        self.assertTrue(all(len(point) == 6 for point in control))
+        self.assertTrue(all(point == control[0] for point in control))
+        self.assertEqual(control[0], points('balmora-cell.tour')[0])
+
+    def test_present_mode_control_is_explicit(self):
+        env = bench.environment(Path('/tmp/frames.csv'), present_mode='mailbox')
+        self.assertEqual(env['ODAI_PRESENT_MODE'], 'mailbox')
+        self.assertEqual(bench.environment(Path('/tmp/frames.csv'))['ODAI_PRESENT_MODE'], 'immediate')
+        self.assertNotIn('ODAI_PRESENT_COMPLETION', bench.environment(Path('/tmp/frames.csv')))
+        self.assertEqual(bench.environment(Path('/tmp/frames.csv'), present_completion=False)['ODAI_PRESENT_COMPLETION'], '0')
+
+    def test_strict_gate_rejects_invalid_repetitions(self):
+        with self.assertRaisesRegex(ValueError, 'incomplete timing'):
+            bench.validate_120hz({'timing_runs': [], 'repetitions': 3})
+        intervals = dict(median=8, p95=float('nan'), p99=8, max=8, long_frames=0)
+        with self.assertRaisesRegex(ValueError, 'invalid frame pacing'):
+            bench.validate_120hz({'summary': {'frame_interval_ms': intervals}})
+
     def test_aggregate_keeps_worst_maximum(self):
         runs = []
         for spike in (20, 30, 40):

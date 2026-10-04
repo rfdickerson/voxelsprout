@@ -1,4 +1,5 @@
 #include "render/imported_gi.h"
+#include "render/present_completion_queue.h"
 #include "render/weather_wind_policy.h"
 #include <cmath>
 #include <cstdlib>
@@ -23,6 +24,36 @@ void expect(bool value, const char* message) {
 
 int main() {
     using namespace odai::render;
+    {
+        PresentCompletionQueue queue;
+        const auto first = queue.allocateId();
+        queue.accept(first);
+        const auto rejected = queue.allocateId(); // never waited on
+        const auto third = queue.allocateId();
+        queue.accept(third);
+        expect(first == 1 && rejected == 2 && third == 3, "present IDs are monotonic across rejection");
+        expect(!queue.canSubmit() && queue.pending() == 2 && queue.oldest() == first,
+               "accepted presents are capped independently of GPU completion");
+        // A timeout makes no state transition; the same target is retried.
+        expect(queue.oldest() == first && !queue.canSubmit(), "timeout retains pending target");
+        queue.completeThrough(first);
+        expect(queue.canSubmit() && queue.pending() == 1 && queue.oldest() == third,
+               "completion retires only accepted IDs through the target");
+        expect(!queue.noteTimeout() && !queue.noteTimeout() && queue.noteTimeout(),
+               "repeated bounded timeouts trigger presentation fallback");
+        const auto fourth = queue.allocateId();
+        queue.accept(fourth);
+        queue.completeThrough(fourth);
+        expect(queue.pending() == 0 && queue.completed() == fourth,
+               "later completion retires earlier requests, including replaced images");
+        queue.completeThrough(first);
+        expect(queue.completed() == fourth, "older completion cannot rewind watermark");
+        queue.reset();
+        expect(queue.pending() == 0 && queue.completed() == 0 && queue.timeouts() == 0 &&
+               queue.allocateId() == 1,
+               "swapchain recreation discards IDs, timeouts and completion watermark");
+    }
+
     {
         using namespace odai::importer;
         ImportedSceneTexture t;

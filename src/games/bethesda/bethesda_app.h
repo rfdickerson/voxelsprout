@@ -827,6 +827,15 @@ private:
     // each existed twice by the time the town arrived. Held for the process
     // lifetime because a skinned template is uploaded from spans into these.
     std::vector<SkinnedActor> m_actors;
+    // Immutable actor reference catalog; keep its content owner alive across refreshes.
+    std::shared_ptr<const odai::bethesda::Tes3ContentStore> m_tes3ActorCatalogContent;
+    std::vector<std::pair<odai::bethesda::ObjectId,
+        const odai::bethesda::Tes3ReferenceDefinition*>> m_tes3ActorReferences;
+    // Prepared at exterior startup, copied into residency without rescanning Skyrim.esm.
+    bool m_tes3ActorPopulationInitialized = false;
+    bool m_balmoraGuardTemplatesPrepared = false;
+    std::vector<SkinnedActor> m_balmoraGuardTemplates;
+    std::string m_balmoraGuardTemplateDetail;
     // Deliberately outside m_actors: it cannot wander, reserve anchors, enter
     // dialogue, be activated, or inherit NPC residency. It is only a visual
     // view of the Morrowind-authoritative player controller.

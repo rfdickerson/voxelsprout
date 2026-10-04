@@ -118,6 +118,10 @@ const char* voxelGiSurfaceFallbackReasonName(
 } // namespace
 
 void RendererBackend::renderFrame(const CameraPose& camera) {
+    static const bool presentationDiagnostics = [] {
+        const char* value = std::getenv("ODAI_PRESENT_DIAGNOSTICS");
+        return value != nullptr && std::strcmp(value, "1") == 0;
+    }();
     m_framePacingStats = {};
     m_framePacingStats.renderAttempt = ++m_renderAttempt;
     const auto cpuFrameStartTime = std::chrono::steady_clock::now();
@@ -145,6 +149,78 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     if (m_window != nullptr && glfwWindowShouldClose(m_window) == GLFW_TRUE) {
         return;
     }
+
+    m_framePacingStats.presentCompletionEnabled = m_presentCompletionEnabled;
+    m_framePacingStats.swapchainGeneration = m_swapchainGeneration;
+    m_framePacingStats.pendingPresents = m_presentCompletionQueue.pending();
+    m_framePacingStats.completedPresentId = m_presentCompletionQueue.completed();
+    int framebufferWidth = 0, framebufferHeight = 0;
+    glfwGetFramebufferSize(m_window, &framebufferWidth, &framebufferHeight);
+    if (framebufferWidth == 0 || framebufferHeight == 0 || glfwGetWindowAttrib(m_window, GLFW_ICONIFIED)) return;
+#if defined(VK_KHR_present_wait2) && defined(VK_KHR_present_id2)
+    // Wait before acquiring an image or touching this frame's resources.
+    // Timeout preserves the queue and leaves the acquire semaphore untouched.
+    if (m_presentCompletionEnabled) {
+        while (m_presentCompletionQueue.pending()) {
+            const auto targetId = m_presentCompletionQueue.oldest();
+            VkPresentWait2InfoKHR waitInfo{};
+            waitInfo.sType = VK_STRUCTURE_TYPE_PRESENT_WAIT_2_INFO_KHR;
+            waitInfo.presentId = targetId;
+            waitInfo.timeout = m_presentCompletionQueue.canSubmit() ? 0 : 20'000'000ULL;
+            const auto waitStart = std::chrono::steady_clock::now();
+            const VkResult result = m_waitForPresent2(m_device, m_swapchain, &waitInfo);
+            const float waitMs = std::chrono::duration<float, std::milli>(
+                std::chrono::steady_clock::now() - waitStart).count();
+            m_framePacingStats.cpuWaitPresentCompletionMs += waitMs;
+            cpuWaitPresentMs += waitMs;
+            cpuWaitMs += waitMs;
+            if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+                m_presentCompletionQueue.completeThrough(targetId);
+                m_framePacingStats.completedPresentId = m_presentCompletionQueue.completed();
+                m_framePacingStats.pendingPresents = m_presentCompletionQueue.pending();
+                if (result == VK_SUBOPTIMAL_KHR) {
+                    recreateSwapchain();
+                    return;
+                }
+            } else if (result == VK_TIMEOUT) {
+                if (!m_presentCompletionQueue.canSubmit()) {
+                    m_framePacingStats.presentCompletionTimedOut = true;
+                    if (m_presentCompletionQueue.noteTimeout()) {
+                        // A slow or suspended presentation engine can leave this
+                        // optional wait permanently behind. Stop dropping frames
+                        // after a few bounded timeouts; normal WSI acquire/present
+                        // then controls progress until the next swapchain rebuild.
+                        m_presentCompletionEnabled = false;
+                        m_presentCompletionQueue.reset();
+                        m_framePacingStats.presentCompletionEnabled = false;
+                        m_framePacingStats.pendingPresents = 0;
+                        VOX_LOGW("render") << "presentation completion timed out repeatedly; disabling until swapchain recreation";
+                        break;
+                    }
+                    if (presentationDiagnostics) {
+                        VOX_LOGI("presentation") << "completion timeout: generation=" << m_swapchainGeneration
+                            << " targetId=" << targetId << " pending=" << m_presentCompletionQueue.pending()
+                            << " count=" << m_presentCompletionQueue.timeouts();
+                    }
+                    return;
+                }
+                break;
+            } else if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+                recreateSwapchain();
+                return;
+            } else {
+                logVkFailure("vkWaitForPresent2KHR", result);
+                if (result == VK_ERROR_DEVICE_LOST || result == VK_ERROR_SURFACE_LOST_KHR) return;
+                m_presentCompletionEnabled = false;
+                m_presentCompletionQueue.reset();
+                m_framePacingStats.presentCompletionEnabled = false;
+                m_framePacingStats.pendingPresents = 0;
+                VOX_LOGW("render") << "presentation completion disabled until swapchain recreation";
+                break;
+            }
+        }
+    }
+#endif
 
     const double frameNowSeconds = glfwGetTime();
     float frameDeltaSeconds = 1.0f / 60.0f;
@@ -3865,10 +3941,14 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     submitInfo.signalSemaphoreInfoCount = static_cast<uint32_t>(signalSemaphoreInfos.size());
     submitInfo.pSignalSemaphoreInfos = signalSemaphoreInfos.data();
 
+    const auto submitCpuStart = presentationDiagnostics ? std::chrono::steady_clock::now()
+        : std::chrono::steady_clock::time_point{};
     if (vkQueueSubmit2(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS) {
         VOX_LOGE("render") << "vkQueueSubmit2 failed\n";
         return;
     }
+    const float submitCpuMs = presentationDiagnostics ? static_cast<float>(
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitCpuStart).count()) : 0.0f;
     if (gpuTimestampQueryPool != VK_NULL_HANDLE) {
         m_gpuTimestampQuerySubmitted[m_currentFrame] = true;
     }
@@ -3920,10 +4000,29 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         m_lastScheduledDesiredPresentTimeNs = 0;
     }
 
+#if defined(VK_KHR_present_wait2) && defined(VK_KHR_present_id2)
+    VkPresentId2KHR presentIdInfo{};
+    std::uint64_t completionPresentId = 0;
+    if (m_presentCompletionEnabled) {
+        completionPresentId = m_presentCompletionQueue.allocateId();
+        presentIdInfo.sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR;
+        presentIdInfo.swapchainCount = 1;
+        presentIdInfo.pPresentIds = &completionPresentId;
+        presentIdInfo.pNext = presentInfo.pNext;
+        presentInfo.pNext = &presentIdInfo;
+    }
+#endif
     const auto presentStartTime = std::chrono::steady_clock::now();
     const VkResult presentResult = vkQueuePresentKHR(m_graphicsQueue, &presentInfo);
     if (presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR) {
         m_framePacingStats.presentAccepted = true;
+#if defined(VK_KHR_present_wait2) && defined(VK_KHR_present_id2)
+        if (m_presentCompletionEnabled) {
+            m_presentCompletionQueue.accept(completionPresentId);
+            m_framePacingStats.presentId = completionPresentId;
+            m_framePacingStats.pendingPresents = m_presentCompletionQueue.pending();
+        }
+#endif
         m_lastPresentedImageIndex = imageIndex;
     }
     const float presentWaitMs = static_cast<float>(
@@ -3971,6 +4070,22 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     );
     m_debugFrameTimeMs = cpuTotalMs;
     m_debugCpuFrameWorkMs = std::max(0.0f, cpuTotalMs - cpuWaitMs);
+    // Diagnostic logs are opt-in and keyed to the CSV submission, never enabled
+    // in acceptance runs. Residual work must not be assumed to be WSI waiting.
+    if (presentationDiagnostics && (m_debugCpuGiOccupancyBuildMs >= 2.0f ||
+        submitCpuMs >= 2.0f || cpuWaitAcquireMs >= 12.0f || cpuTotalMs >= 25.0f)) {
+        VOX_LOGI("presentation") << "submission=" << m_framePacingStats.submissionId
+            << " renderAttempt=" << m_framePacingStats.renderAttempt
+            << " totalMs=" << cpuTotalMs << " workMs=" << m_debugCpuFrameWorkMs
+            << " giOccupancyMs=" << m_debugCpuGiOccupancyBuildMs
+            << " submitMs=" << submitCpuMs
+            << " slotMs=" << cpuWaitFrameSlotMs << " acquireMs=" << cpuWaitAcquireMs
+            << " presentMs=" << cpuWaitPresentMs << " transferMs=" << cpuWaitTransferMs
+            << " completionMs=" << m_framePacingStats.cpuWaitPresentCompletionMs
+            << " presentId=" << m_framePacingStats.presentId
+            << " completedId=" << m_framePacingStats.completedPresentId
+            << " pending=" << m_framePacingStats.pendingPresents;
+    }
     if (!m_debugCpuFrameEwmaInitialized) {
         m_debugCpuFrameEwmaMs = m_debugFrameTimeMs;
         m_debugCpuFrameEwmaInitialized = true;

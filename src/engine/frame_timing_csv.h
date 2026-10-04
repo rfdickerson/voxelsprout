@@ -14,6 +14,10 @@ struct FrameTimingSample {
     float cpuMs = 0, tickMs = 0, renderMs = 0;
     float slotWaitMs = 0, acquireWaitMs = 0, presentWaitMs = 0, transferWaitMs = 0;
     bool renderAttempted = false, presentAccepted = false;
+    bool completionEnabled = false, completionTimedOut = false;
+    float completionWaitMs = 0;
+    std::uint64_t swapchainGeneration = 0, presentId = 0, completedPresentId = 0;
+    std::uint32_t pendingPresents = 0;
     std::uint64_t submissionId = 0, gpuSubmissionId = 0;
     float gpuMs = 0;
     std::uint32_t queuedFrames = 0, drawCalls = 0;
@@ -40,7 +44,8 @@ public:
             ",gameplay_io_ms,gameplay_compile_ms,gameplay_publish_ms"
             ",gameplay_anchor_ms,gameplay_upsert_ms"
             ",physics_install_ms,collision_world_ms,navigation_ms,broad_phase_ms"
-            ",resident_cells";
+            ",resident_cells,wait_present_completion_ms,present_completion_enabled"
+            ",present_completion_timeout,swapchain_generation,present_id,completed_present_id,pending_presents";
         m_stream << '\n';
     }
 
@@ -82,7 +87,10 @@ private:
                 << ',' << s.tick.gameplayAnchorMs << ',' << s.tick.gameplayUpsertMs
                 << ',' << s.tick.physicsInstallMs << ',' << s.tick.collisionWorldMs
                 << ',' << s.tick.navigationMs << ',' << s.tick.broadPhaseMs
-                << ',' << s.tick.residentCells;
+                << ',' << s.tick.residentCells << ',' << s.completionWaitMs
+                << ',' << s.completionEnabled << ',' << s.completionTimedOut
+                << ',' << s.swapchainGeneration << ',' << s.presentId
+                << ',' << s.completedPresentId << ',' << s.pendingPresents;
         }
         m_stream << '\n';
         m_pending.reset();

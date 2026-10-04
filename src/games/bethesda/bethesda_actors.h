@@ -256,6 +256,7 @@ struct SkinnedActor {
     bool placed = false;
     std::uint32_t instanceSlot = 0;
     bool uploaded = false;
+    bool tes3GeometryAttempted = false;
     // Game-side mirror of the renderer slot's culling state. Invisible actors
     // keep advancing their animation clock, but do not wander, sample or upload
     // a pose until they can contribute to the frame again.

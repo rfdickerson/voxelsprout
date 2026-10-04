@@ -22,6 +22,7 @@ FRAMES = 1200
 EXTENT = '768x432'
 PHASES = ('tick_ms', 'render_ms', 'cpu_work_ms', 'render_work_ms',
           'wait_frame_slot_ms', 'wait_acquire_ms', 'wait_present_ms', 'wait_transfer_ms',
+          'wait_present_completion_ms',
           'tick_session_ms', 'tick_actors_ms', 'tick_streaming_ms',
           'streamer_update_ms', 'streamer_apply_ms', 'streamer_upload_ms',
           'streamer_callbacks_ms', 'streamer_eviction_ms',
@@ -174,7 +175,7 @@ def digest(path):
     return result.hexdigest()
 
 
-def hardware(log):
+def hardware(log, extent=EXTENT):
     cpuinfo = Path('/proc/cpuinfo').read_text()
     cpu = re.search(r'^model name\s*:\s*(.+)$', cpuinfo, re.MULTILINE)
     gpu = re.search(r'selected GPU:\s*(.+)', log)
@@ -182,10 +183,24 @@ def hardware(log):
     swapchain = re.search(r'swapchain ready:.*extent=(\d+x\d+), presentMode=(\w+)', log)
     if not cpu or not gpu or not window or not swapchain:
         raise ValueError('cannot identify CPU, GPU, framebuffer or present mode')
-    if window.group(2) != EXTENT or swapchain.group(1) != EXTENT:
-        raise ValueError(f'benchmark framebuffer is not {EXTENT}')
-    return {'cpu': cpu.group(1).strip(), 'gpu': gpu.group(1).strip(),
-            'extent': EXTENT, 'present_mode': swapchain.group(2)}
+    if window.group(2) != extent or swapchain.group(1) != extent:
+        raise ValueError(f'benchmark framebuffer is not {extent}')
+    identity = {'cpu': cpu.group(1).strip(), 'gpu': gpu.group(1).strip(),
+                'extent': extent, 'present_mode': swapchain.group(2)}
+    # New runtime logs fingerprint the presentation environment too. Missing
+    # window-output/VRR feedback remains explicitly unavailable in the log.
+    environment_line = re.search(r'presentation environment: (.+)', log)
+    if environment_line:
+        identity['presentation_environment'] = environment_line.group(1)
+        identity['monitors'] = re.findall(r'presentation monitor: (.+)', log)
+        images = re.search(r'swapchain ready: images=(\d+)', log)
+        if not images:
+            raise ValueError('missing presentation image count')
+        identity['swapchain_images'] = int(images.group(1))
+        completion = re.search(r'presentation completion: enabled=(yes|no)', log)
+        if completion:
+            identity['presentation_completion'] = completion.group(1)
+    return identity
 
 
 def validate_budget(result, budget):
@@ -203,9 +218,18 @@ def validate_budget(result, budget):
 
 
 def validate_120hz(result):
+    if 'timing_runs' in result:
+        if not result['timing_runs'] or len(result['timing_runs']) != result.get('repetitions', 3):
+            raise ValueError('incomplete timing repetitions')
+        return [f'run {index}: {failure}'
+                for index, timing in enumerate(result['timing_runs'])
+                for failure in validate_120hz({'summary': timing})]
     intervals = result['summary']['frame_interval_ms']
     limits = {'median': 8.33, 'p95': 8.33, 'p99': 10.0,
               'max': 16.67, 'p99_minus_median': 2.0}
+    if any(not math.isfinite(intervals[key]) or intervals[key] < 0
+           for key in ('median', 'p95', 'p99', 'max', 'long_frames')):
+        raise ValueError('invalid frame pacing metrics')
     actual = dict(intervals, p99_minus_median=intervals['p99'] - intervals['median'])
     failures = [f'frame {key}: {actual[key]:.3f} ms > {limit:.3f} ms'
                 for key, limit in limits.items() if actual[key] > limit]
@@ -231,30 +255,32 @@ def report_verdict(result, budget_path, target_120hz=False):
     return 0
 
 
-def environment(csv_path, heap_path=None, interposer=None):
+def environment(csv_path, heap_path=None, interposer=None, extent=EXTENT, present_mode='immediate', present_completion=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('ODAI_', 'VK_LAYER')) and k != 'VK_INSTANCE_LAYERS'}
-    env.update({'ODAI_WINDOW_SIZE': EXTENT, 'ODAI_WINDOW_HIDPI': '0',
-                'ODAI_RENDER_SIZE': EXTENT, 'ODAI_RENDER_SCALE': '1',
-                'ODAI_PRESENT_MODE': 'immediate', 'ODAI_FNV_NOHUD': '1',
+    env.update({'ODAI_WINDOW_SIZE': extent, 'ODAI_WINDOW_HIDPI': '0',
+                'ODAI_RENDER_SIZE': extent, 'ODAI_RENDER_SCALE': '1',
+                'ODAI_PRESENT_MODE': present_mode, 'ODAI_FNV_NOHUD': '1',
                 'ODAI_TOUR_FIXED_DT': '1', 'ODAI_TOUR_WARMUP_FRAMES': str(WARMUP),
                 'ODAI_TOUR_STREAMING': '1', 'ODAI_BENCHMARK_CSV': '1',
                 'ODAI_FRAME_STATS_CSV': str(csv_path)})
+    if present_completion is not None:
+        env['ODAI_PRESENT_COMPLETION'] = '1' if present_completion else '0'
     if heap_path:
         env['ODAI_HEAP_ALLOC_CSV'] = str(heap_path)
         env['LD_PRELOAD'] = str(interposer)
     return env
 
 
-def run_once(binary, data, out, allocation=False):
+def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, present_mode='immediate', present_completion=None):
     csv_path = out / 'frames.csv'
     heap_path = out / 'allocations.csv' if allocation else None
     interposer = binary.parent / 'libodai_bench_heap.so'
     if allocation and not interposer.is_file():
         raise ValueError(f'missing allocation interposer: {interposer}')
-    env = environment(csv_path, heap_path, interposer)
+    env = environment(csv_path, heap_path, interposer, extent, present_mode, present_completion)
     command = [str(binary), '--stream', str(data), '--plugin', 'Morrowind.esm',
                '--worldspace', 'Vvardenfell', '--no-resume',
-               '--tour-file', str(ROUTE), '--flythrough', str(FRAMES / 60),
+               '--tour-file', str(route), '--flythrough', str(FRAMES / 60),
                # Three trailing frames close the final interval and retire the
                # two GPU frame slots before screenshot readback/exit work.
                '--screenshot', str(out / 'endpoint.ppm'), str(WARMUP + FRAMES + 3)]
@@ -284,8 +310,12 @@ def run_once(binary, data, out, allocation=False):
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    record = {'peak_rss_mb': usage.ru_maxrss / 1024, 'hardware': hardware(log_text),
-              'command': command, 'allocation_instrumented': allocation}
+    record = {'peak_rss_mb': usage.ru_maxrss / 1024, 'hardware': hardware(log_text, extent),
+              'command': command, 'allocation_instrumented': allocation,
+              'presentation_metadata': [line.split('] ', 1)[-1] for line in log_text.splitlines()
+                  if any(marker in line for marker in ('presentation environment:',
+                      'presentation monitor:', 'presentation surface:',
+                      'presentation completion:', 'swapchain ready:'))]}
     if allocation:
         alloc_rows = measured_rows(heap_path, WARMUP, FRAMES)
         record['allocations_p95'] = summarize_allocations(alloc_rows)
@@ -338,8 +368,14 @@ def aggregate(timings, allocations):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('scenario', choices=['balmora'])
+    parser.add_argument('scenario', choices=['balmora', 'balmora-cell', 'balmora-stationary'])
     parser.add_argument('--calibrate', action='store_true')
+    parser.add_argument('--extent', choices=['768x432', '1920x1080'], default=EXTENT,
+                        help='fixed native framebuffer extent (1080p needs its own budget)')
+    parser.add_argument('--present-mode', choices=['immediate', 'mailbox', 'fifo', 'fifo_relaxed'],
+                        default='immediate', help='requested mode; the actual surface mode is recorded')
+    parser.add_argument('--present-completion', choices=['automatic', 'enabled', 'disabled'],
+                        default='automatic', help='control capability-gated present-wait pacing')
     parser.add_argument('--data', type=Path, default=Path.home() / '.local/share/Steam/steamapps/common/Morrowind/Data Files')
     parser.add_argument('--binary', type=Path, default=ROOT / 'build-linux-relwithdebinfo/odai')
     parser.add_argument('--output', type=Path)
@@ -356,6 +392,9 @@ def main():
         except (OSError, ValueError, KeyError) as exc:
             print(f'PERFORMANCE: UNCALIBRATED/INVALID: {exc}', file=sys.stderr)
             return 2
+    route = ROOT / 'benchmarks/routes' / {
+        'balmora': 'balmora.tour', 'balmora-cell': 'balmora-cell.tour',
+        'balmora-stationary': 'balmora-stationary.tour'}[args.scenario]
     binary = args.binary.resolve()
     data = args.data.resolve()
     if not binary.is_file() or not (data / 'Morrowind.esm').is_file():
@@ -365,19 +404,22 @@ def main():
     destination = args.output or Path(tempfile.mkdtemp(prefix='iridius-bench-balmora-'))
     destination.mkdir(parents=True, exist_ok=True)
     print(f'benchmark evidence: {destination}', flush=True)
+    present_completion = None if args.present_completion == 'automatic' else args.present_completion == 'enabled'
     try:
-        timings = [run_once(binary, data, destination / f'timing-{n}') for n in range(3)]
-        allocations = [run_once(binary, data, destination / f'allocations-{n}', True) for n in range(3)]
+        timings = [run_once(binary, data, destination / f'timing-{n}', extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion) for n in range(3)]
+        allocations = [run_once(binary, data, destination / f'allocations-{n}', True, extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion) for n in range(3)]
         fingerprints = [run['hardware'] for run in timings + allocations]
         if any(item != fingerprints[0] for item in fingerprints):
             raise ValueError('hardware changed between runs')
         metrics, summary = aggregate(timings, allocations)
         result = {'scenario': args.scenario, 'hardware': fingerprints[0],
-                  'route_sha256': digest(ROUTE), 'binary_sha256': digest(binary),
+                  'route_sha256': digest(route), 'binary_sha256': digest(binary),
                   'build_configuration': 'RelWithDebInfo',
                   'warmup_frames': WARMUP, 'measured_frames': FRAMES,
                   'repetitions': 3, 'timing_schema_version': 3,
-                  'metrics': metrics, 'summary': summary}
+                  'metrics': metrics, 'summary': summary,
+                  'timing_runs': [run['timing'] for run in timings],
+                  'presentation_runs': [run['presentation_metadata'] for run in timings]}
         (destination / 'report.json').write_text(json.dumps(result, indent=2) + '\n')
         print(json.dumps(summary, indent=2))
         if args.calibrate:

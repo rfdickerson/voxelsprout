@@ -3122,23 +3122,26 @@ void BethesdaApp::realizePendingActorUploads(std::size_t maxActorUploads) {
         // Opt-in installed-data regression probe: refresh a populated, uploaded
         // set without moving the player or injecting gameplay state.
         static bool residencyProbeDone = false;
-        if (m_streamIsSkyrim && !residencyProbeDone &&
+        if ((m_streamIsSkyrim || m_streamIsMorrowind) && !residencyProbeDone &&
             std::getenv("ODAI_ACTOR_RESIDENCY_PROBE") != nullptr) {
             residencyProbeDone = true;
             struct Snapshot {
+                odai::bethesda::ObjectId object;
                 std::uint32_t reference, slot;
                 float animationTime;
                 bool uploaded, controller;
             };
             std::vector<Snapshot> before;
             for (const auto& actor : m_actors) before.push_back({
-                actor.referenceFormId, actor.instanceSlot, actor.animationSeconds,
+                actor.runtimeObjectId, actor.referenceFormId, actor.instanceSlot, actor.animationSeconds,
                 actor.uploaded, actor.runtimeControllerOwned});
-            reloadActorsForCurrentSpace();
+            if (m_streamIsMorrowind) (void)reloadMorrowindActorsForCurrentSpace();
+            else reloadActorsForCurrentSpace();
             bool preserved = m_actors.size() == before.size() && !m_actorsUploadPending;
             for (const auto& previous : before) {
                 const auto found = std::find_if(m_actors.begin(), m_actors.end(), [&](const auto& actor) {
-                    return actor.referenceFormId == previous.reference;
+                    return m_streamIsMorrowind ? actor.runtimeObjectId == previous.object
+                        : actor.referenceFormId == previous.reference;
                 });
                 preserved = preserved && found != m_actors.end() &&
                     found->instanceSlot == previous.slot &&
@@ -12033,8 +12036,20 @@ bool BethesdaApp::loadScenarioQuestDefinitions(const odai::bethesda::ScenarioDef
     return true;
 }
 bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
+    const core::Stopwatch refreshTimer;
+    std::size_t retainedActors = 0u;
     const auto content = m_bethesdaSession.tes3().content();
     if (content == nullptr || m_streamer == nullptr) return false;
+    if (m_tes3ActorCatalogContent != content) {
+        m_tes3ActorReferences.clear();
+        m_tes3ActorCatalogContent = content;
+        for (const auto& [id, reference] : content->references()) {
+            if (!reference.deleted && reference.hasTransform &&
+                content->actors().contains(reference.base)) {
+                m_tes3ActorReferences.emplace_back(id, &reference);
+            }
+        }
+    }
     std::vector<odai::bethesda::ObjectId> previousActors;
     for (const auto& actor : m_actors) {
         m_renderer.setSkinnedActorVisible(actor.instanceSlot, false);
@@ -12047,6 +12062,7 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
     // than the ACHR/ACRE records used by the later games. Publish actors at
     // those exact transforms so activation and dynamic dialogue address the
     // visible resident, not a second synthetic scan-order identity.
+    std::vector<SkinnedActor> previous = std::move(m_actors);
     m_actors.clear();
     constexpr float kTes3ActorProxyRadius = 7000.0f;
     const std::string currentInteriorKey =
@@ -12056,8 +12072,8 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
     std::size_t exteriorActorReferences = 0u;
     float nearestActorDistanceSquared = std::numeric_limits<float>::max();
     std::string nearestActorId;
-    for (const auto& [referenceId, reference] : content->references()) {
-        (void)referenceId;
+    for (const auto& [referenceId, referencePointer] : m_tes3ActorReferences) {
+        const auto& reference = *referencePointer;
         // Content construction owns tens of thousands of references and
         // runs before GameApp::run starts. Service the platform queue while
         // selecting presentation actors so a close request during startup
@@ -12114,6 +12130,14 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
             nearestActorId = definition->second.id;
         }
         if (distanceSquared > kTes3ActorProxyRadius * kTes3ActorProxyRadius) continue;
+        const auto retained = std::find_if(previous.begin(), previous.end(),
+            [&](const SkinnedActor& actor) { return actor.runtimeObjectId == referenceId; });
+        if (retained != previous.end()) {
+            m_actors.push_back(std::move(*retained));
+            previous.erase(retained);
+            ++retainedActors;
+            continue;
+        }
         SkinnedActor actor;
         actor.name = definition->second.id;
         actor.fullName = definition->second.name;
@@ -12170,6 +12194,22 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
         const float rdz = right.position[2] - m_cameraZ;
         return (ldx * ldx) + (ldz * ldz) < (rdx * rdx) + (rdz * rdz);
     });
+    // Keep the optional bridge guards' assembled geometry and stable identities.
+    const float balmoraDx = m_cameraX + 20000.0f;
+    const float balmoraDz = m_cameraZ - 14000.0f;
+    bool retainedGuards = false;
+    if (!m_interiorStarted && !m_balmoraSkyrimPlayerShowcase &&
+        balmoraDx * balmoraDx + balmoraDz * balmoraDz <= 7000.0f * 7000.0f) {
+        for (auto& actor : previous) {
+            if (actor.baseFormId == 0u) continue;
+            m_actors.push_back(std::move(actor));
+            retainedGuards = true;
+        }
+    }
+    std::unordered_set<std::uint32_t> occupiedSlots;
+    for (const auto& actor : m_actors) {
+        if (actor.instanceSlot != 0u) occupiedSlots.insert(actor.instanceSlot);
+    }
     std::uint32_t nextSlot = kFirstCrowdSkinnedInstance;
     std::size_t builtActors = 0u;
     std::unordered_map<std::string, anim::AnimationClip> idleBySkeleton;
@@ -12181,7 +12221,25 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
     std::unordered_map<std::string, CachedWalk> walkBySkeleton;
     std::unordered_set<std::string> unavailableWalkSkeletons;
     std::size_t actorBuildCount = 0u;
+    bool pendingAssembly = false;
     for (SkinnedActor& actor : m_actors) {
+        // Cell arrivals reuse templates, textures, clips and animation clocks.
+        if (actor.instanceSlot != 0u) {
+            m_renderer.setSkinnedActorVisible(actor.instanceSlot, actor.renderVisible);
+            continue;
+        }
+        if (actor.tes3GeometryAttempted) continue;
+        while (occupiedSlots.contains(nextSlot)) ++nextSlot;
+        const std::uint32_t actorSlotLimit = thirdPersonPlayerShowcase()
+            ? kFirstPersonWeaponInstance : render::kMaxSkinnedInstances;
+        if (nextSlot >= actorSlotLimit) continue;
+        // Activation proxies are already published. After startup, assemble at
+        // most one new template per refresh instead of blocking on a whole crowd.
+        if (m_tes3ActorPopulationInitialized && actorBuildCount >= 1u) {
+            pendingAssembly = true;
+            continue;
+        }
+        actor.tes3GeometryAttempted = true;
         if ((actorBuildCount++ & 3u) == 0u) {
             glfwPollEvents();
             if (m_window != nullptr && glfwWindowShouldClose(m_window)) {
@@ -12189,9 +12247,6 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
                 return false;
             }
         }
-        const std::uint32_t actorSlotLimit = thirdPersonPlayerShowcase()
-            ? kFirstPersonWeaponInstance : render::kMaxSkinnedInstances;
-        if (nextSlot >= actorSlotLimit) break;
         const odai::bethesda::Tes3ActorDefinition* definition =
             content->findActor("NPC_", actor.name);
         if (definition == nullptr) definition = content->findActor("CREA", actor.name);
@@ -12312,6 +12367,7 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
             }
         }
         actor.instanceSlot = nextSlot++;
+        occupiedSlots.insert(actor.instanceSlot);
         actor.standingHeightUnits = actorStandingHeight(actor.character);
         findActorHeadAnchor(
             actor.character, actor.headAnchorBone, actor.headAnchorLocal,
@@ -12441,8 +12497,12 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
                           << actor.character.vertices.size() << " parts="
                           << actor.character.parts.size();
     }
-    if (!m_balmoraSkyrimPlayerShowcase &&
+    // The guard loader assigns a contiguous range of four instance slots.
+    while (occupiedSlots.contains(nextSlot) || occupiedSlots.contains(nextSlot + 1u) ||
+           occupiedSlots.contains(nextSlot + 2u) || occupiedSlots.contains(nextSlot + 3u)) ++nextSlot;
+    if (!retainedGuards && !m_balmoraSkyrimPlayerShowcase &&
         !addSkyrimGuardsToBalmora(nextSlot)) return false;
+    for (auto& actor : m_actors) actor.runtime.rebindMovedOwner(actor.tree, actor.context);
     arrangeActorParadeIfRequested();
     queueActorUploads();
     VOX_LOGI("tes3") << "bound " << m_actors.size()
@@ -12459,7 +12519,11 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
             (void)m_bethesdaSession.unregisterActorController(id);
     }
     restoreBethesdaActorsFromSession();
-    m_tes3ActorResidencyDirty = false;
+    VOX_LOGI("performance") << "TES3 actor residency refresh: retained=" << retainedActors
+        << " built=" << builtActors << " guardsRetained=" << retainedGuards
+        << " time=" << refreshTimer.elapsedMs() << " ms";
+    m_tes3ActorPopulationInitialized = true;
+    m_tes3ActorResidencyDirty = pendingAssembly;
     return true;
 }
 
@@ -12731,32 +12795,6 @@ bool BethesdaApp::addSkyrimGuardsToBalmora(std::uint32_t firstInstanceSlot) {
     constexpr float kBalmoraShowcaseRadius = 7000.0f;
     const float balmoraDx = m_cameraX - kBalmoraCentreX;
     const float balmoraDz = m_cameraZ - kBalmoraCentreZ;
-    if ((balmoraDx * balmoraDx) + (balmoraDz * balmoraDz) >
-        kBalmoraShowcaseRadius * kBalmoraShowcaseRadius) {
-        return true;
-    }
-
-    std::vector<std::filesystem::path> candidates;
-    if (const char* configured = std::getenv("ODAI_SKYRIM_DATA")) {
-        candidates.emplace_back(configured);
-    }
-    if (const char* home = std::getenv("HOME")) {
-        const std::filesystem::path homePath(home);
-        candidates.push_back(homePath /
-            ".local/share/Steam/steamapps/common/Skyrim Special Edition/Data");
-        candidates.push_back(homePath /
-            ".steam/steam/steamapps/common/Skyrim Special Edition/Data");
-    }
-    const auto available = std::find_if(candidates.begin(), candidates.end(),
-        [](const std::filesystem::path& candidate) {
-            return std::filesystem::is_regular_file(candidate / "Skyrim.esm");
-        });
-    if (available == candidates.end()) {
-        VOX_LOGW("tes3")
-            << "Balmora Skyrim guards skipped: set ODAI_SKYRIM_DATA to a Skyrim SE Data directory";
-        return true;
-    }
-
     // These are the authored approaches to Balmora's two low canal bridges,
     // derived from the bridge/canal kit references in exterior cell (-3,-2).
     // Fixed city anchors keep a camera launched inside a wall or over the water
@@ -12769,19 +12807,50 @@ bool BethesdaApp::addSkyrimGuardsToBalmora(std::uint32_t firstInstanceSlot) {
         {{-18672.0f, 300.0f, 14896.0f}},
     }};
     constexpr std::size_t kGuardCount = kGuardAnchors.size();
-    const float centre[3] = {
-        kBalmoraCentreX, kGuardAnchors.front()[1], kBalmoraCentreZ};
-    std::vector<SkinnedActor> guards;
-    std::string detail;
-    if (!loadSkyrimGuardShowcase(
-            *available, centre, firstInstanceSlot, kGuardCount, guards, detail)) {
-        VOX_LOGW("tes3") << "Balmora Skyrim guards skipped: " << detail;
-        return true;
+    if (!m_balmoraGuardTemplatesPrepared) {
+        m_balmoraGuardTemplatesPrepared = true;
+        std::vector<std::filesystem::path> candidates;
+        if (const char* configured = std::getenv("ODAI_SKYRIM_DATA")) {
+            candidates.emplace_back(configured);
+        }
+        if (const char* home = std::getenv("HOME")) {
+            const std::filesystem::path homePath(home);
+            candidates.push_back(homePath /
+                ".local/share/Steam/steamapps/common/Skyrim Special Edition/Data");
+            candidates.push_back(homePath /
+                ".steam/steam/steamapps/common/Skyrim Special Edition/Data");
+        }
+        const auto available = std::find_if(candidates.begin(), candidates.end(),
+            [](const std::filesystem::path& candidate) {
+                return std::filesystem::is_regular_file(candidate / "Skyrim.esm");
+            });
+        if (available == candidates.end()) {
+            VOX_LOGW("tes3")
+                << "Balmora Skyrim guards skipped: set ODAI_SKYRIM_DATA to a Skyrim SE Data directory";
+            return true;
+        }
+        const float centre[3] = {
+            kBalmoraCentreX, kGuardAnchors.front()[1], kBalmoraCentreZ};
+        if (!loadSkyrimGuardShowcase(
+                *available, centre, kFirstCrowdSkinnedInstance, kGuardCount,
+                m_balmoraGuardTemplates, m_balmoraGuardTemplateDetail)) {
+            VOX_LOGW("tes3") << "Balmora Skyrim guards skipped: " << m_balmoraGuardTemplateDetail;
+            return true;
+        }
     }
+    // Preparation happens on the startup exterior refresh, even on an approach
+    // outside the city. Publication remains scoped to the authored city radius.
+    if ((balmoraDx * balmoraDx) + (balmoraDz * balmoraDz) >
+        kBalmoraShowcaseRadius * kBalmoraShowcaseRadius) return true;
+    std::vector<SkinnedActor> guards = m_balmoraGuardTemplates;
+    const std::string& detail = m_balmoraGuardTemplateDetail;
 
     std::size_t added = 0u;
     for (std::size_t guardIndex = 0u; guardIndex < guards.size(); ++guardIndex) {
+        if (firstInstanceSlot + guardIndex >= render::kMaxSkinnedInstances) break;
         SkinnedActor& guard = guards[guardIndex];
+        guard.instanceSlot = firstInstanceSlot + static_cast<std::uint32_t>(guardIndex);
+        guard.runtime.rebindMovedOwner(guard.tree, guard.context);
         const auto& anchor = kGuardAnchors[guardIndex % kGuardAnchors.size()];
         std::copy(anchor.begin(), anchor.end(), guard.position);
         // Face inward across the bridge until the navmesh planner supplies the
