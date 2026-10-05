@@ -19,7 +19,7 @@
 
 | Capability | Description | Status |
 |---|---|---|
-| PERF-001 | 120 Hz frame pacing | Partial — native 1080p resident Balmora p95 is 14.09–15.23 ms after initial loading; actor templates persist and later assembly is amortized. Strict 120 Hz and stutter limits still fail; cell publication, GPU cost and render jitter remain. |
+| PERF-001 | 120 Hz frame pacing | Partial — MAILBOX / three GPU slots; full-route preload and mirrored material culling retained. Persistent frame-slot command buffers remove recurring allocation/recording stalls; three optimized preloaded runs have maximum render work <1.93 ms and interval p95 7.97–8.03 ms. 66/66 CTest, 22 reporter tests and standalone Vulkan validation pass; 64 steady frames allocate zero command buffers. Acquisition outliers, >2 ms jitter, streaming/1080p acceptance and displayed cadence remain. |
 | PERF-002 | Multithreaded game updates | Partial — cell collision, generated navigation, and vertex normal/color encoding prepare on workers. Optimized Balmora tick p99 is 7.20 ms (2 ms gate); cell upload still reaches 10.91 ms and gameplay upsert 4.86 ms (2 ms step gate). Arena growth, bounded publication/cleanup, steady-state job overlap, and cross-game deterministic verification remain. |
 
 # Physics

@@ -1,4 +1,5 @@
 #pragma once
+#include "engine/benchmark_preload.h"
 #include "bethesda/tes3_level_ui_flow.h"
 #include "bethesda/tes3_class_ui_flow.h"
 
@@ -432,6 +433,7 @@ protected:
     void runCollisionSelfTest();
     void onTick(float deltaSeconds) override;
     engine::TickTiming tickTiming() const override { return m_tickTiming; }
+    bool benchmarkMeasurementReady() const override { return m_benchmarkPreload && m_benchmarkPreload->ready(); }
     void onRender(float deltaSeconds) override;
     void onShutdown() override;
 
@@ -721,6 +723,7 @@ private:
     // Scripted tour and frame-sequence recording. See the setters.
     float m_flythroughSeconds = 0.0f;
     float m_flythroughTime = 0.0f;
+    std::optional<engine::BenchmarkPreload> m_benchmarkPreload;
     // Tour actor tracking: the actor the aim latched onto, and the smoothed aim
     // point. Both exist so the last stretch of the flythrough does not inherit
     // the per-frame ground-settle steps in an actor's position.

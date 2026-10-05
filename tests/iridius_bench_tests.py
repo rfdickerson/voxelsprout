@@ -42,6 +42,72 @@ class PerformanceReporterTests(unittest.TestCase):
                 writer.writerows(rows)
             return bench.measured_timing_rows(path, start, count)
 
+    def test_reflection_culling_control(self):
+        for enabled in (False, True):
+            env = bench.environment(Path('/tmp/frames.csv'), reflection_material_culling=enabled)
+            self.assertEqual(env['ODAI_REFLECTION_MATERIAL_CULLING'], '1' if enabled else '0')
+        self.assertNotIn('ODAI_REFLECTION_MATERIAL_CULLING', bench.environment(Path('/tmp/frames.csv')))
+
+    def test_120hz_requires_mailbox_for_real_reports(self):
+        timing = {'frame_interval_ms': {'median': 7, 'p95': 7, 'p99': 8,
+                  'max': 9, 'long_frames': 0}}
+        report = {'hardware': {'present_mode': 'FIFO'}, 'timing_runs': [timing] * 3}
+        self.assertIn('PERF-001 requires selected MAILBOX presentation', bench.validate_120hz(report))
+        report['hardware']['present_mode'] = 'MAILBOX'
+        self.assertEqual(bench.validate_120hz(report), [])
+
+    def test_preloaded_measurement_boundary(self):
+        env = bench.environment(Path('/tmp/frames.csv'), preload_route=True)
+        self.assertEqual(env['ODAI_BENCHMARK_PRELOAD'], '1')
+        self.assertNotIn('ODAI_TOUR_STREAMING', env)
+        self.assertEqual(bench.measurement_start('benchmark measurement start: frame=1800', True), 1800)
+        self.assertEqual(bench.measurement_start('', False), bench.WARMUP)
+        for log in ('', 'benchmark measurement start: frame=20',
+                    'benchmark measurement start: frame=300\nbenchmark measurement start: frame=400'):
+            with self.assertRaises(ValueError): bench.measurement_start(log, True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'budget.json'
+            path.write_text(json.dumps({'route_sha256': 'route'}))
+            with self.assertRaisesRegex(ValueError, 'resource mode'):
+                bench.report_verdict({'route_sha256': 'route', 'resource_mode': 'preloaded'}, path)
+
+    def test_three_frame_gpu_readback_tail(self):
+        rows = self.timing_rows()
+        rows.append(dict(rows[-1], frame='6', submission_id='16'))
+        for frame, row in enumerate(rows):
+            row['interval_ms'] = '8' if frame < 6 else ''
+            row['gpu_submission_id'] = str(10 + frame - 3) if frame >= 3 else ''
+            row['gpu_ms'] = str(frame + 1) if frame >= 3 else ''
+        result = self.read_timing(rows)
+        self.assertEqual([r['gpu_readback_frame'] for r in result], ['4', '5', '6'])
+        self.assertEqual(bench.summarize_timing(result)['gpu_coverage'], 1.0)
+
+    def test_gpu_pass_join_and_conditional_coverage(self):
+        rows = self.timing_rows()
+        for row in rows:
+            row.update({key: '' for key in bench.GPU_PASSES})
+        rows[3]['gpu_main_ms'] = '2.5' # submission from frame 1
+        rows[4]['gpu_main_ms'] = '3.5'
+        rows[5]['gpu_main_ms'] = '4.5'
+        rows[4]['gpu_ssgi_ms'] = '0.5' # conditional pass, only frame 2
+        result = self.read_timing(rows)
+        self.assertEqual([r['gpu_main_ms'] for r in result], ['2.5','3.5','4.5'])
+        self.assertEqual([r['gpu_ssgi_ms'] for r in result], ['', '0.5', ''])
+        summary = bench.summarize_timing(result)
+        self.assertEqual(summary['gpu_passes_ms']['gpu_main_ms']['median'], 3.5)
+        self.assertEqual(summary['gpu_passes_ms']['gpu_ssgi_ms']['recorded_frames'], 1)
+        self.assertNotIn('gpu_water_ms', summary['gpu_passes_ms'])
+        rows[0]['gpu_main_ms'] = '1'
+        with self.assertRaisesRegex(ValueError, 'originating submission'):
+            self.read_timing(rows)
+
+    def test_gpu_pass_rejects_nonfinite_and_negative(self):
+        for value in ('nan', '-1'):
+            rows = self.timing_rows()
+            for row in rows: row['gpu_main_ms'] = ''
+            rows[3]['gpu_main_ms'] = value
+            with self.assertRaises(ValueError): self.read_timing(rows)
+
     def test_gpu_join_and_warmup_endpoint(self):
         rows = self.timing_rows()
         rows[0]['interval_ms'] = '90'  # warmup stall must not leak into frame 1

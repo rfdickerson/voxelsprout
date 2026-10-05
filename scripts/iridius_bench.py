@@ -34,6 +34,7 @@ PHASES = ('tick_ms', 'render_ms', 'cpu_work_ms', 'render_work_ms',
           'gameplay_upsert_ms', 'physics_install_ms',
           'collision_world_ms', 'navigation_ms', 'broad_phase_ms')
 
+GPU_PASSES = ('gpu_shadow_ms', 'gpu_contact_trace_ms', 'gpu_contact_resolve_ms', 'gpu_screen_depth_ms', 'gpu_ssgi_ms', 'gpu_gi_occupancy_ms', 'gpu_gi_surface_ms', 'gpu_gi_candidate_ms', 'gpu_gi_temporal_ms', 'gpu_gi_spatial_ms', 'gpu_gi_resolve_ms', 'gpu_gi_inject_ms', 'gpu_gi_propagate_ms', 'gpu_auto_exposure_ms', 'gpu_sun_shafts_ms', 'gpu_prepass_ms', 'gpu_ssao_ms', 'gpu_ssao_blur_ms', 'gpu_skinning_ms', 'gpu_main_ms', 'gpu_prewrite_ms', 'gpu_velocity_ms', 'gpu_taa_ms', 'gpu_water_reflection_resolve_ms', 'gpu_water_ms', 'gpu_reflection_ms', 'gpu_post_ms', 'gpu_ui_ms')
 
 def percentile(values, fraction):
     ordered = sorted(values)
@@ -86,7 +87,12 @@ def measured_timing_rows(path, first_frame, count):
             if sample_id in gpu_samples:
                 raise ValueError('duplicate GPU timing event')
             percentile([float(row['gpu_ms'])], .5)  # reject NaN/negative samples
-            gpu_samples[sample_id] = (row['gpu_ms'], row['frame'])
+            pass_samples = {key: row.get(key, '') for key in GPU_PASSES}
+            for value in pass_samples.values():
+                if value: percentile([float(value)], .5)
+            gpu_samples[sample_id] = (row['gpu_ms'], row['frame'], pass_samples)
+        elif any(row.get(key) for key in GPU_PASSES):
+            raise ValueError('GPU pass timing must have an originating submission ID')
     selected = [dict(row) for row in rows
                 if first_frame <= int(row['frame']) < first_frame + count]
     if [int(row['frame']) for row in selected] != list(range(first_frame, first_frame + count)):
@@ -98,7 +104,8 @@ def measured_timing_rows(path, first_frame, count):
                 raise ValueError(f'frame {row["frame"]}: missing {key}')
             percentile([float(row[key])], .5)
         submission = int(row['submission_id'])
-        sample, readback_frame = gpu_samples.get(submission, ('', ''))
+        sample, readback_frame, passes = gpu_samples.get(submission, ('', '', {}))
+        row.update({key: passes.get(key, '') for key in GPU_PASSES})
         row['gpu_ms'] = sample
         row['gpu_submission_id'] = str(submission) if sample else ''
         row['gpu_readback_frame'] = readback_frame
@@ -137,6 +144,12 @@ def summarize_timing(rows):
         'triangles': round(percentile(triangles, .5)),
         'gpu_coverage': len(gpu) / len(rows),
     }
+    result['gpu_passes_ms'] = {
+        key: dict(distribution([float(row[key]) for row in rows if row.get(key)]),
+                  recorded_frames=sum(bool(row.get(key)) for row in rows))
+        for key in GPU_PASSES if any(row.get(key) for row in rows)}
+    if any(row.get('gi_occupancy_publish_ms') for row in rows):
+        result['gi_occupancy_publish_ms'] = distribution(numbers('gi_occupancy_publish_ms'))
     if any('schema_version' in row for row in rows):
         result['phases_ms'] = {key: distribution(numbers(key)) for key in PHASES}
         result['submissions'] = {
@@ -218,10 +231,13 @@ def validate_budget(result, budget):
 
 
 def validate_120hz(result):
+    presentation_failures = []
+    if 'hardware' in result and result['hardware'].get('present_mode') != 'MAILBOX':
+        presentation_failures.append('PERF-001 requires selected MAILBOX presentation')
     if 'timing_runs' in result:
         if not result['timing_runs'] or len(result['timing_runs']) != result.get('repetitions', 3):
             raise ValueError('incomplete timing repetitions')
-        return [f'run {index}: {failure}'
+        return presentation_failures + [f'run {index}: {failure}'
                 for index, timing in enumerate(result['timing_runs'])
                 for failure in validate_120hz({'summary': timing})]
     intervals = result['summary']['frame_interval_ms']
@@ -238,13 +254,15 @@ def validate_120hz(result):
     for key, count in result['summary'].get('submissions', {}).items():
         if count:
             failures.append(f'{key}: {count} frames')
-    return failures
+    return presentation_failures + failures
 
 
 def report_verdict(result, budget_path, target_120hz=False):
     budget = json.loads(budget_path.read_text())
     if budget['route_sha256'] != result['route_sha256']:
         raise ValueError('route changed since calibration')
+    if result.get('resource_mode', 'streaming') != budget.get('resource_mode', 'streaming'):
+        raise ValueError('resource mode changed since calibration')
     failures = validate_budget(result, budget)
     if target_120hz:
         failures.extend(validate_120hz(result))
@@ -255,7 +273,16 @@ def report_verdict(result, budget_path, target_120hz=False):
     return 0
 
 
-def environment(csv_path, heap_path=None, interposer=None, extent=EXTENT, present_mode='immediate', present_completion=None):
+def measurement_start(log_text, preload_route):
+    if not preload_route:
+        return WARMUP
+    markers = re.findall(r'benchmark measurement start: frame=(\d+)', log_text)
+    if len(markers) != 1 or int(markers[0]) < WARMUP:
+        raise ValueError('missing or invalid resource-ready measurement boundary')
+    return int(markers[0])
+
+
+def environment(csv_path, heap_path=None, interposer=None, extent=EXTENT, present_mode='immediate', present_completion=None, preload_route=False, reflection_material_culling=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('ODAI_', 'VK_LAYER')) and k != 'VK_INSTANCE_LAYERS'}
     env.update({'ODAI_WINDOW_SIZE': extent, 'ODAI_WINDOW_HIDPI': '0',
                 'ODAI_RENDER_SIZE': extent, 'ODAI_RENDER_SCALE': '1',
@@ -263,6 +290,11 @@ def environment(csv_path, heap_path=None, interposer=None, extent=EXTENT, presen
                 'ODAI_TOUR_FIXED_DT': '1', 'ODAI_TOUR_WARMUP_FRAMES': str(WARMUP),
                 'ODAI_TOUR_STREAMING': '1', 'ODAI_BENCHMARK_CSV': '1',
                 'ODAI_FRAME_STATS_CSV': str(csv_path)})
+    if preload_route:
+        env['ODAI_BENCHMARK_PRELOAD'] = '1'
+        env.pop('ODAI_TOUR_STREAMING')
+    if reflection_material_culling is not None:
+        env['ODAI_REFLECTION_MATERIAL_CULLING'] = '1' if reflection_material_culling else '0'
     if present_completion is not None:
         env['ODAI_PRESENT_COMPLETION'] = '1' if present_completion else '0'
     if heap_path:
@@ -271,19 +303,19 @@ def environment(csv_path, heap_path=None, interposer=None, extent=EXTENT, presen
     return env
 
 
-def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, present_mode='immediate', present_completion=None):
+def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, present_mode='immediate', present_completion=None, preload_route=False, reflection_material_culling=None, keep_endpoint=False):
     csv_path = out / 'frames.csv'
     heap_path = out / 'allocations.csv' if allocation else None
     interposer = binary.parent / 'libodai_bench_heap.so'
     if allocation and not interposer.is_file():
         raise ValueError(f'missing allocation interposer: {interposer}')
-    env = environment(csv_path, heap_path, interposer, extent, present_mode, present_completion)
+    env = environment(csv_path, heap_path, interposer, extent, present_mode, present_completion, preload_route, reflection_material_culling)
     command = [str(binary), '--stream', str(data), '--plugin', 'Morrowind.esm',
                '--worldspace', 'Vvardenfell', '--no-resume',
                '--tour-file', str(route), '--flythrough', str(FRAMES / 60),
-               # Three trailing frames close the final interval and retire the
-               # two GPU frame slots before screenshot readback/exit work.
-               '--screenshot', str(out / 'endpoint.ppm'), str(WARMUP + FRAMES + 3)]
+               # Four trailing frames close the final interval and retire the
+               # three GPU frame slots before screenshot readback/exit work.
+               '--screenshot', str(out / 'endpoint.ppm'), str(WARMUP + FRAMES + 4)]
     out.mkdir(parents=True, exist_ok=True)
     with (out / 'runtime.log').open('w') as log:
         proc = subprocess.Popen(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -304,20 +336,25 @@ def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, pr
     screenshot = out / 'endpoint.ppm'
     if not screenshot.is_file() or not screenshot.open('rb').readline().startswith(b'P6'):
         raise ValueError('runtime did not reach the benchmark endpoint')
-    screenshot.unlink()
-    rows = measured_timing_rows(csv_path, WARMUP, FRAMES)
+    if not keep_endpoint:
+        screenshot.unlink()
+    first_frame = measurement_start(log_text, preload_route)
+    rows = measured_timing_rows(csv_path, first_frame, FRAMES)
     with (out / 'attributed-frames.csv').open('w', newline='') as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
     record = {'peak_rss_mb': usage.ru_maxrss / 1024, 'hardware': hardware(log_text, extent),
               'command': command, 'allocation_instrumented': allocation,
+              'resource_mode': 'preloaded' if preload_route else 'streaming',
+              'reflection_material_culling': reflection_material_culling,
+              'first_measured_frame': first_frame, 'preparation_frames': first_frame - WARMUP,
               'presentation_metadata': [line.split('] ', 1)[-1] for line in log_text.splitlines()
                   if any(marker in line for marker in ('presentation environment:',
                       'presentation monitor:', 'presentation surface:',
                       'presentation completion:', 'swapchain ready:'))]}
     if allocation:
-        alloc_rows = measured_rows(heap_path, WARMUP, FRAMES)
+        alloc_rows = measured_rows(heap_path, first_frame, FRAMES)
         record['allocations_p95'] = summarize_allocations(alloc_rows)
     else:
         record['timing'] = summarize_timing(rows)
@@ -361,6 +398,18 @@ def aggregate(timings, allocations):
              for run_index, run in enumerate(timings)
              for outlier in run['timing']['tick_outliers']),
             key=lambda row: row['tick_ms'], reverse=True)[:10]
+    # Retain conditional coverage per run. Pass brackets overlap; no total is
+    # inferred from them, and absent queries are never converted to zeros.
+    summary['gpu_passes_ms'] = {
+        key: {stat: (max if stat == 'max' else statistics.median)(
+            run['timing']['gpu_passes_ms'][key][stat] for run in timings)
+              for stat in ('median', 'p95', 'p99', 'max', 'stddev')}
+        for key in GPU_PASSES if all(key in run['timing'].get('gpu_passes_ms', {}) for run in timings)}
+    if all('gi_occupancy_publish_ms' in run['timing'] for run in timings):
+        summary['gi_occupancy_publish_ms'] = {
+            stat: (max if stat == 'max' else statistics.median)(
+                run['timing']['gi_occupancy_publish_ms'][stat] for run in timings)
+            for stat in ('median', 'p95', 'p99', 'max', 'stddev')}
     summary['memory_mb'] = metrics['memory_mb']
     summary['allocations_per_frame'] = metrics['allocations_per_frame']
     return metrics, summary
@@ -370,12 +419,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('scenario', choices=['balmora', 'balmora-cell', 'balmora-stationary'])
     parser.add_argument('--calibrate', action='store_true')
+    parser.add_argument('--resource-mode', choices=['preloaded', 'streaming'], default='preloaded',
+                        help='preload and rehearse the full route before profiling (default), or measure streaming')
     parser.add_argument('--extent', choices=['768x432', '1920x1080'], default=EXTENT,
                         help='fixed native framebuffer extent (1080p needs its own budget)')
     parser.add_argument('--present-mode', choices=['immediate', 'mailbox', 'fifo', 'fifo_relaxed'],
-                        default='immediate', help='requested mode; the actual surface mode is recorded')
+                        default='mailbox', help='PERF-001 assumes mailbox; the actual surface mode is recorded')
     parser.add_argument('--present-completion', choices=['automatic', 'enabled', 'disabled'],
                         default='automatic', help='control capability-gated present-wait pacing')
+    parser.add_argument('--reflection-material-culling', choices=['automatic', 'enabled', 'disabled'],
+                        default='automatic', help='compare mirrored material culling with the old two-sided pass')
     parser.add_argument('--data', type=Path, default=Path.home() / '.local/share/Steam/steamapps/common/Morrowind/Data Files')
     parser.add_argument('--binary', type=Path, default=ROOT / 'build-linux-relwithdebinfo/odai')
     parser.add_argument('--output', type=Path)
@@ -405,14 +458,19 @@ def main():
     destination.mkdir(parents=True, exist_ok=True)
     print(f'benchmark evidence: {destination}', flush=True)
     present_completion = None if args.present_completion == 'automatic' else args.present_completion == 'enabled'
+    reflection_material_culling = None if args.reflection_material_culling == 'automatic' else args.reflection_material_culling == 'enabled'
     try:
-        timings = [run_once(binary, data, destination / f'timing-{n}', extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion) for n in range(3)]
-        allocations = [run_once(binary, data, destination / f'allocations-{n}', True, extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion) for n in range(3)]
+        timings = [run_once(binary, data, destination / f'timing-{n}', extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion, preload_route=args.resource_mode == 'preloaded', reflection_material_culling=reflection_material_culling) for n in range(3)]
+        allocations = [run_once(binary, data, destination / f'allocations-{n}', True, extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion, preload_route=args.resource_mode == 'preloaded', reflection_material_culling=reflection_material_culling) for n in range(3)]
         fingerprints = [run['hardware'] for run in timings + allocations]
         if any(item != fingerprints[0] for item in fingerprints):
             raise ValueError('hardware changed between runs')
         metrics, summary = aggregate(timings, allocations)
-        result = {'scenario': args.scenario, 'hardware': fingerprints[0],
+        result = {'scenario': args.scenario, 'resource_mode': args.resource_mode,
+                  'reflection_material_culling': args.reflection_material_culling,
+                  'preparation_frames': [run['preparation_frames'] for run in timings],
+                  'first_measured_frames': [run['first_measured_frame'] for run in timings],
+                  'hardware': fingerprints[0],
                   'route_sha256': digest(route), 'binary_sha256': digest(binary),
                   'build_configuration': 'RelWithDebInfo',
                   'warmup_frames': WARMUP, 'measured_frames': FRAMES,
@@ -426,7 +484,7 @@ def main():
             factors = {'cpu_p95_ms': 1.25, 'gpu_p95_ms': 1.25,
                        'interval_p95_ms': 1.25, 'memory_mb': 1.15,
                        'allocations_per_frame': 1.25}
-            budget = {'scenario': args.scenario, 'hardware': fingerprints[0],
+            budget = {'scenario': args.scenario, 'resource_mode': args.resource_mode, 'hardware': fingerprints[0],
                       'route_sha256': result['route_sha256'], 'baseline': metrics,
                       'limits': {key: round(value * factors[key], 3) for key, value in metrics.items()}}
             args.budget.write_text(json.dumps(budget, indent=2) + '\n')

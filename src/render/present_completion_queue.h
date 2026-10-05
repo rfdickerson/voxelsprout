@@ -11,7 +11,7 @@ namespace odai::render {
 // <= N, including requests replaced without display; it is not a scanout count.
 class PresentCompletionQueue {
 public:
-    static constexpr std::uint32_t capacity = 2;
+    static constexpr std::uint32_t capacity = 3;
     static constexpr std::uint32_t timeoutLimit = 3;
     void reset() { *this = {}; }
     [[nodiscard]] std::uint32_t timeouts() const { return m_timeouts; }

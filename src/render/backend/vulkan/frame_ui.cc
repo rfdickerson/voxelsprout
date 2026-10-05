@@ -298,6 +298,7 @@ void RendererBackend::setImportedSceneDebugState(bool showTerrain, bool showStat
 void RendererBackend::setImportedSceneInteriorMode(bool enabled) {
     if (enabled != m_importedSceneInteriorMode) {
         m_voxelGiWorldDirty = true;
+        ++m_voxelGiWorldVersion;
         m_voxelGiHasPreviousFrameState = false;
     }
     m_importedInteriorLighting = ImportedInteriorLighting{};

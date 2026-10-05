@@ -1157,21 +1157,16 @@ VkPresentModeKHR choosePresentMode(const std::vector<VkPresentModeKHR>& presentM
             return requested;
         }
     }
-    // Prefer clean vsync (dual buffering) for steady pacing and no tearing:
-    //   FIFO_RELAXED  - vsynced; if a frame is late it presents immediately rather
-    //                   than waiting a full extra vblank (best of both worlds).
-    //   FIFO          - strict vsync; guaranteed by spec.
-    //   MAILBOX       - vsynced but requires a third image and wastes GPU on
-    //                   frames that get discarded.
-    //   IMMEDIATE     - no vsync fallback (tears; uncapped frame rate).
+    // Prefer mailbox for the three-frame pacing trial. Preserve explicit
+    // overrides and fall back to a supported synchronized mode.
+    if (has(VK_PRESENT_MODE_MAILBOX_KHR)) {
+        return VK_PRESENT_MODE_MAILBOX_KHR;
+    }
     if (has(VK_PRESENT_MODE_FIFO_RELAXED_KHR)) {
         return VK_PRESENT_MODE_FIFO_RELAXED_KHR;
     }
     if (has(VK_PRESENT_MODE_FIFO_KHR)) {
         return VK_PRESENT_MODE_FIFO_KHR;
-    }
-    if (has(VK_PRESENT_MODE_MAILBOX_KHR)) {
-        return VK_PRESENT_MODE_MAILBOX_KHR;
     }
     return VK_PRESENT_MODE_IMMEDIATE_KHR;
 }

@@ -244,8 +244,15 @@ void RendererBackend::recordMainScenePass(const FrameExecutionContext& context, 
             buildImportedIndirectBatches(
                 reflectionMeshDraws, includeReflectionDraw,
                 reflectionIndirectBuffer, reflectionIndirectBase);
-        const auto drawReflectionGeometry = [&](VkPipeline pipeline) {
-            vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        const auto drawReflectionGeometry = [&](VkPipeline pipeline, VkPipeline twoSidedPipeline) {
+            VkPipeline boundPipeline = VK_NULL_HANDLE;
+            const auto bindReflectionPipeline = [&](bool twoSided) {
+                const auto selected = twoSided ? twoSidedPipeline : pipeline;
+                if (selected != boundPipeline) {
+                    vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, selected);
+                    boundPipeline = selected;
+                }
+            };
             const auto pushReflectionDraw = [&](const ImportedMeshDraw& draw) {
                 reflectionPush.materialParams[0] =
                     static_cast<float>(draw.alphaThreshold) / 255.0f;
@@ -263,6 +270,7 @@ void RendererBackend::recordMainScenePass(const FrameExecutionContext& context, 
             if (reflectionUsesIndirect) {
                 reflectionPush.rigidAnimationParams[0] = 0.0f;
                 for (const ImportedIndirectBatch& batch : m_importedIndirectBatches) {
+                    bindReflectionPipeline(batch.twoSided);
                     reflectionPush.materialParams[0] =
                         static_cast<float>(batch.alphaThreshold) / 255.0f;
                     vkCmdPushConstants(
@@ -284,6 +292,7 @@ void RendererBackend::recordMainScenePass(const FrameExecutionContext& context, 
                     (reflectionUsesIndirect && draw.rigidAnimationIndex == 0xffffffffu)) {
                     continue;
                 }
+                bindReflectionPipeline(draw.twoSided);
                 pushReflectionDraw(draw);
                 pushImportedLodTransition(commandBuffer, draw.lodTransition);
                 countDrawCalls(m_debugDrawCallsMain, 1);
@@ -300,11 +309,22 @@ void RendererBackend::recordMainScenePass(const FrameExecutionContext& context, 
             const char* env = std::getenv("ODAI_REFLECTION_PREWRITE");
             return env != nullptr && env[0] != '0';
         }();
+        static const bool s_reflectionMaterialCulling = []() {
+            const char* env = std::getenv("ODAI_REFLECTION_MATERIAL_CULLING");
+            const bool enabled = env == nullptr || env[0] != '0';
+            VOX_LOGI("render") << "reflection material culling: " << (enabled ? "enabled" : "disabled");
+            return enabled;
+        }();
         if (!s_reflectionPrewrite && m_importedStaticReflectionPipelineTwoSided != VK_NULL_HANDLE) {
-            drawReflectionGeometry(m_importedStaticReflectionPipelineTwoSided);
+            const auto singleSided = s_reflectionMaterialCulling &&
+                m_importedStaticReflectionPipeline != VK_NULL_HANDLE
+                ? m_importedStaticReflectionPipeline : m_importedStaticReflectionPipelineTwoSided;
+            drawReflectionGeometry(singleSided, m_importedStaticReflectionPipelineTwoSided);
         } else {
-            drawReflectionGeometry(m_importedStaticDepthPrewritePipelineTwoSided);
-            drawReflectionGeometry(m_importedStaticPipelineTwoSided);
+            drawReflectionGeometry(m_importedStaticDepthPrewritePipelineTwoSided,
+                                   m_importedStaticDepthPrewritePipelineTwoSided);
+            drawReflectionGeometry(m_importedStaticPipelineTwoSided,
+                                   m_importedStaticPipelineTwoSided);
         }
 
         if (reflectionHasSky && m_skyboxPipeline != VK_NULL_HANDLE) {

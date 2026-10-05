@@ -199,6 +199,9 @@ public:
     [[nodiscard]] std::uint64_t benchmarkGpuSampleSerial() const;
     [[nodiscard]] std::uint64_t benchmarkGpuSubmissionId() const;
     [[nodiscard]] float benchmarkGpuFrameMs() const;
+    [[nodiscard]] GpuPassTimings benchmarkGpuPassTimings() const;
+    [[nodiscard]] bool importedGiPreparationReady() const;
+    [[nodiscard]] float benchmarkGiOccupancyPublishMs() const;
     [[nodiscard]] std::uint32_t benchmarkDrawCalls() const;
     [[nodiscard]] std::uint32_t benchmarkWaterDrawCalls() const;
     [[nodiscard]] float benchmarkWaterCpuRecordMs() const;

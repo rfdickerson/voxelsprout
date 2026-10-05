@@ -1,6 +1,12 @@
 #include "render/backend/vulkan/renderer_backend.h"
 
 #include <GLFW/glfw3.h>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#if defined(__linux__)
+#include <sys/resource.h>
+#endif
 
 #include "render/backend/vulkan/frame_graph_runtime.h"
 
@@ -9,6 +15,35 @@ namespace odai::render {
 #include "render/renderer_shared.h"
 
 void RendererBackend::recordNormalDepthPrepass(const FrameExecutionContext& context, const PrepassInputs& inputs) {
+    static const bool diagnostics = [] {
+        const char* value = std::getenv("ODAI_PRESENT_DIAGNOSTICS");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    const auto diagnosticCall = [&](const char* name, auto&& call) {
+        if (!diagnostics) { call(); return; }
+#if defined(__linux__)
+        rusage before{}, after{};
+        getrusage(RUSAGE_THREAD, &before);
+#endif
+        const auto start = std::chrono::steady_clock::now();
+        call();
+        const float ms = std::chrono::duration<float, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+#if defined(__linux__)
+        getrusage(RUSAGE_THREAD, &after);
+        const auto cpuUs = [](const rusage& usage) {
+            return (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000.0 +
+                usage.ru_utime.tv_usec + usage.ru_stime.tv_usec;
+        };
+        if (ms >= 2.0f) VOX_LOGI("render-call-cpu") << "renderAttempt="
+            << m_framePacingStats.renderAttempt << " call=" << name
+            << " threadCpuMs=" << (cpuUs(after) - cpuUs(before)) / 1000.0
+            << " voluntarySwitches=" << after.ru_nvcsw - before.ru_nvcsw
+            << " involuntarySwitches=" << after.ru_nivcsw - before.ru_nivcsw;
+#endif
+        if (ms >= 2.0f) VOX_LOGI("render-call") << "renderAttempt="
+            << m_framePacingStats.renderAttempt << " pass=normal-depth call=" << name << " ms=" << ms;
+    };
     VkCommandBuffer commandBuffer = context.commandBuffer;
     VkQueryPool gpuTimestampQueryPool = context.gpuTimestampQueryPool;
     CoreFrameGraphOrderValidator& coreFramePassOrderValidator = *context.frameOrderValidator;
@@ -102,7 +137,7 @@ void RendererBackend::recordNormalDepthPrepass(const FrameExecutionContext& cont
     writeGpuTimestampTop(kGpuTimestampQueryPrepassStart);
     coreFramePassOrderValidator.markPassEntered(coreFrameGraphPlan.prepass, "prepass");
     beginDebugLabel(commandBuffer, "Pass: Normal+Depth Prepass", 0.20f, 0.30f, 0.40f, 1.0f);
-    vkCmdBeginRendering(commandBuffer, &normalDepthRenderingInfo);
+    diagnosticCall("vkCmdBeginRendering", [&] { vkCmdBeginRendering(commandBuffer, &normalDepthRenderingInfo); });
     vkCmdSetViewport(commandBuffer, 0, 1, &aoViewport);
     vkCmdSetScissor(commandBuffer, 0, 1, &aoScissor);
 
@@ -205,10 +240,10 @@ void RendererBackend::recordNormalDepthPrepass(const FrameExecutionContext& cont
                         pushImportedLodTransition(commandBuffer, batch.lodTransition);
                         countDrawCalls(m_debugDrawCallsPrepass, 1);
                         m_debugTrianglesTotal += batch.triangleCount;
-                        vkCmdDrawIndexedIndirect(
+                        diagnosticCall("vkCmdDrawIndexedIndirect", [&] { vkCmdDrawIndexedIndirect(
                             commandBuffer, terrainIndirectBuffer,
                             terrainIndirectBase + batch.bufferOffset, batch.drawCount,
-                            sizeof(VkDrawIndexedIndirectCommand));
+                            sizeof(VkDrawIndexedIndirectCommand)); });
                     }
                     vkCmdBindPipeline(
                         commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -253,9 +288,9 @@ void RendererBackend::recordNormalDepthPrepass(const FrameExecutionContext& cont
                     pushImportedLodTransition(commandBuffer, batch.lodTransition);
                     countDrawCalls(m_debugDrawCallsPrepass, 1);
                     m_debugTrianglesTotal += batch.triangleCount;
-                    vkCmdDrawIndexedIndirect(
+                    diagnosticCall("vkCmdDrawIndexedIndirect", [&] { vkCmdDrawIndexedIndirect(
                         commandBuffer, indirectBuffer, indirectBase + batch.bufferOffset,
-                        batch.drawCount, sizeof(VkDrawIndexedIndirectCommand));
+                        batch.drawCount, sizeof(VkDrawIndexedIndirectCommand)); });
                 }
                 for (std::size_t drawIndex = 0; drawIndex < importedMeshDraws.size(); ++drawIndex) {
                     const ImportedMeshDraw& draw = importedMeshDraws[drawIndex];

@@ -1,4 +1,5 @@
 #include "engine/game_frame_stats.h"
+#include "engine/benchmark_preload.h"
 #include "engine/frame_timing_csv.h"
 
 #include <cmath>
@@ -175,6 +176,9 @@ void testCsvAttribution() {
     waitStall.renderAttempted = true; // timed-out acquire: no submission
     waitStall.gpuSubmissionId = 41;
     waitStall.gpuMs = 4;
+    waitStall.gpuPasses[19] = 1.5f;
+    waitStall.gpuPasses[27] = 0.0f;
+    waitStall.giOccupancyPublishMs = 0.25f;
     csv.endFrame(waitStall);
     csv.beginFrame(1.052);
     FrameTimingSample last;
@@ -219,6 +223,11 @@ void testCsvAttribution() {
                "skipped submission cannot inherit previous frame outcome");
     expectTrue(rows[1]["gpu_submission_id"] == "41" && rows[1]["gpu_ms"] == "4",
                "delayed GPU sample retains originating submission ID");
+    expectTrue(rows[1]["gpu_main_ms"] == "1.5" && rows[1]["gpu_ui_ms"] == "0" &&
+               rows[1]["gpu_ssgi_ms"].empty() && rows[2]["gpu_main_ms"].empty(),
+               "CSV preserves deferred pass values, real zeros and unavailable queries");
+    expectTrue(rows[1]["gi_occupancy_publish_ms"] == "0.25",
+               "GI CPU publication belongs to the current CPU frame");
     expectTrue(rows[2]["interval_ms"].empty() && rows[2]["gpu_ms"].empty(),
                "terminal interval and unavailable GPU timing remain missing");
     expectTrue(rows[0]["schema_version"] == "3", "CSV attribution is versioned");
@@ -231,6 +240,32 @@ void testCsvAttribution() {
 
 }  // namespace
 
+void testBenchmarkPreload() {
+    odai::engine::BenchmarkPreload preload(2);
+    for (int i = 0; i < 20; ++i)
+        expectTrue(!preload.tick(false, false).advanceRoute && !preload.ready(),
+                   "loading cannot consume warmup or start the route");
+    for (int i = 0; i < 7; ++i) preload.tick(true, false);
+    preload.tick(false, false);
+    for (int i = 0; i < 8; ++i) preload.tick(true, false);
+    expectTrue(preload.tick(true, false).advanceRoute && !preload.ready(),
+               "settled resources start only an unmeasured rehearsal");
+    expectTrue(!preload.tick(false, true).resetRoute,
+               "route endpoint waits for outstanding preparation");
+    expectTrue(preload.tick(true, true).resetRoute,
+               "rehearsal resets the route before profiling");
+    for (int i = 0; i < 8; ++i) preload.tick(true, false);
+    expectTrue(preload.tick(false, false).extraFrame && !preload.ready(),
+               "late starting resources extend preparation");
+    expectTrue(!preload.tick(true, false).extraFrame && !preload.ready(),
+               "warmup consumes its first settled frame");
+    preload.tick(true, false);
+    expectTrue(preload.ready(), "measurement begins after full warmup");
+    const auto measured = preload.tick(false, false);
+    expectTrue(measured.advanceRoute && !measured.extraFrame && preload.ready(),
+               "post-boundary stalls cannot be removed from measurements");
+}
+
 int main() {
     testZoneNamesAreUniqueAndPresent();
     testNestedZonesAreFlagged();
@@ -238,6 +273,7 @@ int main() {
     testUnattributedExcludesNestedZones();
     testFpsDerivesFromTheFrameChannel();
     testCsvAttribution();
+    testBenchmarkPreload();
 
     if (g_failures != 0) {
         std::cerr << "[engine frame stats test] " << g_failures << " failure(s)\n";

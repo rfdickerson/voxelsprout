@@ -7,12 +7,47 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <optional>
 #include <string>
 #include <vector>
 #include "anim/skyrim_animation.h"
 #include "anim/gpu_pose.h"
 
 namespace odai::render {
+
+// Deferred query brackets tagged by benchmarkGpuSubmissionId. These spans may
+// overlap (main includes prewrite; pipeline stages overlap), so do not sum them.
+inline constexpr std::array<const char*, 28> kGpuPassTimingNames{
+    "gpu_shadow_ms",
+    "gpu_contact_trace_ms",
+    "gpu_contact_resolve_ms",
+    "gpu_screen_depth_ms",
+    "gpu_ssgi_ms",
+    "gpu_gi_occupancy_ms",
+    "gpu_gi_surface_ms",
+    "gpu_gi_candidate_ms",
+    "gpu_gi_temporal_ms",
+    "gpu_gi_spatial_ms",
+    "gpu_gi_resolve_ms",
+    "gpu_gi_inject_ms",
+    "gpu_gi_propagate_ms",
+    "gpu_auto_exposure_ms",
+    "gpu_sun_shafts_ms",
+    "gpu_prepass_ms",
+    "gpu_ssao_ms",
+    "gpu_ssao_blur_ms",
+    "gpu_skinning_ms",
+    "gpu_main_ms",
+    "gpu_prewrite_ms",
+    "gpu_velocity_ms",
+    "gpu_taa_ms",
+    "gpu_water_reflection_resolve_ms",
+    "gpu_water_ms",
+    "gpu_reflection_ms",
+    "gpu_post_ms",
+    "gpu_ui_ms",
+};
+using GpuPassTimings = std::array<std::optional<float>, kGpuPassTimingNames.size()>;
 
 // Explicit diagnostic readback; never used by the runtime frame loop.
 struct VoxelGiCapture {
@@ -31,7 +66,7 @@ enum class FramePacingMode : std::uint8_t {
 struct FramePacingSettings {
     FramePacingMode mode = FramePacingMode::Passive;
     std::uint32_t cadenceDivisor = 1;
-    std::uint32_t maxQueuedFrames = 2;
+    std::uint32_t maxQueuedFrames = 3;
 };
 
 struct FramePacingStats {
@@ -51,7 +86,7 @@ struct FramePacingStats {
     bool displayTimingEnabled = false;
     bool schedulingActive = false;
     std::uint32_t cadenceDivisor = 1;
-    std::uint32_t maxQueuedFrames = 2;
+    std::uint32_t maxQueuedFrames = 3;
     std::uint32_t queuedFrames = 0;
     std::uint32_t latePresentCount = 0;
     std::uint32_t gpuTimestampSkippedFrames = 0;

@@ -71,15 +71,35 @@ The scenario warms up for 240 frames, then measures 1200 route frames at
 glibc allocator interposer determine allocation p95 across engine threads.
 The Git budget records CPU/GPU identity, driver, framebuffer extent, actual
 present mode, route hash, baseline, and limits. The requested immediate mode
-can fall back to FIFO when unsupported; the actual mode is part of the host
+can fall back to the runtime preference (currently MAILBOX, then FIFO_RELAXED/
+FIFO) when unsupported; the actual mode is part of the host
 match. GPU timestamps arrive through frame-slot readback, so a sample can be
 listed a few CPU frames later. Coverage below 95% invalidates the run.
+
+The benchmark CLI defaults to `--resource-mode preloaded --present-mode mailbox`.
+Preloaded mode pins the full sampled route corridor, waits for cell work, actor
+assembly, collision broad-phase and GI preparation, and fences initial GPU uploads.
+It rehearses the route once to exercise route-dependent resource initialization,
+returns to the starting pose and waits again, then renders the configured warm-up
+frames. Profiling starts at the runtime's explicit `benchmark measurement start`
+frame, not at a fixed startup frame number. There is no frame-count fallback to
+"ready"; the harness timeout fails incomplete preparation.
+
+Raw CSV retains preparation for diagnosis. Timing and allocation summaries use
+the same per-run measurement boundary and record preparation-frame counts.
+Preloaded and streaming resource modes require separate calibration; reports
+cannot be evaluated against a budget from the other mode. `--resource-mode streaming`
+retains the fixed warm-up and unpinned route for streaming acceptance. All frames
+and stalls after either mode's boundary remain in the measured window. MAILBOX is
+the PERF-001 reference presentation mode; the strict gate rejects a different
+selected mode in real reports. CPU loop intervals are not displayed cadence.
 
 Timing CSV schema 3 attributes `interval_ms` to the frame on that row: it runs
 from that frame's start to the next frame's start. The writer holds one sample
 until that next start; the terminal row has a blank interval. The benchmark runs
-three extra frames after the measured window to close its last interval and
-collect delayed GPU results before screenshot readback and exit.
+four extra frames after the measured window to close its last interval and
+collect delayed GPU results from the three frame slots before screenshot readback
+and exit.
 
 `frames.csv` retains raw GPU readback events with `gpu_submission_id` identifying
 the original graphics submission. `submission_id` describes the current CPU
@@ -90,6 +110,22 @@ results cannot substitute for missing measured samples. The reader rejects old
 CSV schemas, duplicate/nonconsecutive frame IDs, invalid timings, inconsistent
 submission outcomes, and ambiguous GPU events. Existing saved JSON reports can
 still be checked with `--report`; rerun the runtime to obtain attribution data.
+
+Timing rows also export the existing per-pass timestamp brackets (`gpu_main_ms`,
+`gpu_shadow_ms`, `gpu_reflection_ms`, GI stages, AO, TAA, water and post-processing).
+These are deferred GPU events with the same originating submission ID as
+`gpu_ms`; the reporter joins all brackets together before selecting the measured
+window. Missing or inactive conditional brackets stay blank. Reports retain
+per-pass distributions and recorded-frame counts in each repetition. Brackets
+may overlap (main contains its optional prewrite, and pipeline stages overlap);
+do not add them to infer total GPU time. Older schema-3 captures without these
+optional columns remain readable.
+
+`gi_occupancy_publish_ms` measures frame-thread staging allocation and copying of
+a completed occupancy result, not worker preparation. Initial occupancy can
+prepare synchronously during loading. Opt-in presentation diagnostics separately
+log each result's worker preparation duration; those logs are excluded from
+normal timing runs.
 
 Benchmark rows additionally expose `wait_frame_slot_ms`, `wait_acquire_ms`,
 `wait_present_ms`, `wait_transfer_ms`, `queued_frames`, `render_attempted`, and
@@ -136,3 +172,12 @@ counter tests and explicitly reports that the performance gate was not run.
 
 All required behavior and all five verification checks pass; only then mark
 HARNESS-005 Implemented in `docs/PARITY.md`.
+
+### Reflection control
+
+`--reflection-material-culling automatic|enabled|disabled` compares the optimized
+mirrored material-sidedness replay with the previous all-two-sided reflection.
+The requested control is retained in run/report metadata. Keep resource mode,
+route, extent, presentation and quality settings consistent in A/B runs; the
+control does not change reflection resolution or update frequency. Saved endpoint
+captures can be retained by diagnostic callers of `run_once(..., keep_endpoint=True)`.

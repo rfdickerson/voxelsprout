@@ -201,6 +201,22 @@ bool RendererBackend::createFrameResources() {
             setObjectName(VK_OBJECT_TYPE_COMMAND_POOL, vkHandleToUint64(frame.commandPool), poolName.c_str());
         }
 
+        VkCommandBufferAllocateInfo allocateInfo{};
+        allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        allocateInfo.commandPool = frame.commandPool;
+        allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocateInfo.commandBufferCount = 1;
+        const VkResult allocateResult = vkAllocateCommandBuffers(
+            m_device, &allocateInfo, &frame.commandBuffer);
+        if (allocateResult != VK_SUCCESS) {
+            logVkFailure("vkAllocateCommandBuffers(frame)", allocateResult);
+            return false;
+        }
+        const std::string commandBufferName = "frame." + std::to_string(frameIndex) +
+            ".graphics.commandBuffer";
+        setObjectName(VK_OBJECT_TYPE_COMMAND_BUFFER, vkHandleToUint64(frame.commandBuffer),
+            commandBufferName.c_str());
+
         VkSemaphoreCreateInfo semaphoreCreateInfo{};
         semaphoreCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
 
@@ -323,6 +339,90 @@ bool RendererBackend::readGpuTimestampResults(uint32_t frameIndex) {
         return static_cast<float>(deltaNs * 1.0e-6);
     };
 
+    m_benchmarkGpuPassTimings[0] = (m_gpuTimestampPassEnabled[frameIndex][0] && timestamps[kGpuTimestampQueryShadowStart].available &&
+        timestamps[kGpuTimestampQueryShadowEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryShadowStart, kGpuTimestampQueryShadowEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[1] = (m_gpuTimestampPassEnabled[frameIndex][1] && timestamps[kGpuTimestampQueryContactShadowTraceStart].available &&
+        timestamps[kGpuTimestampQueryContactShadowTraceEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryContactShadowTraceStart, kGpuTimestampQueryContactShadowTraceEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[2] = (m_gpuTimestampPassEnabled[frameIndex][2] && timestamps[kGpuTimestampQueryContactShadowResolveStart].available &&
+        timestamps[kGpuTimestampQueryContactShadowResolveEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryContactShadowResolveStart, kGpuTimestampQueryContactShadowResolveEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[3] = (m_gpuTimestampPassEnabled[frameIndex][3] && timestamps[kGpuTimestampQueryScreenDepthStart].available &&
+        timestamps[kGpuTimestampQueryScreenDepthEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryScreenDepthStart, kGpuTimestampQueryScreenDepthEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[4] = (m_gpuTimestampPassEnabled[frameIndex][4] && timestamps[kGpuTimestampQueryScreenSpaceGiStart].available &&
+        timestamps[kGpuTimestampQueryScreenSpaceGiEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryScreenSpaceGiStart, kGpuTimestampQueryScreenSpaceGiEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[5] = (m_gpuTimestampPassEnabled[frameIndex][5] && timestamps[kGpuTimestampQueryGiOccupancyStart].available &&
+        timestamps[kGpuTimestampQueryGiOccupancyEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryGiOccupancyStart, kGpuTimestampQueryGiOccupancyEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[6] = (m_gpuTimestampPassEnabled[frameIndex][6] && timestamps[kGpuTimestampQueryGiSurfaceStart].available &&
+        timestamps[kGpuTimestampQueryGiSurfaceEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryGiSurfaceStart, kGpuTimestampQueryGiSurfaceEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[7] = (m_gpuTimestampPassEnabled[frameIndex][7] && timestamps[kGpuTimestampQueryGiSurfaceCandidateStart].available &&
+        timestamps[kGpuTimestampQueryGiSurfaceCandidateEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryGiSurfaceCandidateStart, kGpuTimestampQueryGiSurfaceCandidateEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[8] = (m_gpuTimestampPassEnabled[frameIndex][8] && timestamps[kGpuTimestampQueryGiSurfaceTemporalStart].available &&
+        timestamps[kGpuTimestampQueryGiSurfaceTemporalEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryGiSurfaceTemporalStart, kGpuTimestampQueryGiSurfaceTemporalEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[9] = (m_gpuTimestampPassEnabled[frameIndex][9] && timestamps[kGpuTimestampQueryGiSurfaceSpatialStart].available &&
+        timestamps[kGpuTimestampQueryGiSurfaceSpatialEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryGiSurfaceSpatialStart, kGpuTimestampQueryGiSurfaceSpatialEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[10] = (m_gpuTimestampPassEnabled[frameIndex][10] && timestamps[kGpuTimestampQueryGiSurfaceResolveStart].available &&
+        timestamps[kGpuTimestampQueryGiSurfaceResolveEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryGiSurfaceResolveStart, kGpuTimestampQueryGiSurfaceResolveEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[11] = (m_gpuTimestampPassEnabled[frameIndex][11] && timestamps[kGpuTimestampQueryGiInjectStart].available &&
+        timestamps[kGpuTimestampQueryGiInjectEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryGiInjectStart, kGpuTimestampQueryGiInjectEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[12] = (m_gpuTimestampPassEnabled[frameIndex][12] && timestamps[kGpuTimestampQueryGiPropagateStart].available &&
+        timestamps[kGpuTimestampQueryGiPropagateEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryGiPropagateStart, kGpuTimestampQueryGiPropagateEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[13] = (m_gpuTimestampPassEnabled[frameIndex][13] && timestamps[kGpuTimestampQueryAutoExposureStart].available &&
+        timestamps[kGpuTimestampQueryAutoExposureEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryAutoExposureStart, kGpuTimestampQueryAutoExposureEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[14] = (m_gpuTimestampPassEnabled[frameIndex][14] && timestamps[kGpuTimestampQuerySunShaftStart].available &&
+        timestamps[kGpuTimestampQuerySunShaftEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQuerySunShaftStart, kGpuTimestampQuerySunShaftEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[15] = (m_gpuTimestampPassEnabled[frameIndex][15] && timestamps[kGpuTimestampQueryPrepassStart].available &&
+        timestamps[kGpuTimestampQueryPrepassEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryPrepassStart, kGpuTimestampQueryPrepassEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[16] = (m_gpuTimestampPassEnabled[frameIndex][16] && timestamps[kGpuTimestampQuerySsaoStart].available &&
+        timestamps[kGpuTimestampQuerySsaoEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQuerySsaoStart, kGpuTimestampQuerySsaoEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[17] = (m_gpuTimestampPassEnabled[frameIndex][17] && timestamps[kGpuTimestampQuerySsaoBlurStart].available &&
+        timestamps[kGpuTimestampQuerySsaoBlurEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQuerySsaoBlurStart, kGpuTimestampQuerySsaoBlurEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[18] = (m_gpuTimestampPassEnabled[frameIndex][18] && timestamps[kGpuTimestampQuerySkinningStart].available &&
+        timestamps[kGpuTimestampQuerySkinningEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQuerySkinningStart, kGpuTimestampQuerySkinningEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[19] = (m_gpuTimestampPassEnabled[frameIndex][19] && timestamps[kGpuTimestampQueryMainStart].available &&
+        timestamps[kGpuTimestampQueryMainEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryMainStart, kGpuTimestampQueryMainEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[20] = (m_gpuTimestampPassEnabled[frameIndex][20] && timestamps[kGpuTimestampQueryPrewriteStart].available &&
+        timestamps[kGpuTimestampQueryPrewriteEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryPrewriteStart, kGpuTimestampQueryPrewriteEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[21] = (m_gpuTimestampPassEnabled[frameIndex][21] && timestamps[kGpuTimestampQueryVelocityStart].available &&
+        timestamps[kGpuTimestampQueryVelocityEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryVelocityStart, kGpuTimestampQueryVelocityEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[22] = (m_gpuTimestampPassEnabled[frameIndex][22] && timestamps[kGpuTimestampQueryTaaStart].available &&
+        timestamps[kGpuTimestampQueryTaaEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryTaaStart, kGpuTimestampQueryTaaEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[23] = (m_gpuTimestampPassEnabled[frameIndex][23] && timestamps[kGpuTimestampQueryWaterReflectionResolveStart].available &&
+        timestamps[kGpuTimestampQueryWaterReflectionResolveEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryWaterReflectionResolveStart, kGpuTimestampQueryWaterReflectionResolveEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[24] = (m_gpuTimestampPassEnabled[frameIndex][24] && timestamps[kGpuTimestampQueryWaterStart].available &&
+        timestamps[kGpuTimestampQueryWaterEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryWaterStart, kGpuTimestampQueryWaterEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[25] = (m_gpuTimestampPassEnabled[frameIndex][25] && timestamps[kGpuTimestampQueryReflectionStart].available &&
+        timestamps[kGpuTimestampQueryReflectionEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryReflectionStart, kGpuTimestampQueryReflectionEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[26] = (m_gpuTimestampPassEnabled[frameIndex][26] && timestamps[kGpuTimestampQueryPostStart].available &&
+        timestamps[kGpuTimestampQueryPostEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryPostStart, kGpuTimestampQueryPostEnd)) : std::nullopt;
+    m_benchmarkGpuPassTimings[27] = (m_gpuTimestampPassEnabled[frameIndex][27] && timestamps[kGpuTimestampQueryUiStart].available &&
+        timestamps[kGpuTimestampQueryUiEnd].available)
+        ? std::optional<float>(durationMs(kGpuTimestampQueryUiStart, kGpuTimestampQueryUiEnd)) : std::nullopt;
     m_debugGpuFrameTimeMs = durationMs(kGpuTimestampQueryFrameStart, kGpuTimestampQueryFrameEnd);
     if (m_debugGpuFrameTimeMs > 0.0f) {
         ++m_benchmarkGpuSampleSerial;
@@ -720,6 +820,8 @@ void RendererBackend::destroyFrameResources() {
             vkDestroyCommandPool(m_device, frame.commandPool, nullptr);
             frame.commandPool = VK_NULL_HANDLE;
         }
+        // Destroying the pool also frees its persistent command buffer.
+        frame.commandBuffer = VK_NULL_HANDLE;
     }
 }
 

@@ -118,6 +118,7 @@ const char* voxelGiSurfaceFallbackReasonName(
 } // namespace
 
 void RendererBackend::renderFrame(const CameraPose& camera) {
+    m_debugCpuGiOccupancyBuildMs = 0;
     static const bool presentationDiagnostics = [] {
         const char* value = std::getenv("ODAI_PRESENT_DIAGNOSTICS");
         return value != nullptr && std::strcmp(value, "1") == 0;
@@ -125,6 +126,19 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     m_framePacingStats = {};
     m_framePacingStats.renderAttempt = ++m_renderAttempt;
     const auto cpuFrameStartTime = std::chrono::steady_clock::now();
+    // Opt-in wall-clock checkpoints isolate residual CPU spikes without
+    // adding clock reads to normal profiling runs.
+    auto diagnosticCheckpoint = cpuFrameStartTime;
+    const auto diagnosticStage = [&](const char* stage) {
+        if (!presentationDiagnostics) return;
+        const auto now = std::chrono::steady_clock::now();
+        const float ms = std::chrono::duration<float, std::milli>(now - diagnosticCheckpoint).count();
+        diagnosticCheckpoint = now;
+        if (ms >= (std::strcmp(stage, "waits-and-setup") == 0 ? 25.0f : 4.0f)) {
+            VOX_LOGI("render-stage") << "renderAttempt=" << m_framePacingStats.renderAttempt
+                << " stage=" << stage << " ms=" << ms;
+        }
+    };
     float cpuWaitMs = 0.0f;
     float cpuWaitFrameSlotMs = 0.0f;
     float cpuWaitAcquireMs = 0.0f;
@@ -418,26 +432,19 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     const VkSemaphore renderFinishedSemaphore = m_renderFinishedSemaphores[imageIndex];
     const uint32_t aoFrameIndex = m_currentFrame % kMaxFramesInFlight;
 
-    vkResetCommandPool(m_device, frame.commandPool, 0);
-
-    VkCommandBufferAllocateInfo allocateInfo{};
-    allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    allocateInfo.commandPool = frame.commandPool;
-    allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    allocateInfo.commandBufferCount = 1;
-
-    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
-    if (vkAllocateCommandBuffers(m_device, &allocateInfo, &commandBuffer) != VK_SUCCESS) {
-        VOX_LOGE("render") << "vkAllocateCommandBuffers failed\n";
+    // The frame-slot timeline was retired above, so resetting and re-recording
+    // its existing command buffer is safe. Allocating another buffer here would
+    // leave every previous buffer in the pool until shutdown.
+    const VkResult resetResult = vkResetCommandPool(m_device, frame.commandPool, 0);
+    if (resetResult != VK_SUCCESS) {
+        logVkFailure("vkResetCommandPool(frame)", resetResult);
         return;
     }
-    {
-        const std::string commandBufferName = "frame." + std::to_string(m_currentFrame) + ".graphics.commandBuffer";
-        setObjectName(VK_OBJECT_TYPE_COMMAND_BUFFER, vkHandleToUint64(commandBuffer), commandBufferName.c_str());
-    }
+    const VkCommandBuffer commandBuffer = frame.commandBuffer;
 
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    diagnosticStage("waits-and-setup");
     if (vkBeginCommandBuffer(commandBuffer, &beginInfo) != VK_SUCCESS) {
         VOX_LOGE("render") << "vkBeginCommandBuffer failed\n";
         return;
@@ -467,6 +474,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         );
     };
     if (gpuTimestampQueryPool != VK_NULL_HANDLE) {
+        m_gpuTimestampPassEnabled[m_currentFrame].fill(true);
         vkCmdResetQueryPool(commandBuffer, gpuTimestampQueryPool, 0, kGpuTimestampQueryCount);
         writeGpuTimestampTop(kGpuTimestampQueryFrameStart);
     }
@@ -2144,6 +2152,8 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     mvpUniform.fogMapConfig[2] = 0.0f;
     mvpUniform.fogMapConfig[3] = m_fogMapEnabled ? 1.0f : 0.0f;
 
+    static_assert(kImportedGiOccupancyResolution == kVoxelGiGridResolution);
+    static_assert(kImportedGiOccupancyCellSize == kVoxelGiCellSize);
     const float voxelGiGridSpan = static_cast<float>(kVoxelGiGridResolution) * kVoxelGiCellSize;
     const float voxelGiHalfSpan = voxelGiGridSpan * 0.5f;
     const float voxelGiDesiredOriginX = computeVoxelGiAxisOrigin(camera.x, voxelGiHalfSpan, kVoxelGiCellSize);
@@ -2181,6 +2191,40 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
             kVoxelGiHorizontalFollowThreshold
         );
     }
+    const std::array<float, 3> requestedGiOrigin{voxelGiOriginX, voxelGiOriginY, voxelGiOriginZ};
+    if (voxelGiSceneEnabled && m_voxelGiComputeAvailable) {
+        if (auto completed = m_importedGiOccupancyWorker.take(m_voxelGiWorldVersion)) {
+            m_importedGiOccupancyReady = std::move(completed);
+        }
+        if (m_importedGiOccupancyReady &&
+            m_importedGiOccupancyReady->worldVersion != m_voxelGiWorldVersion)
+            m_importedGiOccupancyReady.reset();
+        const bool needsPreparation = m_importedGiOccupancyPublishedVersion != m_voxelGiWorldVersion ||
+            requestedGiOrigin != m_voxelGiOccupancyBuildOrigin;
+        if (needsPreparation && (!m_importedGiOccupancyRequested ||
+            m_importedGiOccupancyRequestedVersion != m_voxelGiWorldVersion ||
+            m_importedGiOccupancyRequestedOrigin != requestedGiOrigin)) {
+            if (!m_importedGiOccupancyPublishedVersion) {
+                // Initial cell preparation is permitted during startup loading.
+                m_importedGiOccupancyReady = prepareImportedGiOccupancy(
+                    m_importedGiTriangles, requestedGiOrigin, m_voxelGiWorldVersion);
+            } else {
+                m_importedGiOccupancyWorker.request(
+                    std::make_shared<const ImportedGiGeometry>(m_importedGiTriangles),
+                    requestedGiOrigin, m_voxelGiWorldVersion);
+            }
+            m_importedGiOccupancyRequested = true;
+            m_importedGiOccupancyRequestedVersion = m_voxelGiWorldVersion;
+            m_importedGiOccupancyRequestedOrigin = requestedGiOrigin;
+        }
+        const auto& samplingOrigin = m_importedGiOccupancyReady
+            ? m_importedGiOccupancyReady->origin : m_voxelGiOccupancyBuildOrigin;
+        if (m_importedGiOccupancyPublishedVersion || m_importedGiOccupancyReady) {
+            voxelGiOriginX = samplingOrigin[0];
+            voxelGiOriginY = samplingOrigin[1];
+            voxelGiOriginZ = samplingOrigin[2];
+        }
+    }
     constexpr float kVoxelGiGridMoveThreshold = 0.001f;
     constexpr float kVoxelGiLightingChangeThreshold = 0.001f;
     constexpr float kVoxelGiTuningChangeThreshold = 0.001f;
@@ -2190,7 +2234,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         {voxelGiOriginX, voxelGiOriginY, voxelGiOriginZ},
         m_voxelGiPreviousGridOrigin,
         m_voxelGiHasPreviousFrameState,
-        m_voxelGiWorldDirty,
+        m_importedGiOccupancyReady.has_value(),
         m_voxelGiOccupancyInitialized,
         sunDirection,
         {m_voxelGiPreviousSunDirection[0], m_voxelGiPreviousSunDirection[1], m_voxelGiPreviousSunDirection[2]},
@@ -2209,7 +2253,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         m_voxelGiOccupancyFullRebuildInProgress = false;
         m_voxelGiOccupancyFullRebuildNeedsClear = false;
     }
-    const bool voxelGiNeedsOccupancyUpload = voxelGiSceneEnabled && voxelGiFlags.needsOccupancyUpload;
+    const bool voxelGiNeedsOccupancyUpload = voxelGiSceneEnabled && m_importedGiOccupancyReady.has_value();
     const bool voxelGiRtSurfaceSettingsChanged =
         !m_voxelGiHasPreviousFrameState ||
         (m_voxelGiDebugSettings.surfaceMode != VoxelGiSurfaceMode::Legacy) != m_voxelGiPreviousRtSurfaceTracingEnabled ||
@@ -2237,7 +2281,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         m_voxelGiRestirHistoryResetReason = "manual_reset";
         m_voxelGiDebugSettings.restirHistoryResetRequested = false;
     }
-    if (m_voxelGiWorldDirty) {
+    if (voxelGiNeedsOccupancyUpload) {
         m_voxelGiRestirHistoryValid = false;
         m_voxelGiRestirHistoryResetReason = "world_dirty";
     } else if (!m_voxelGiHasPreviousFrameState) {
@@ -2255,7 +2299,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     }
     const bool voxelGiNeedsComputeUpdate =
         voxelGiSceneEnabled &&
-        (voxelGiFlags.needsComputeUpdate ||
+        (voxelGiNeedsOccupancyUpload || voxelGiFlags.needsComputeUpdate ||
          voxelGiRtSurfaceSettingsChanged ||
          voxelGiRestirSettingsChanged ||
          importedGiLightStateChanged ||
@@ -2335,154 +2379,35 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         int32_t worldMinZ = 0;
         uint32_t voxelOffset = 0;
     };
-    struct ImportedGiOccupancyChunk {
-        int32_t worldMinX = 0;
-        int32_t worldMinY = 0;
-        int32_t worldMinZ = 0;
-        std::vector<uint32_t> voxels;
-    };
     constexpr int kImportedGiChunkSize = 32;
-    constexpr uint32_t kVoxelGiChunkVoxelCount =
-        static_cast<uint32_t>(kImportedGiChunkSize) *
-        static_cast<uint32_t>(kImportedGiChunkSize) *
-        static_cast<uint32_t>(kImportedGiChunkSize);
-    constexpr uint32_t kVoxelGiOccupancyChunkBudgetPerFrame = 8u;
-    constexpr float kVoxelGiOccupancyOriginRebuildThreshold = 0.001f;
-    constexpr uint32_t kImportedGiVoxelType = 250u;
-
+    constexpr uint32_t kVoxelGiChunkVoxelCount = 32u * 32u * 32u;
     std::optional<VkDescriptorBufferInfo> voxelGiChunkMetaDescriptorInfo = std::nullopt;
     std::optional<VkDescriptorBufferInfo> voxelGiChunkVoxelDescriptorInfo = std::nullopt;
     uint32_t voxelGiOccupancyDispatchZ = 0;
     bool voxelGiOccupancyClearThisFrame = false;
+    bool voxelGiOccupancyPublicationReady = false;
     float voxelGiOccupancyCpuMs = 0.0f;
     uint32_t importedGiVoxelizedCellCount = 0u;
     std::array<int, 3> importedGiVoxelMin{64, 64, 64};
     std::array<int, 3> importedGiVoxelMax{-1, -1, -1};
 
-    auto buildImportedGiOccupancyChunks = [&]() {
-        std::vector<ImportedGiOccupancyChunk> chunks;
-        if (m_importedGiTriangles.empty()) {
-            return chunks;
-        }
-        chunks.reserve(8u);
-        const int32_t originX = static_cast<int32_t>(std::floor(voxelGiOriginX));
-        const int32_t originY = static_cast<int32_t>(std::floor(voxelGiOriginY));
-        const int32_t originZ = static_cast<int32_t>(std::floor(voxelGiOriginZ));
-        for (int cz = 0; cz < 2; ++cz) {
-            for (int cy = 0; cy < 2; ++cy) {
-                for (int cx = 0; cx < 2; ++cx) {
-                    ImportedGiOccupancyChunk chunk{};
-                    const int worldChunkSize = static_cast<int>(kImportedGiChunkSize * kVoxelGiCellSize);
-                    chunk.worldMinX = originX + (cx * worldChunkSize);
-                    chunk.worldMinY = originY + (cy * worldChunkSize);
-                    chunk.worldMinZ = originZ + (cz * worldChunkSize);
-                    chunk.voxels.assign(kVoxelGiChunkVoxelCount, 0u);
-                    chunks.push_back(std::move(chunk));
-                }
-            }
-        }
-        const auto packVoxel = [&](const float albedo[3]) {
-            const uint32_t r = static_cast<uint32_t>(std::clamp(albedo[0], 0.0f, 1.0f) * 255.0f + 0.5f);
-            const uint32_t g = static_cast<uint32_t>(std::clamp(albedo[1], 0.0f, 1.0f) * 255.0f + 0.5f);
-            const uint32_t b = static_cast<uint32_t>(std::clamp(albedo[2], 0.0f, 1.0f) * 255.0f + 0.5f);
-            return kImportedGiVoxelType | (r << 8u) | (g << 16u) | (b << 24u);
-        };
-        const auto markCell = [&](int gx, int gy, int gz, const float albedo[3]) {
-            if (gx < 0 || gy < 0 || gz < 0 ||
-                gx >= static_cast<int>(kVoxelGiGridResolution) ||
-                gy >= static_cast<int>(kVoxelGiGridResolution) ||
-                gz >= static_cast<int>(kVoxelGiGridResolution)) {
-                return;
-            }
-            const int chunkX = std::clamp(gx / kImportedGiChunkSize, 0, 1);
-            const int chunkY = std::clamp(gy / kImportedGiChunkSize, 0, 1);
-            const int chunkZ = std::clamp(gz / kImportedGiChunkSize, 0, 1);
-            const int localX = gx - (chunkX * kImportedGiChunkSize);
-            const int localY = gy - (chunkY * kImportedGiChunkSize);
-            const int localZ = gz - (chunkZ * kImportedGiChunkSize);
-            const std::size_t chunkIndex = static_cast<std::size_t>((chunkZ * 4) + (chunkY * 2) + chunkX);
-            const std::size_t voxelIndex =
-                static_cast<std::size_t>(localX) +
-                (static_cast<std::size_t>(kImportedGiChunkSize) *
-                    (static_cast<std::size_t>(localZ) +
-                     (static_cast<std::size_t>(kImportedGiChunkSize) * static_cast<std::size_t>(localY))));
-            if (chunkIndex >= chunks.size() || voxelIndex >= chunks[chunkIndex].voxels.size()) {
-                return;
-            }
-            if (chunks[chunkIndex].voxels[voxelIndex] == 0u) {
-                ++importedGiVoxelizedCellCount;
-                importedGiVoxelMin[0] = std::min(importedGiVoxelMin[0], gx);
-                importedGiVoxelMin[1] = std::min(importedGiVoxelMin[1], gy);
-                importedGiVoxelMin[2] = std::min(importedGiVoxelMin[2], gz);
-                importedGiVoxelMax[0] = std::max(importedGiVoxelMax[0], gx);
-                importedGiVoxelMax[1] = std::max(importedGiVoxelMax[1], gy);
-                importedGiVoxelMax[2] = std::max(importedGiVoxelMax[2], gz);
-            }
-            chunks[chunkIndex].voxels[voxelIndex] = packVoxel(albedo);
-        };
-        for (const ImportedGiTriangle& triangle : m_importedGiTriangles) {
-            const float minX = std::min({triangle.p0[0], triangle.p1[0], triangle.p2[0]});
-            const float minY = std::min({triangle.p0[1], triangle.p1[1], triangle.p2[1]});
-            const float minZ = std::min({triangle.p0[2], triangle.p1[2], triangle.p2[2]});
-            const float maxX = std::max({triangle.p0[0], triangle.p1[0], triangle.p2[0]});
-            const float maxY = std::max({triangle.p0[1], triangle.p1[1], triangle.p2[1]});
-            const float maxZ = std::max({triangle.p0[2], triangle.p1[2], triangle.p2[2]});
-            const float gridMaxX = voxelGiOriginX + static_cast<float>(kVoxelGiGridResolution) * kVoxelGiCellSize;
-            const float gridMaxY = voxelGiOriginY + static_cast<float>(kVoxelGiGridResolution) * kVoxelGiCellSize;
-            const float gridMaxZ = voxelGiOriginZ + static_cast<float>(kVoxelGiGridResolution) * kVoxelGiCellSize;
-            if (maxX < voxelGiOriginX || maxY < voxelGiOriginY || maxZ < voxelGiOriginZ ||
-                minX > gridMaxX || minY > gridMaxY || minZ > gridMaxZ) {
-                continue;
-            }
-            const int gx0 = std::clamp(static_cast<int>(std::floor((minX - voxelGiOriginX) / kVoxelGiCellSize)) - 1, 0, static_cast<int>(kVoxelGiGridResolution) - 1);
-            const int gy0 = std::clamp(static_cast<int>(std::floor((minY - voxelGiOriginY) / kVoxelGiCellSize)) - 1, 0, static_cast<int>(kVoxelGiGridResolution) - 1);
-            const int gz0 = std::clamp(static_cast<int>(std::floor((minZ - voxelGiOriginZ) / kVoxelGiCellSize)) - 1, 0, static_cast<int>(kVoxelGiGridResolution) - 1);
-            const int gx1 = std::clamp(static_cast<int>(std::floor((maxX - voxelGiOriginX) / kVoxelGiCellSize)) + 1, 0, static_cast<int>(kVoxelGiGridResolution) - 1);
-            const int gy1 = std::clamp(static_cast<int>(std::floor((maxY - voxelGiOriginY) / kVoxelGiCellSize)) + 1, 0, static_cast<int>(kVoxelGiGridResolution) - 1);
-            const int gz1 = std::clamp(static_cast<int>(std::floor((maxZ - voxelGiOriginZ) / kVoxelGiCellSize)) + 1, 0, static_cast<int>(kVoxelGiGridResolution) - 1);
-            for (int gz = gz0; gz <= gz1; ++gz) {
-                for (int gy = gy0; gy <= gy1; ++gy) {
-                    for (int gx = gx0; gx <= gx1; ++gx) {
-                        const odai::math::Vector3 center{
-                            voxelGiOriginX + (gx + 0.5f) * kVoxelGiCellSize,
-                            voxelGiOriginY + (gy + 0.5f) * kVoxelGiCellSize,
-                            voxelGiOriginZ + (gz + 0.5f) * kVoxelGiCellSize};
-                        if (importedGiTriangleOverlapsCell(triangle.p0, triangle.p1, triangle.p2,
-                                center, kVoxelGiCellSize * 0.5f)) {
-                            markCell(gx, gy, gz, triangle.albedo);
-                        }
-                    }
-                }
-            }
-        }
-        return chunks;
-    };
-
-    if (voxelGiNeedsOccupancyUpload &&
+    if (voxelGiNeedsOccupancyUpload && m_importedGiOccupancyReady &&
         m_voxelGiRequested &&
         m_voxelGiComputeAvailable &&
         m_voxelGiOccupancyImage != VK_NULL_HANDLE &&
         m_voxelGiOccupancyImageView != VK_NULL_HANDLE) {
         const auto occupancyCpuStartTime = std::chrono::steady_clock::now();
-        const std::array<float, 3> voxelGiBuildOrigin = {voxelGiOriginX, voxelGiOriginY, voxelGiOriginZ};
-        const bool occupancyBuildOriginChanged =
-            std::abs(m_voxelGiOccupancyBuildOrigin[0] - voxelGiBuildOrigin[0]) > kVoxelGiOccupancyOriginRebuildThreshold ||
-            std::abs(m_voxelGiOccupancyBuildOrigin[1] - voxelGiBuildOrigin[1]) > kVoxelGiOccupancyOriginRebuildThreshold ||
-            std::abs(m_voxelGiOccupancyBuildOrigin[2] - voxelGiBuildOrigin[2]) > kVoxelGiOccupancyOriginRebuildThreshold;
-        if (occupancyBuildOriginChanged || !m_voxelGiOccupancyInitialized) {
-            m_voxelGiOccupancyBuildOrigin = voxelGiBuildOrigin;
-            m_voxelGiOccupancyFullRebuildInProgress = true;
-            m_voxelGiOccupancyFullRebuildNeedsClear = true;
-        } else if (!m_voxelGiOccupancyFullRebuildInProgress && m_voxelGiWorldDirty) {
-            m_voxelGiOccupancyFullRebuildInProgress = true;
-            m_voxelGiOccupancyFullRebuildNeedsClear = true;
-        }
-
-        std::vector<ImportedGiOccupancyChunk> importedGiChunks;
-        if (m_voxelGiOccupancyFullRebuildInProgress || occupancyBuildOriginChanged || !m_voxelGiOccupancyInitialized) {
-            importedGiChunks = buildImportedGiOccupancyChunks();
-        }
+        // The ready result survives arena exhaustion; retry publication without
+        // rebuilding or advancing the sampling origin.
+        const auto& importedGiChunks = m_importedGiOccupancyReady->chunks;
+        importedGiVoxelizedCellCount = m_importedGiOccupancyReady->cellCount;
+        importedGiVoxelMin = m_importedGiOccupancyReady->cellMin;
+        importedGiVoxelMax = m_importedGiOccupancyReady->cellMax;
         const std::size_t occupancySourceCount = importedGiChunks.size();
+        if (occupancySourceCount == 0u) {
+            voxelGiOccupancyPublicationReady = true;
+            m_voxelGiOccupancyFullRebuildNeedsClear = true;
+        }
 
         if (occupancySourceCount != 0u) {
             const VkDeviceSize chunkMetaBytes =
@@ -2539,8 +2464,8 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
                     voxelGiOccupancyDispatchZ = static_cast<uint32_t>(
                         occupancySourceCount * static_cast<std::size_t>(kImportedGiChunkSize)
                     );
-                    m_voxelGiOccupancyFullRebuildInProgress = false;
-
+                    voxelGiOccupancyPublicationReady = true;
+                    m_voxelGiOccupancyFullRebuildNeedsClear = true;
                 }
             } else {
                 VOX_LOGW("render") << "voxel GI chunk occupancy upload allocation failed";
@@ -2551,8 +2476,11 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - occupancyCpuStartTime).count()
         );
         m_debugImportedGiVoxelizedCellCount = importedGiVoxelizedCellCount;
-        if (importedGiVoxelizedCellCount > 0u) {
-            VOX_LOGI("render") << "imported GI occupancy voxelized cells="
+        if (presentationDiagnostics && importedGiVoxelizedCellCount > 0u) {
+            VOX_LOGI("render") << "imported GI occupancy preparedMs="
+                               << m_importedGiOccupancyReady->preparationMs
+                               << " published=" << voxelGiOccupancyPublicationReady
+                               << " voxelized cells="
                                << importedGiVoxelizedCellCount << " gridMin=("
                                << importedGiVoxelMin[0] << "," << importedGiVoxelMin[1]
                                << "," << importedGiVoxelMin[2] << ") gridMax=("
@@ -2566,6 +2494,16 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         m_voxelGiOccupancyFullRebuildNeedsClear = false;
     }
     m_debugCpuGiOccupancyBuildMs = voxelGiOccupancyCpuMs;
+    if (m_importedGiOccupancyReady && !voxelGiOccupancyPublicationReady &&
+        m_importedGiOccupancyPublishedVersion) {
+        voxelGiOriginX = m_voxelGiOccupancyBuildOrigin[0];
+        voxelGiOriginY = m_voxelGiOccupancyBuildOrigin[1];
+        voxelGiOriginZ = m_voxelGiOccupancyBuildOrigin[2];
+        mvpUniform.voxelGiGridOriginCellSize[0] = voxelGiOriginX;
+        mvpUniform.voxelGiGridOriginCellSize[1] = voxelGiOriginY;
+        mvpUniform.voxelGiGridOriginCellSize[2] = voxelGiOriginZ;
+        m_voxelGiPreviousGridOrigin = m_voxelGiOccupancyBuildOrigin;
+    }
 
     updateFrameDescriptorSets(
         aoFrameIndex,
@@ -2578,8 +2516,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     );
 
     if (m_voxelGiOccupancyImage != VK_NULL_HANDLE &&
-        m_voxelGiOccupancyFullRebuildNeedsClear &&
-        (voxelGiNeedsOccupancyUpload || !m_voxelGiOccupancyInitialized)) {
+        voxelGiOccupancyPublicationReady) {
         const VkImageLayout oldLayout = m_voxelGiOccupancyInitialized
             ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
             : VK_IMAGE_LAYOUT_UNDEFINED;
@@ -2915,6 +2852,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
 
     // Runs before shadow/prepass/main so its output is ready for all three
     // consumers' skinned-actor draw blocks.
+    diagnosticStage("draw-preparation");
     recordSkinningPass(frameExecutionContext);
 
     ShadowPassInputs shadowPassInputs{};
@@ -2965,8 +2903,10 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
                 m_visibleImportedShadowTerrainDrawCounts[cascadeIndex];
         }
     }
+    diagnosticStage("skinning-and-shadow-setup");
     recordShadowAtlasPass(frameExecutionContext, shadowPassInputs);
 
+    diagnosticStage("shadow-record");
     bool wroteVoxelGiTimestamps = false;
     m_voxelGiRtSurfaceActiveThisFrame = false;
     m_voxelGiRestirActiveThisFrame = false;
@@ -3302,7 +3242,6 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     scissor.extent = m_renderExtent;
     frameExecutionContext.scissor = scissor;
 
-
     PrepassInputs prepassInputs{};
     prepassInputs.importedVertexBuffer = importedVertexBuffer;
     prepassInputs.importedIndexBuffer = importedIndexBuffer;
@@ -3326,8 +3265,10 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         m_screenSpaceGiActive ||
         (sunShaftsForFrame && m_sunShaftComputeAvailable) ||
         (m_waterRenderingEnabled && m_importedWaterIndexCount > 0u);
+    diagnosticStage("gi-and-prepass-setup");
     recordNormalDepthPrepass(frameExecutionContext, prepassInputs);
 
+    diagnosticStage("normal-depth-record");
     if (m_debugEnableSsao) {
         recordSsaoPasses(frameExecutionContext);
     }
@@ -3335,15 +3276,17 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     // Before main, after the prepass. It depends on neither -- the clusters are
     // pure geometry, not scene depth -- so it sits here only to keep the
     // compute dispatch off the critical path between prepass and main.
+    diagnosticStage("ssao-record");
     recordLightClusterPass(frameExecutionContext);
+    diagnosticStage("light-cluster-record");
     recordScreenSpaceDepthHierarchyPass(frameExecutionContext);
+    diagnosticStage("depth-hierarchy-record");
     recordContactShadowPass(frameExecutionContext);
+    diagnosticStage("contact-shadow-record");
     recordScreenSpaceGiPass(frameExecutionContext);
 
     m_normalDepthImageInitialized[aoFrameIndex] = true;
     m_aoDepthImageInitialized[imageIndex] = true;
-
-
 
 
 
@@ -3367,9 +3310,11 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     mainPassInputs.importedActorBlendedDrawOrder = std::span<const std::uint32_t>(
         m_importedActorBlendedDrawOrder.data(), m_importedActorBlendedDrawOrder.size());
     mainPassInputs.skinnedActorMeshDraws = m_skinningMeshDraws;
+    diagnosticStage("ssgi-and-main-setup");
     recordMainScenePass(frameExecutionContext, mainPassInputs);
     // After the main pass so it can depth-test against what actually ended up
     // visible, and before anything that consumes motion vectors.
+    diagnosticStage("main-record");
     recordSkinnedVelocityPass(frameExecutionContext);
 
     // TAA runs on the resolved HDR image before bloom mips are cut from it, so
@@ -3867,11 +3812,13 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     writeGpuTimestampBottom(kGpuTimestampQueryFrameEnd);
 
     endDebugLabel(commandBuffer);
+    diagnosticStage("velocity-taa-and-post-record");
     if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS) {
         VOX_LOGE("render") << "vkEndCommandBuffer failed\n";
         return;
     }
 
+    diagnosticStage("end-command-buffer");
     std::array<VkSemaphore, 2> waitSemaphores{};
     std::array<VkPipelineStageFlags2, 2> waitStages{};
     std::array<uint64_t, 2> waitSemaphoreValues{};
@@ -3896,8 +3843,9 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
             VK_PIPELINE_STAGE_2_COPY_BIT;
         if (m_rayTracingRuntimeEnabled) {
             waitStages[waitSemaphoreCount] |=
-                VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR |
-                VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
+                VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+            // Ray queries execute in the shader stages above; the device
+            // enables acceleration structures and rayQuery, not RT pipelines.
         }
         waitSemaphoreValues[waitSemaphoreCount] = m_pendingTransferTimelineValue;
         ++waitSemaphoreCount;
@@ -3941,6 +3889,15 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     submitInfo.signalSemaphoreInfoCount = static_cast<uint32_t>(signalSemaphoreInfos.size());
     submitInfo.pSignalSemaphoreInfos = signalSemaphoreInfos.data();
 
+    // Legacy UI writes empty brackets for inactive effects; benchmark samples
+    // distinguish those from a pass that actually ran.
+    auto& timedPasses = m_gpuTimestampPassEnabled[m_currentFrame];
+    timedPasses[5] = wroteVoxelGiTimestamps && voxelGiOccupancyDispatchZ > 0u;
+    timedPasses[6] = timedPasses[11] = timedPasses[12] = wroteVoxelGiTimestamps;
+    timedPasses[7] = timedPasses[8] = timedPasses[9] = timedPasses[10] =
+        wroteVoxelGiTimestamps && m_voxelGiRestirActiveThisFrame;
+    timedPasses[13] = wroteAutoExposureTimestamps;
+    timedPasses[14] = wroteSunShaftTimestamps;
     const auto submitCpuStart = presentationDiagnostics ? std::chrono::steady_clock::now()
         : std::chrono::steady_clock::time_point{};
     if (vkQueueSubmit2(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS) {
@@ -3951,6 +3908,13 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitCpuStart).count()) : 0.0f;
     if (gpuTimestampQueryPool != VK_NULL_HANDLE) {
         m_gpuTimestampQuerySubmitted[m_currentFrame] = true;
+    }
+    if (voxelGiOccupancyPublicationReady && m_importedGiOccupancyReady) {
+        m_voxelGiOccupancyBuildOrigin = m_importedGiOccupancyReady->origin;
+        m_importedGiOccupancyPublishedVersion = m_importedGiOccupancyReady->worldVersion;
+        m_voxelGiWorldDirty = false;
+        m_voxelGiOccupancyFullRebuildInProgress = false;
+        m_importedGiOccupancyReady.reset();
     }
     m_frameTimelineValues[m_currentFrame] = signalTimelineValue;
     m_framePacingStats.submissionId = signalTimelineValue;
@@ -4065,6 +4029,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         logVkFailure("vkQueuePresentKHR", presentResult);
     }
 
+    diagnosticStage("submit-and-present");
     const float cpuTotalMs = static_cast<float>(
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cpuFrameStartTime).count()
     );
@@ -4073,7 +4038,8 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     // Diagnostic logs are opt-in and keyed to the CSV submission, never enabled
     // in acceptance runs. Residual work must not be assumed to be WSI waiting.
     if (presentationDiagnostics && (m_debugCpuGiOccupancyBuildMs >= 2.0f ||
-        submitCpuMs >= 2.0f || cpuWaitAcquireMs >= 12.0f || cpuTotalMs >= 25.0f)) {
+        submitCpuMs >= 2.0f || cpuWaitAcquireMs >= 12.0f || cpuTotalMs >= 25.0f ||
+        m_debugCpuFrameWorkMs >= 8.0f)) {
         VOX_LOGI("presentation") << "submission=" << m_framePacingStats.submissionId
             << " renderAttempt=" << m_framePacingStats.renderAttempt
             << " totalMs=" << cpuTotalMs << " workMs=" << m_debugCpuFrameWorkMs
@@ -4111,10 +4077,10 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     m_debugFrameArenaResidentImageBytes = frameArenaResidentStats.imageBytes;
     m_debugFrameArenaResidentImageCount = frameArenaResidentStats.imageCount;
     m_debugFrameArenaResidentAliasReuses = frameArenaResidentStats.imageAliasReuses;
+    diagnosticStage("statistics");
     m_frameArena.collectAliasedImageDebugInfo(m_debugAliasedImages);
 
     m_currentFrame = (m_currentFrame + 1) % kMaxFramesInFlight;
 }
-
 
 } // namespace odai::render

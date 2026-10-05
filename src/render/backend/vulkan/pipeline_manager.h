@@ -27,6 +27,7 @@ public:
     // see-through from one side.
     VkPipeline importedStaticPipelineTwoSided = VK_NULL_HANDLE;
     // Reflection owns separate depth and can shade and write it in one draw.
+    VkPipeline importedStaticReflectionPipeline = VK_NULL_HANDLE;
     VkPipeline importedStaticReflectionPipelineTwoSided = VK_NULL_HANDLE;
     // Depth-only prewrite for the opaque imported pass. Same vertex shader and
     // vertex layout as importedStaticPipeline -- that is what makes the depth it
@@ -161,6 +162,10 @@ public:
         if (importedStaticPipelineTwoSided != VK_NULL_HANDLE) {
             vkDestroyPipeline(device, importedStaticPipelineTwoSided, nullptr);
             importedStaticPipelineTwoSided = VK_NULL_HANDLE;
+        }
+        if (importedStaticReflectionPipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, importedStaticReflectionPipeline, nullptr);
+            importedStaticReflectionPipeline = VK_NULL_HANDLE;
         }
         if (importedStaticReflectionPipelineTwoSided != VK_NULL_HANDLE) {
             vkDestroyPipeline(device, importedStaticReflectionPipelineTwoSided, nullptr);

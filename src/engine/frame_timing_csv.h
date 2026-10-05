@@ -1,5 +1,6 @@
 #pragma once
 #include "engine/tick_timing.h"
+#include "render/renderer_types.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -19,7 +20,8 @@ struct FrameTimingSample {
     std::uint64_t swapchainGeneration = 0, presentId = 0, completedPresentId = 0;
     std::uint32_t pendingPresents = 0;
     std::uint64_t submissionId = 0, gpuSubmissionId = 0;
-    float gpuMs = 0;
+    float gpuMs = 0, giOccupancyPublishMs = 0;
+    render::GpuPassTimings gpuPasses{};
     std::uint32_t queuedFrames = 0, drawCalls = 0;
     std::uint64_t triangles = 0;
     TickTiming tick{};
@@ -46,6 +48,10 @@ public:
             ",physics_install_ms,collision_world_ms,navigation_ms,broad_phase_ms"
             ",resident_cells,wait_present_completion_ms,present_completion_enabled"
             ",present_completion_timeout,swapchain_generation,present_id,completed_present_id,pending_presents";
+        if (benchmark) {
+            m_stream << ",gi_occupancy_publish_ms";
+            for (auto name : render::kGpuPassTimingNames) m_stream << ',' << name;
+        }
         m_stream << '\n';
     }
 
@@ -90,7 +96,12 @@ private:
                 << ',' << s.tick.residentCells << ',' << s.completionWaitMs
                 << ',' << s.completionEnabled << ',' << s.completionTimedOut
                 << ',' << s.swapchainGeneration << ',' << s.presentId
-                << ',' << s.completedPresentId << ',' << s.pendingPresents;
+                << ',' << s.completedPresentId << ',' << s.pendingPresents
+                << ',' << s.giOccupancyPublishMs;
+            for (auto value : s.gpuPasses) {
+                m_stream << ',';
+                if (s.gpuSubmissionId && value) m_stream << *value;
+            }
         }
         m_stream << '\n';
         m_pending.reset();

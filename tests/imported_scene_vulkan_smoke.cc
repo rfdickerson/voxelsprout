@@ -4,6 +4,11 @@
 #include "render/renderer.h"
 
 #include <GLFW/glfw3.h>
+#if defined(__linux__)
+#include <vulkan/vulkan.h>
+#include <atomic>
+#include <dlfcn.h>
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -17,7 +22,49 @@
 
 #include "imported_gi_fixture.h"
 
+#if defined(__linux__)
+// Count actual application-to-loader allocations, rather than a renderer counter
+// that could miss a future allocation site. Driver-internal buffers are excluded.
+static std::atomic<std::uint64_t> commandBufferAllocationCalls{0};
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkAllocateCommandBuffers(
+    VkDevice device, const VkCommandBufferAllocateInfo* info, VkCommandBuffer* buffers) {
+    static const auto allocate = reinterpret_cast<PFN_vkAllocateCommandBuffers>(
+        dlsym(RTLD_NEXT, "vkAllocateCommandBuffers"));
+    if (!allocate) std::abort();
+    commandBufferAllocationCalls.fetch_add(1, std::memory_order_relaxed);
+    return allocate(device, info, buffers);
+}
+#endif
+
 namespace {
+
+bool verifyFrameCommandBufferReuse(odai::render::Renderer& renderer,
+                                   const odai::render::CameraPose& camera) {
+#if defined(__linux__)
+    if (!renderer.waitForImportedSceneUploads()) return false;
+    for (int frame = 0; frame < 8; ++frame) renderer.renderFrame(camera);
+    const auto before = commandBufferAllocationCalls.load(std::memory_order_relaxed);
+    // This also verifies that loader interposition was active during init/upload.
+    if (before == 0) return false;
+    std::uint32_t submitted = 0;
+    for (int frame = 0; frame < 64; ++frame) {
+        glfwPollEvents();
+        renderer.renderFrame(camera);
+        if (renderer.framePacingStats().presentAccepted) ++submitted;
+    }
+    const auto after = commandBufferAllocationCalls.load(std::memory_order_relaxed);
+    std::cout << "frame command-buffer reuse: rendered=" << submitted
+              << " newAllocationCalls=" << after - before << '\n';
+    if (after != before || submitted < 16) {
+        std::cerr << "steady frames allocated command buffers or did not submit\n";
+        return false;
+    }
+#else
+    (void)renderer;
+    (void)camera;
+#endif
+    return true;
+}
 
 odai::importer::ImportedScene makeSyntheticScene() {
     odai::importer::ImportedScene scene;
@@ -353,6 +400,89 @@ bool verifyTes3TextureMapping(odai::render::Renderer& renderer) {
 
 }  // namespace
 
+// The mirrored view must preserve front-facing single-sided geometry while
+// retaining a reversed-winding DRAW_BOTH surface. Inspect reflected pixels,
+// below the water horizon, independently of the main-view panels.
+bool runReflectionSidednessFixture(odai::render::Renderer& renderer) {
+    using namespace odai::importer;
+    ImportedScene scene;
+    scene.sourceTag = "reflection_sidedness";
+    for (int panel = 0; panel < 2; ++panel) {
+        ImportedSceneTexture texture;
+        texture.sourcePath = panel == 0 ? "reflection/red" : "reflection/green";
+        texture.width = texture.height = 1;
+        texture.rgba8 = panel == 0 ? std::vector<std::uint8_t>{255,0,0,255}
+                                 : std::vector<std::uint8_t>{0,255,0,255};
+        scene.textures.push_back(texture);
+        ImportedNifLightingMaterial material;
+        material.valid = 1;
+        material.shaderType = 0xffffffffu;
+        material.emissiveMultiplier = 1;
+        material.emissive[panel] = 4;
+        scene.lightingMaterials.push_back(material);
+        const float left = panel == 0 ? -6.0f : 1.0f;
+        const float right = panel == 0 ? -1.0f : 6.0f;
+        for (const auto& position : std::array<std::array<float,3>,4>{{
+                 {left,2,0}, {right,2,0}, {right,6,0}, {left,6,0}}}) {
+            ImportedScenePackedVertex vertex{};
+            std::copy(position.begin(), position.end(), vertex.position);
+            vertex.normal[2] = 1;
+            vertex.color[0] = vertex.color[1] = vertex.color[2] = 1;
+            vertex.textureIndex = panel;
+            scene.packedVertices.push_back(vertex);
+            scene.packedLightingMaterialIndices.push_back(panel);
+        }
+        const unsigned base = panel * 4;
+        for (unsigned index : {0u,1u,2u,0u,2u,3u}) scene.packedIndices.push_back(base+index);
+        if (panel == 1) {
+            for (unsigned i = 6; i < 12; i += 3)
+                std::swap(scene.packedIndices[i+1], scene.packedIndices[i+2]);
+        }
+        scene.packedDraws.push_back({unsigned(panel*6),6});
+    }
+    scene.waterPatches.push_back({-30,-30,60,60,0});
+    scene.boundsMin[0] = -30; scene.boundsMin[1] = 0; scene.boundsMin[2] = -30;
+    scene.boundsMax[0] = 30; scene.boundsMax[1] = 6; scene.boundsMax[2] = 30;
+    odai::render::CameraPose camera;
+    camera.y = 2; camera.z = 20; camera.yawDegrees = -90;
+    camera.pitchDegrees = -8; camera.fovDegrees = 60;
+    renderer.setAutoExposureEnabled(false);
+    renderer.setVisualTimeSeconds(0);
+    std::array<unsigned,2> counts{};
+    scene.rigidAnimations.emplace_back(); // identity pose exercises direct replay
+    for (int direct = 0; direct < 2; ++direct) {
+      scene.packedDraws[1].rigidAnimationIndex = direct ? 0u : 0xffffffffu;
+      for (int twoSided = 0; twoSided < 2; ++twoSided) {
+        for (unsigned i = 4; i < 8; ++i)
+            scene.packedVertices[i].flags = twoSided ? kImportedSceneMaterialFlagTwoSided : 0;
+        if (!renderer.uploadImportedScene(scene) || !renderer.waitForImportedSceneUploads()) return false;
+        for (int frame = 0; frame < 24; ++frame) renderer.renderFrame(camera);
+        if (!renderer.prepareFrameCapture()) return false;
+        renderer.renderFrame(camera);
+        std::vector<std::uint8_t> pixels; unsigned width=0,height=0;
+        if (!renderer.captureFrameRgb(pixels,width,height)) return false;
+        counts = {};
+        for (unsigned y = height/2; y < height; ++y) {
+            for (unsigned x = 0; x < width; ++x) {
+                const auto i = (std::size_t(y)*width+x)*3;
+                counts[0] += pixels[i] > pixels[i+1]+25 && pixels[i] > pixels[i+2]+25;
+                counts[1] += pixels[i+1] > pixels[i]+25 && pixels[i+1] > pixels[i+2]+25;
+            }
+        }
+        std::cerr << "reflection sidedness direct=" << direct << " twoSided=" << twoSided << ": red=" << counts[0]
+                  << " green=" << counts[1] << '\n';
+        if (const char* path = std::getenv("ODAI_REFLECTION_SMOKE_CAPTURE"))
+            renderer.captureFrameToFile(std::string(path) + (twoSided ? ".both.ppm" : ".single.ppm"));
+        if (counts[0] < 30 || (twoSided && counts[1] < 30)) return false;
+        const char* control = std::getenv("ODAI_REFLECTION_MATERIAL_CULLING");
+        if (!twoSided && !std::getenv("ODAI_DEBUG_NO_CULL") &&
+            (!control || control[0] != '0') && counts[1] > 5) return false;
+      }
+    }
+    renderer.setAutoExposureEnabled(true);
+    return true;
+}
+
 int main() {
 #if defined(__linux__)
     // CI supplies an Xvfb display; prefer it even when a stale Wayland
@@ -432,6 +562,7 @@ int main() {
             if (!passed) {
                 std::cerr << "rendered frame capture was empty or invalid\n";
             }
+            if (passed) passed = verifyFrameCommandBufferReuse(renderer, camera);
             if (passed) passed = verifyTes3TextureMapping(renderer);
             if (passed) passed = verifyTes3TerrainQuality(renderer);
             if (passed) {
@@ -576,6 +707,7 @@ int main() {
                 }
             }
         }
+        if (passed) passed = runReflectionSidednessFixture(renderer);
         if (passed) passed = runImportedGiFixture(renderer);
     }
 

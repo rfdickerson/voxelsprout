@@ -1,4 +1,5 @@
 #include "render/imported_gi.h"
+#include "render/imported_gi_occupancy.h"
 #include "render/present_completion_queue.h"
 #include "render/weather_wind_policy.h"
 #include <cmath>
@@ -25,6 +26,86 @@ void expect(bool value, const char* message) {
 int main() {
     using namespace odai::render;
     {
+        auto triangles = std::make_shared<ImportedGiGeometry>();
+        auto block = std::make_shared<std::vector<ImportedGiTriangle>>();
+        ImportedGiTriangle wall;
+        wall.p0[0] = 1024; wall.p0[1] = 16; wall.p0[2] = 16;
+        wall.p1[0] = 1024; wall.p1[1] = 112; wall.p1[2] = 16;
+        wall.p2[0] = 1024; wall.p2[1] = 16; wall.p2[2] = 112;
+        wall.albedo[0] = 1;
+        block->push_back(wall);
+        triangles->push_back(block);
+        const auto prepared = prepareImportedGiOccupancy(*triangles, {0,0,0}, 7);
+        expect(prepared.chunks.size() == 8 && prepared.cellCount > 0,
+               "occupancy covers resident triangles");
+        expect(prepared.cellMin[0] == 31 && prepared.cellMax[0] == 32,
+               "wall crossing chunk boundary occupies both chunks");
+        expect(prepared.chunks[0].worldMinX == 0 && prepared.chunks[1].worldMinX == 1024,
+               "chunk coordinates match sampling origin");
+        const auto moved = prepareImportedGiOccupancy(*triangles, {4096,0,0}, 8);
+        expect(moved.cellCount == 0 && moved.chunks.size() == 8,
+               "teleport replaces occupancy with empty grid outside geometry");
+        expect(prepared.chunks[0].voxels[31] == (250u | (255u << 8u)) &&
+               prepared.chunks[1].voxels[0] == (250u | (255u << 8u)),
+               "boundary cells retain imported red albedo and type packing");
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        expect(prepareImportedGiOccupancy(*triangles, {0,0,0}, 7,
+               cancelled.get_token()).worldVersion == 0,
+               "cancelled preparation cannot return a publishable partial grid");
+        std::atomic<std::uint64_t> currentVersion{8};
+        expect(prepareImportedGiOccupancy(*triangles, {0,0,0}, 7, {},
+               &currentVersion).worldVersion == 0,
+               "scene generation change cancels preparation");
+        ImportedGiOccupancyWorker worker;
+        worker.request(triangles, {0,0,0}, 7);
+        std::optional<ImportedGiOccupancyResult> completed;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!completed && std::chrono::steady_clock::now() < deadline) {
+            completed = worker.take(7);
+            std::this_thread::yield();
+        }
+        expect(completed.has_value() && completed->cellCount == prepared.cellCount,
+               "worker preserves occupancy result");
+        for (std::size_t i = 0; completed && i < prepared.chunks.size(); ++i)
+            expect(completed->chunks[i].voxels == prepared.chunks[i].voxels,
+                   "worker preserves packed albedo and voxel indexing");
+        worker.request(triangles, {0,0,0}, 9);
+        // Immutable old snapshot remains valid while the owner replaces geometry.
+        auto replacement = std::make_shared<ImportedGiGeometry>();
+        worker.request(replacement, {4096,0,0}, 10);
+        completed.reset();
+        const auto replacementDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!completed && std::chrono::steady_clock::now() < replacementDeadline) {
+            completed = worker.take(10);
+            std::this_thread::yield();
+        }
+        expect(completed && completed->worldVersion == 10 && completed->chunks.empty(),
+               "superseded scene cannot publish old occupancy");
+        worker.request(triangles, {0,0,0}, 10);
+        worker.request(triangles, {4096,0,0}, 10);
+        completed.reset();
+        const auto movedDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!completed && std::chrono::steady_clock::now() < movedDeadline) {
+            completed = worker.take(10);
+            std::this_thread::yield();
+        }
+        expect(completed && completed->origin[0] == 4096 && completed->cellCount == 0,
+               "camera moves supersede work within the same scene generation");
+        worker.request(triangles, {0,0,0}, 11);
+        worker.stop();
+        expect(!worker.take(11), "shutdown drops pending and completed jobs");
+        worker.request(triangles, {0,0,0}, 12);
+        completed.reset();
+        const auto restartDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!completed && std::chrono::steady_clock::now() < restartDeadline) {
+            completed = worker.take(12);
+            std::this_thread::yield();
+        }
+        expect(completed && completed->worldVersion == 12,
+               "worker can restart after runtime shutdown");
+    }
+    {
         PresentCompletionQueue queue;
         const auto first = queue.allocateId();
         queue.accept(first);
@@ -32,12 +113,14 @@ int main() {
         const auto third = queue.allocateId();
         queue.accept(third);
         expect(first == 1 && rejected == 2 && third == 3, "present IDs are monotonic across rejection");
-        expect(!queue.canSubmit() && queue.pending() == 2 && queue.oldest() == first,
+        const auto extra = queue.allocateId();
+        queue.accept(extra);
+        expect(!queue.canSubmit() && queue.pending() == 3 && queue.oldest() == first,
                "accepted presents are capped independently of GPU completion");
         // A timeout makes no state transition; the same target is retried.
         expect(queue.oldest() == first && !queue.canSubmit(), "timeout retains pending target");
         queue.completeThrough(first);
-        expect(queue.canSubmit() && queue.pending() == 1 && queue.oldest() == third,
+        expect(queue.canSubmit() && queue.pending() == 2 && queue.oldest() == third,
                "completion retires only accepted IDs through the target");
         expect(!queue.noteTimeout() && !queue.noteTimeout() && queue.noteTimeout(),
                "repeated bounded timeouts trigger presentation fallback");

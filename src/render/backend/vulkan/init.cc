@@ -2332,6 +2332,10 @@ void RendererBackend::destroyPipeline() {
 
 
 void RendererBackend::shutdown() {
+    m_importedGiOccupancyWorker.stop();
+    m_importedGiOccupancyReady.reset();
+    m_importedGiOccupancyPublishedVersion = 0;
+    m_importedGiOccupancyRequested = false;
     VOX_LOGI("render") << "shutdown begin\n";
     if (m_device != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(m_device);

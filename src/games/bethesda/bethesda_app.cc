@@ -6827,6 +6827,36 @@ void BethesdaApp::updateCamera(float deltaSeconds) {
         // of the tour and leave an equally long frozen tail at the endpoint.
         const bool captureWaiting =
             (!m_captureVideoPath.empty() || !m_captureDirectory.empty()) && !m_captureStarted;
+        if (std::getenv("ODAI_BENCHMARK_PRELOAD")) {
+            if (!m_benchmarkPreload) {
+                const char* value = std::getenv("ODAI_TOUR_WARMUP_FRAMES");
+                m_benchmarkPreload.emplace(value ? std::clamp(std::atoi(value), 0, 10000) : 240);
+            }
+            if (m_benchmarkPreload->ready()) {
+                updateFlythrough(1.0f / 60.0f);
+                return;
+            }
+            const bool settled = (m_streamer == nullptr || m_streamer->isStreamingIdle()) &&
+                !m_actorsUploadPending && !m_tes3ActorResidencyDirty &&
+                !m_skyrimActorResidencyDirty && !m_bethesdaCollisionBroadPhaseDirty &&
+                m_renderer.importedGiPreparationReady() &&
+                (!m_captureSkyrimLodBoundsValid || (m_captureSkyrimTerrainLodFrozen &&
+                 m_captureSkyrimObjectLodFrozen && m_captureSkyrimTreeLodFrozen));
+            const bool uploaded = settled && m_renderer.waitForImportedSceneUploads();
+            const auto step = m_benchmarkPreload->tick(uploaded,
+                m_flythroughTime >= m_flythroughSeconds);
+            if (step.extraFrame && !m_screenshotPath.empty()) ++m_screenshotWarmupFrames;
+            if (step.resetRoute) {
+                m_flythroughTime = 0;
+                m_tourAimValid = false;
+                m_tourAnglesValid = false;
+                m_tourTrackedActor = -1;
+                m_tourYawVelocity = m_tourPitchVelocity = 0;
+                VOX_LOGI("performance") << "benchmark route rehearsal complete; settling start pose";
+            }
+            updateFlythrough(step.advanceRoute ? 1.0f / 60.0f : 0.0f);
+            return;
+        }
         static int tourWarmup = []() {
             const char* value = std::getenv("ODAI_TOUR_WARMUP_FRAMES");
             return value ? std::clamp(std::atoi(value), 0, 10000) : 0;
@@ -8225,7 +8255,8 @@ bool BethesdaApp::initStreaming() {
     const bool isVideoTourCapture = m_flythroughSeconds > 0.0f &&
         (!m_captureVideoPath.empty() || !m_captureDirectory.empty()) &&
         std::getenv("ODAI_TOUR_STREAMING") == nullptr;
-    if (isVideoTourCapture) {
+    if (isVideoTourCapture || (m_flythroughSeconds > 0.0f &&
+        std::getenv("ODAI_BENCHMARK_PRELOAD") != nullptr)) {
         constexpr int kTourPreloadSamples = 96;
         std::unordered_set<importer::CellCoord, importer::CellCoordHash> pinnedCells;
         const std::int32_t radius = std::max(0, config.loadRadius);

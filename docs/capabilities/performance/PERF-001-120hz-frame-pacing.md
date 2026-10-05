@@ -14,6 +14,25 @@ At 120 Hz, the total frame budget is approximately:
 
 Sustained average frame rate must not conceal periodic stalls, microstutter, or frame-pacing instability.
 
+## Reference presentation configuration
+
+PERF-001 assumes MAILBOX presentation on the reference surface, with three GPU
+frames in flight. Acceptance runs must explicitly request mailbox and verify
+that the runtime selected MAILBOX; a fallback mode is not mailbox acceptance
+evidence. Record the actual swapchain image count separately from the GPU frame
+slot count (the local driver currently supplies four images).
+
+FIFO remains a diagnostic comparison and a runtime fallback on surfaces without
+MAILBOX support. Keep the frame-time and stutter thresholds below unchanged.
+Accepted presents and CPU loop intervals do not establish displayed cadence:
+MAILBOX can replace queued frames, so displayed 120 Hz cadence still requires
+presentation feedback or platform evidence.
+
+Preloaded-route profiling may isolate steady rendering after resources settle,
+but must be labeled separately from streaming traversal acceptance. Initial
+loading and rehearsal are outside the measured window; later stalls inside that
+window remain in the distributions.
+
 ## Required Behavior
 
 ### PERF-001-A: 120 Hz target
@@ -111,7 +130,8 @@ PERF-001 is Implemented when:
 
 ## Current verification (Intel Core Ultra 7 258V / Intel LNL, 768x432)
 
-`./iridius-bench balmora --target-120hz` records median, p95, p99, maximum,
+`./iridius-bench balmora --resource-mode streaming --present-mode mailbox --target-120hz`
+records median, p95, p99, maximum,
 standard deviation, and count of frames over 16.67 ms, then enforces the
 thresholds above. Its CTest fixture injects recurring 25 ms frame stalls into
 raw samples and confirms the strict gate fails. Optimized runs use the fixed
@@ -471,8 +491,287 @@ and [actual presentation timing](https://docs.vulkan.org/refpages/latest/refpage
   deleting the user's caches. Streaming stays enabled in the acceptance route.
 - Run focused regression coverage, Vulkan validation smoke, and the full CTest
   suite. These pass with the 1.4.363.0 SDK. Enforce
-  `./iridius-bench balmora --target-120hz` on a pinned reference display; the
+  `./iridius-bench balmora --resource-mode streaming --present-mode mailbox --target-120hz`
+  on a pinned reference display; the
   native 1080p gate remains unmet and shared CI exercises synthetic regressions.
 - Keep PERF-001 Partial in `docs/PARITY.md` until the frame-time thresholds pass
   on the pinned reference display and displayed cadence is verified. The
   presentation-completion control comparison shows no consistent 120 Hz pass.
+
+### GI preparation follow-up — 2026-10-04
+
+The in-progress renderer changes prepare imported GI occupancy from immutable
+resident triangle blocks on a worker after initial loading. This follow-up makes
+each camera-origin request supersede older preparation even within the same scene
+version. Supersession drops completed old results and cancels running work using
+a separate request generation; world versions still identify scene residency.
+The regression test covers two origins with the same world version, alongside
+scene replacement, shutdown/restart and packed occupancy equivalence. Failed
+worker completion now reports a test failure without dereferencing an empty result.
+
+Optimized build, all 66 CTest tests, 18 Python reporter tests and the imported-scene
+Vulkan smoke with Khronos validation pass. Validation retains red/blue transfer,
+blocker and off-screen fixture behavior. Evidence is local in
+`/tmp/perf001-worker-build.log`, `/tmp/perf001-worker-ctest.log` and
+`/tmp/perf001-worker-vulkan.log`.
+
+One fresh resident-motion diagnostic (`balmora-cell`, 240 warm-up / 1200 measured
+frames, native 768x432, FIFO, present completion disabled) on Intel Core Ultra 7
+258V / Intel LNL measured interval median 8.335 ms, p95 8.967 ms, p99 9.583 ms,
+maximum 16.737 ms, standard deviation 0.515 ms and one frame over 16.67 ms.
+GPU median was 4.241 ms with full sample coverage. Frame-thread GI occupancy
+publication maximum was 0.159 ms, with 16 recorded GPU occupancy updates.
+Evidence: `/tmp/perf001-worker-cell/run.json` and `attributed-frames.csv`.
+The monitor inventory reports DP-1 at 120 Hz; displayed cadence remains unverified.
+This single run has no matched before measurement and does not establish a
+performance improvement, streaming acceptance or a 1080p result. The strict
+120 Hz limits still fail; retain Partial status and require the full three-run
+acceptance protocol before closing PERF-001.
+
+### Mailbox with three GPU frames — 2026-10-04
+
+At the user's request, the runtime now prefers MAILBOX when supported, retaining
+explicit present-mode overrides and FIFO_RELAXED/FIFO fallbacks. GPU frame slots,
+default queued-GPU capacity and accepted-presentation capacity are three.
+Frame-indexed resources follow the existing slot count. The benchmark runs four
+trailing frames to close intervals and collect all three deferred timestamp slots;
+a reporter regression test verifies the three-frame readback endpoint.
+
+The first validation trial exposed a transfer semaphore wait mask that included
+RAY_TRACING_SHADER when only accelerationStructure and rayQuery were enabled.
+The mask now retains AS_BUILD plus the existing vertex/fragment/compute consumers;
+ray queries do not require a ray-tracing pipeline stage. The corrected optimized
+build, all 66 CTest tests, 19 reporter tests and Vulkan validation smoke pass with
+no validation errors. The smoke's automatic selection confirms MAILBOX and three
+GPU slots; the driver supplies four swapchain images despite requesting three.
+
+Nine sequential native 768x432 optimized timing diagnostics on Intel Core Ultra 7
+258V / Intel LNL used 240 warm-up, 1200 measured and four trailing frames each.
+Present completion was disabled to isolate mode and GPU-slot behavior. The same
+three-slot binary ran all repetitions; FIFO is a present-mode control, not a
+matched two-slot comparison. No allocation repetitions or 1080p runs were made.
+
+| Scenario / mode / run | Median ms | p95 ms | p99 ms | Max ms | Stddev ms | >16.67 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| balmora-cell / mailbox / 0 | 4.203 | 5.419 | 6.110 | 13.384 | 0.846 | 0 |
+| balmora-cell / mailbox / 1 | 4.180 | 5.383 | 5.957 | 13.099 | 0.810 | 0 |
+| balmora-cell / mailbox / 2 | 4.149 | 5.243 | 5.865 | 13.741 | 0.809 | 0 |
+| balmora-cell / fifo / 0 | 8.342 | 9.082 | 9.372 | 23.830 | 0.674 | 1 |
+| balmora-cell / fifo / 1 | 8.335 | 8.746 | 9.414 | 12.716 | 0.420 | 0 |
+| balmora-cell / fifo / 2 | 8.329 | 8.910 | 9.413 | 23.933 | 0.740 | 2 |
+| balmora / mailbox / 0 | 5.287 | 6.871 | 21.209 | 100.219 | 4.198 | 22 |
+| balmora / mailbox / 1 | 7.050 | 9.994 | 32.424 | 232.737 | 8.701 | 34 |
+| balmora / mailbox / 2 | 6.627 | 9.091 | 29.410 | 169.492 | 7.240 | 32 |
+
+All runs retain 100% GPU coverage, zero skipped submissions and zero rejected
+presents. All resident mailbox repetitions pass the loop-time thresholds; FIFO
+controls and all streaming repetitions fail. Streaming maxima have 98.8–228.6 ms
+in the streaming tick stage, including 13.1–31.6 ms renderer publication and
+5.2–11.1 ms callbacks. The largest streaming frames have zero GI occupancy
+publication time. These observations prioritize streaming work independently
+of presentation. They do not yet explain all work inside the streaming stage.
+
+MAILBOX can replace queued frames, and accepted presents are not scanout counts.
+Faster CPU intervals therefore do not establish 120 Hz displayed cadence. This
+trial is timing evidence, not the full calibrated acceptance protocol; keep
+PERF-001 Partial. Evidence and binary/route fingerprints are local under
+`/tmp/perf001-mailbox3-trial/` (`trial.json`, `configuration.json`, and each run's
+raw/attributed CSV, metadata and runtime log). Build/validation logs are
+`/tmp/perf001-mailbox3-{build,rebuild,ctest,vulkan}.log`.
+
+### Resource-preloaded profiling — 2026-10-04
+
+At the user's request, profiling now defaults to a full-route resource-preloaded
+mode. It reuses the capture corridor pinning, waits for streaming, actor assembly,
+collision broad-phase, GI preparation and GPU uploads, rehearses the route once,
+returns to the start and settles again before the 240-frame warm-up. Eight
+consecutive ready checks separate initial and returned-pose settling from route
+motion. No frame-count ceiling can force readiness. Preparation/rehearsal frames
+extend the endpoint rather than shortening the measured route. Once measurement
+starts, the preload gate performs no upload fence and never excludes later stalls.
+
+The runtime logs the exact first measured frame. Timing and allocation readers
+select their window from this marker and reject missing, early or duplicate
+markers. Raw preparation samples remain local for diagnosis. Each run records
+resource mode and preparation-frame count. Preloaded and streaming calibration
+cannot be mixed. Use `--resource-mode streaming` to retain the original unpinned
+streaming acceptance route. PERF-001 explicitly assumes selected MAILBOX; the
+benchmark now requests mailbox by default, and the strict gate rejects real
+reports using another selected mode.
+
+Three optimized native 768x432 MAILBOX runs with three GPU slots and present
+completion disabled loaded/pinned 40 route cells before profiling:
+
+| Run | First measured frame | Preparation frames before warm-up | Median ms | p95 ms | p99 ms | Max ms | Stddev ms | >16.67 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 1815 | 1575 | 7.643 | 9.952 | 10.758 | 26.370 | 1.972 | 4 |
+| 1 | 1771 | 1531 | 10.947 | 14.163 | 15.298 | 36.920 | 2.701 | 4 |
+| 2 | 1763 | 1523 | 10.454 | 13.416 | 14.767 | 34.622 | 2.527 | 5 |
+
+Each measured window has zero cell apply/upload/callback time and full GPU sample
+coverage. Tick maximum is 1.421/2.838/1.959 ms across the runs; GI occupancy
+publication maximum is 0.278/0.308/0.297 ms. GPU median is 7.634/10.951/10.419 ms,
+and GPU p95 is 9.715/13.837/13.243 ms. The remaining long frames concentrate in
+rendering/waits. Run-to-run GPU variation remains substantial and is not yet
+explained. Pinning the whole corridor changes residency and resource cost versus
+the unpinned streaming run; this is an isolation experiment, not a matched
+optimization comparison or demonstrated 120 Hz displayed cadence.
+
+An allocation-instrumented integration check independently began at frame 1817
+(1577 preparation frames plus 240 warm-up) and selected 1200 measured samples.
+This is one allocation verification run, not three allocation acceptance runs.
+Optimized build, all 66 CTest tests, 21 reporter tests and Vulkan validation smoke
+pass. State-machine regression coverage verifies that pending resources prevent
+rehearsal/measurement, readiness interruptions delay preparation, rehearsal resets
+the route, the full warm-up runs, and post-boundary stalls remain measured.
+
+Evidence: `/tmp/perf001-preloaded-mailbox/` contains raw/attributed timing CSV,
+per-run metadata, allocation verification, `trial.json` and build/route fingerprints
+in `configuration.json`. Validation logs are `/tmp/perf001-preload-build.log`,
+`/tmp/perf001-preload-ctest.log` and `/tmp/perf001-preload-vulkan.log`.
+All three timing runs fail the strict gate. Keep PERF-001 Partial; remaining work
+includes render/GPU cost, unexplained GPU variation, streaming acceptance, native
+1080p acceptance and displayed-cadence verification.
+
+### Reflection material culling — 2026-10-04
+
+Preloaded pass attribution identified planar reflection as the largest GPU pass.
+It already used a half-resolution target, mirrored-frustum page culling and a
+single shaded depth-writing replay. The replay nevertheless forced every opaque
+material through the two-sided pipeline. It now honors imported sidedness:
+mirroring reverses winding, so single-sided materials use FRONT culling while
+DRAW_BOTH materials retain no culling. Indirect batches and rigid-animation direct
+replay select the appropriate pipeline. Main-view pipelines, resolution, update
+frequency and authored material/scene serialization remain unchanged. Missing
+single-sided pipeline creation falls back to the existing two-sided path; the
+explicit prewrite diagnostic also retains the existing replay. The no-culling
+debug override still disables culling in both views.
+
+`--reflection-material-culling enabled|disabled` controls the A/B path through
+`ODAI_REFLECTION_MATERIAL_CULLING`; automatic uses the optimized path. Six
+optimized native 768x432 preloaded MAILBOX / three-slot runs alternated in order
+legacy-0, culled-0, culled-1, legacy-1, legacy-2, culled-2, with present completion
+disabled and 240 warm-up / 1200 measured frames per run:
+
+| Mode / run | Reflection median ms | Reflection p95 ms | GPU p95 ms | Interval p95 ms | Interval p99 ms | Max interval ms | >16.67 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| legacy / 0 | 2.572 | 3.890 | 9.460 | 9.775 | 10.740 | 28.248 | 5 |
+| culled / 0 | 1.861 | 2.816 | 8.484 | 8.731 | 9.780 | 23.017 | 4 |
+| culled / 1 | 2.654 | 4.130 | 11.992 | 12.036 | 14.010 | 32.736 | 5 |
+| legacy / 1 | 3.478 | 5.585 | 13.258 | 13.427 | 15.712 | 33.488 | 9 |
+| legacy / 2 | 3.594 | 5.764 | 12.836 | 13.134 | 14.419 | 35.335 | 6 |
+| culled / 2 | 2.662 | 4.194 | 11.943 | 12.108 | 14.104 | 31.249 | 5 |
+
+Across repetitions, median reflection p95 falls 5.585 → 4.130 ms (26.1%), median
+GPU p95 12.836 → 11.943 ms (7.0%), and median interval p95 13.134 → 12.036 ms
+(8.4%). Individual repetitions remain authoritative for acceptance: all six
+fail the strict gate. All have full GPU sample coverage, zero skipped submissions
+and zero rejected presents. GPU run-to-run variation remains; these are local
+A/B diagnostics, not displayed-cadence or 1080p acceptance evidence.
+
+The existing synthetic water captures with culling disabled/enabled are
+pixel-identical. A new reflected-pixel fixture independently checks a front-facing
+red single-sided panel and a reversed-winding green panel: green disappears when
+single-sided and returns with DRAW_BOTH, for both indirect and identity-rigid
+animation direct replay. Optimized build, all 66 CTest tests, 22 reporter tests and
+Khronos Vulkan validation smoke pass with no validation errors. Representative
+canal captures at an elevated stationary pose retain the visible river-bank and
+bridge reflections; they are visual diagnostics, not timing acceptance runs.
+The original route endpoint captures are ground close-ups and cannot validate
+water quality. Audit clearance against fully resident terrain before treating
+that route as final visual acceptance evidence.
+
+Timing evidence and binary/route fingerprints: `/tmp/perf001-reflection-material-trial/`.
+Canal quality comparison: `/tmp/perf001-reflection-canal/`, with the local pose in
+`/tmp/perf001-reflection-canal.tour`. Regression/validation logs:
+`/tmp/perf001-reflection-ctest.log` and `/tmp/perf001-reflection-fixture.log`.
+PERF-001 remains Partial; reflections are cheaper but the remaining render/GPU
+cost and spikes still exceed the 120 Hz criteria.
+
+
+### Recurring preloaded CPU spike investigation
+
+Five optimized diagnostic runs retained MAILBOX, three frame slots, disabled
+present completion, and full-route preload. The large residual CPU spikes recur
+at frames 2025 and 2281 across the earlier reflection trials and the diagnostic
+runs, with roughly 256-frame spacing. Streamer apply/upload work is zero at
+these events, and GI occupancy publication is zero or about 0.14 ms. GPU work
+remains ordinary rather than increasing by the CPU stall duration.
+
+Opt-in `ODAI_PRESENT_DIAGNOSTICS=1` render-stage checkpoints isolate recurring
+12–16 ms stalls to normal-depth prepass/SSAO command recording. Individual
+prepass calls reproduce a 12.479 ms `vkCmdDrawIndexedIndirect` and a 14.837 ms
+`vkCmdBeginRendering`. A subsequent thread-accounting run measures
+`vkCmdBeginRendering` at 13.442 ms wall time versus 1.528 ms thread CPU time,
+with two voluntary and zero involuntary context switches. The corresponding
+frame has interval 21.264 ms, residual render work 15.373 ms, GPU time 8.838 ms,
+frame-slot wait 5.090 ms, acquire wait 0.055 ms, and GI publication 0.136 ms.
+The blocking Vulkan call therefore accounts for almost all excess render work
+in that event. Validation was off; device was Intel LNL, driverVersion 109060099.
+
+This initial trace identified blocking inside Vulkan recording calls but did not
+yet establish the allocation or synchronization mechanism. The subsequent
+symbolized stack and command-buffer lifetime fix below resolve the recurring
+command-recording spike class. Additional route preload is not its remedy.
+
+Local evidence: `/tmp/perf001-spike-diagnostic{,-pass,-prepass,-call,-thread}/`
+contains runtime logs and attributed CSVs. These instrumented runs are diagnostic
+evidence, not strict acceptance measurements. The opt-in prepass call probes include
+Linux thread CPU/context-switch accounting; normal runs perform no probe clock reads.
+PERF-001 remains Partial.
+
+
+### Command-buffer reuse fixes recurring recording stalls
+
+The graphics loop reset each frame slot's command pool and then allocated a new
+primary command buffer every frame. `vkResetCommandPool` returns all existing
+buffers to the initial state; it does not free the handles. Consequently, every
+previous primary buffer remained allocated until renderer shutdown. The pool's
+buffer population and retained driver resources grew throughout preload and
+measurement. See the [Vulkan reset contract](https://docs.vulkan.org/refpages/latest/refpages/source/vkResetCommandPool.html).
+
+A symbolized GDB trace at renderAttempt 2026 on Fedora Mesa 26.2.3 captures
+`anv_cmd_buffer_chain_batch` → `anv_bo_pool_alloc` → `anv_slab_bo_alloc` →
+`anv_slab_alloc` → `xe_gem_create`, creating a new `slab_parent` for command
+batch storage. Mapping and VM binding follow on the render thread. This traces
+resource growth at the same recurring recording event; debugger timings are not
+used as performance evidence. The trace and matching driver symbols remain local
+under `/tmp/perf001-wait-stack/` and `/tmp/perf001-debug/`.
+
+Each of the three graphics frame slots now allocates and names one primary
+command buffer during frame-resource creation. The render loop waits for the
+slot's existing timeline, checks pool reset, and re-records that same buffer.
+Destroying the pool releases its buffer. This bounds graphics primary handles
+to three and removes per-frame command-buffer allocation/name work.
+
+The fixed diagnostic repetition has no render-stage stalls above 4 ms and
+maximum residual render work 1.823 ms, versus 15.373 ms in the prior thread
+probe. Three uninstrumented optimized repetitions retain the same preloaded
+Balmora route, 768x432 extent, MAILBOX, three GPU slots and disabled present
+completion. All 1200 frames per repetition have GPU attribution; skipped and
+rejected submissions remain zero.
+
+| Run | Interval median | p95 | p99 | Maximum | >16.67 ms | Maximum render work |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 6.243 ms | 8.030 ms | 8.876 ms | 10.276 ms | 0 | 1.923 ms |
+| 1 | 6.219 ms | 8.026 ms | 8.558 ms | 23.395 ms | 1 | 1.821 ms |
+| 2 | 6.164 ms | 7.972 ms | 8.549 ms | 17.101 ms | 1 | 1.908 ms |
+
+The periodic command-recording spikes no longer appear. The remaining long
+intervals are explicitly attributed to image acquisition: run 1 frame 2522 has
+17.062 ms acquire wait, 4.433 ms slot wait and 1.254 ms render work; run 2 frame
+2225 has 10.409 ms acquire wait, 5.428 ms slot wait and 0.991 ms render work.
+These are separate WSI waits, not continued command-buffer growth. Their platform
+cause still needs verification. Every repetition also exceeds the 2 ms
+p99-minus-median jitter limit (2.633, 2.339 and 2.385 ms respectively), so the
+strict gate still fails. Streaming/1080p and displayed cadence acceptance remain.
+
+Verification: optimized 66/66 registered CTest tests and 22 reporter tests pass.
+The standalone Vulkan smoke passes with Khronos validation and directly counts
+loader allocation calls: 64 submitted steady frames allocate zero command
+buffers. This regression catches a return to per-frame allocation. `xvfb-run`
+is unavailable locally, so this GPU smoke is run separately from CTest.
+Local measurement evidence and fingerprints: `/tmp/perf001-command-reuse-trial/`;
+diagnostic evidence: `/tmp/perf001-command-reuse-diagnostic/`; verification logs:
+`/tmp/perf001-command-reuse-{ctest,vulkan,reporter-tests}.log`.
+PERF-001 remains Partial.

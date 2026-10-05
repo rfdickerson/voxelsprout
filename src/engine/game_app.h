@@ -42,6 +42,7 @@ public:
 
 protected:
     virtual TickTiming tickTiming() const { return {}; }
+    virtual bool benchmarkMeasurementReady() const { return true; }
     virtual bool onInit() = 0;
     virtual void onTick(float dt) = 0;
     virtual void onRender(float dt) = 0;

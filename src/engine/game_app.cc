@@ -217,6 +217,7 @@ void GameApp::run() {
         else VOX_LOGW("engine") << "cannot open frame statistics CSV: " << path;
     }
     std::uint64_t measuredFrame = 0;
+    bool benchmarkStartLogged = false;
 
 
     if (const char* statsEnv = std::getenv("ODAI_FRAME_STATS")) {
@@ -250,6 +251,11 @@ void GameApp::run() {
 
     while (m_window && glfwWindowShouldClose(m_window) == GLFW_FALSE) {
         const double now = glfwGetTime();
+        if (benchmarkCsv && std::getenv("ODAI_BENCHMARK_PRELOAD") &&
+            !benchmarkStartLogged && benchmarkMeasurementReady()) {
+            VOX_LOGI("performance") << "benchmark measurement start: frame=" << measuredFrame;
+            benchmarkStartLogged = true;
+        }
         if (timingCsv) timingCsv->beginFrame(now);
         // The simulation dt is clamped so one long frame cannot teleport the
         // world; the MEASURED interval must not be, or the clamp silently
@@ -403,8 +409,10 @@ void GameApp::run() {
                     sample.pendingPresents = pacing.pendingPresents;
                     sample.transferWaitMs = pacing.cpuWaitTransferMs;
                 }
+                sample.giOccupancyPublishMs = m_renderer.benchmarkGiOccupancyPublishMs();
                 const std::uint64_t serial = m_renderer.benchmarkGpuSampleSerial();
                 if (serial != lastGpuSampleSerial) {
+                    sample.gpuPasses = m_renderer.benchmarkGpuPassTimings();
                     sample.gpuMs = m_renderer.benchmarkGpuFrameMs();
                     sample.gpuSubmissionId = m_renderer.benchmarkGpuSubmissionId();
                     lastGpuSampleSerial = serial;

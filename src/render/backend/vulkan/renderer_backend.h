@@ -16,6 +16,7 @@
 #include "render/backend/vulkan/ui_renderer.h"
 #include "render/renderer_types.h"
 #include "render/present_completion_queue.h"
+#include "render/imported_gi_occupancy.h"
 #include "world/spatial_index.h"
 #include "math/math.h"
 #include <limits>
@@ -375,6 +376,7 @@ public:
         if (m_screenSpaceGiRequested != enabled) {
             m_screenSpaceGiHistoryValid = false;
             m_voxelGiWorldDirty = true;
+            ++m_voxelGiWorldVersion;
             m_voxelGiHasPreviousFrameState = false;
         }
         m_screenSpaceGiRequested = enabled;
@@ -477,6 +479,15 @@ public:
     [[nodiscard]] FramePacingStats framePacingStats() const;
     [[nodiscard]] std::uint64_t benchmarkGpuSampleSerial() const { return m_benchmarkGpuSampleSerial; }
     [[nodiscard]] std::uint64_t benchmarkGpuSubmissionId() const { return m_benchmarkGpuSubmissionId; }
+    [[nodiscard]] const GpuPassTimings& benchmarkGpuPassTimings() const { return m_benchmarkGpuPassTimings; }
+    [[nodiscard]] bool importedGiPreparationReady() const {
+        return !m_voxelGiRequested || !m_voxelGiComputeAvailable ||
+            !m_importedGiOccupancyRequested ||
+            (m_importedGiOccupancyPublishedVersion == m_voxelGiWorldVersion &&
+             m_importedGiOccupancyRequestedOrigin == m_voxelGiOccupancyBuildOrigin &&
+             !m_importedGiOccupancyReady);
+    }
+    [[nodiscard]] float benchmarkGiOccupancyPublishMs() const { return m_debugCpuGiOccupancyBuildMs; }
     [[nodiscard]] float benchmarkGpuFrameMs() const { return m_debugGpuFrameTimeMs; }
     [[nodiscard]] std::uint32_t benchmarkDrawCalls() const { return m_debugDrawCallsTotal; }
     [[nodiscard]] std::uint32_t benchmarkWaterDrawCalls() const { return m_debugWaterDrawCalls; }
@@ -580,7 +591,7 @@ public:
     void dumpShadowAtlas(const char* outputPath);
 
 private:
-    static constexpr uint32_t kMaxFramesInFlight = 2;
+    static constexpr uint32_t kMaxFramesInFlight = 3;
     static constexpr uint32_t kShadowCascadeCount = 4;
     // Mirrors renderer_shared.h's kShadowAtlasSize and must match it, along with
     // the kShadowAtlasRects / kShadowCascadeResolution layout there. This copy is
@@ -676,9 +687,10 @@ private:
     static constexpr std::uint32_t kTimingHistorySampleCount = 240;
 
     struct FrameResources {
-        // Per-frame command pool to allocate fresh command buffers every frame.
-        // Future frame-graph systems will replace this with transient allocators.
+        // Reuse one primary command buffer after this slot's timeline retires.
+        // Pool reset resets buffers; it does not free their allocations.
         VkCommandPool commandPool = VK_NULL_HANDLE;
+        VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
         // Signals when swapchain image acquisition is complete for this frame.
         VkSemaphore imageAvailable = VK_NULL_HANDLE;
     };
@@ -1380,13 +1392,6 @@ private:
         bool alive = false;
     };
 
-    struct ImportedGiTriangle {
-        std::size_t chunkIndex = 0;
-        float p0[3] = {};
-        float p1[3] = {};
-        float p2[3] = {};
-        float albedo[3] = {};
-    };
 
     // The GPU-side half of a bindless texture slot. Reference counts and key
     // lookup live in m_importedTextureSlotTable (BindlessSlotTable), which is
@@ -2250,6 +2255,8 @@ private:
         m_pipelineManager.importedStaticPipelineBlendedTwoSided;
     VkPipeline& m_importedStaticPipelineTwoSided =
         m_pipelineManager.importedStaticPipelineTwoSided;
+    VkPipeline& m_importedStaticReflectionPipeline =
+        m_pipelineManager.importedStaticReflectionPipeline;
     VkPipeline& m_importedStaticReflectionPipelineTwoSided =
         m_pipelineManager.importedStaticReflectionPipelineTwoSided;
     VkPipeline& m_importedStaticDepthPrewritePipeline =
@@ -2411,7 +2418,15 @@ private:
     // buildVisibleImportedDraws for why far terrain must not.
     std::uint32_t m_visibleImportedNearTerrainDrawCount = 0;
     std::array<std::uint32_t, kShadowCascadeCount> m_visibleImportedShadowTerrainDrawCounts{};
-    std::vector<ImportedGiTriangle> m_importedGiTriangles;
+    ImportedGiGeometry m_importedGiTriangles;
+    std::size_t m_importedGiTriangleCount = 0;
+    ImportedGiOccupancyWorker m_importedGiOccupancyWorker;
+    std::optional<ImportedGiOccupancyResult> m_importedGiOccupancyReady;
+    std::uint64_t m_importedGiOccupancyPublishedVersion = 0;
+    std::uint64_t m_importedGiOccupancyRequestedVersion = 0;
+    std::array<float, 3> m_importedGiOccupancyRequestedOrigin{};
+    bool m_importedGiOccupancyRequested = false;
+
     std::vector<ImportedLocalLight> m_importedLocalLights;
     std::vector<odai::importer::ImportedSceneParticleEmitter> m_importedParticleEmitters;
     std::vector<RtImportedSceneRecord> m_rtImportedSceneRecords;
@@ -2593,6 +2608,8 @@ private:
     VkDescriptorPool m_imguiDescriptorPool = VK_NULL_HANDLE;
     double m_lastFrameTimestampSeconds = 0.0;
     float m_debugFrameTimeMs = 0.0f;
+    std::array<std::array<bool, kGpuPassTimingNames.size()>, kMaxFramesInFlight> m_gpuTimestampPassEnabled{};
+    GpuPassTimings m_benchmarkGpuPassTimings{};
     float m_debugGpuFrameTimeMs = 0.0f;
     std::uint64_t m_benchmarkGpuSampleSerial = 0;
     std::uint64_t m_benchmarkGpuSubmissionId = 0;

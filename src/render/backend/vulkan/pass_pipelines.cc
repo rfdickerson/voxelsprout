@@ -712,6 +712,22 @@ bool RendererBackend::createImportedScenePipelines() {
         logVkFailure("vkCreateGraphicsPipelines(importedReflection)", reflectionPipelineResult);
     }
 
+    // Mirroring positions reverses triangle winding. Single-sided materials
+    // need the opposite cull face; DRAW_BOTH keeps the existing unculled path.
+    VkPipelineRasterizationStateCreateInfo reflectionRasterizer = importedRasterizer;
+    reflectionRasterizer.cullMode = disableImportedCulling
+        ? VK_CULL_MODE_NONE : VK_CULL_MODE_FRONT_BIT;
+    VkGraphicsPipelineCreateInfo singleSidedReflectionCreateInfo = reflectionCreateInfo;
+    singleSidedReflectionCreateInfo.pRasterizationState = &reflectionRasterizer;
+    PendingAdditivePipelines pendingReflection{m_device};
+    VkPipeline& importedStaticReflectionPipeline = pendingReflection.single;
+    const VkResult singleSidedReflectionResult = vkCreateGraphicsPipelines(
+        m_device, m_pipelineCache, 1, &singleSidedReflectionCreateInfo, nullptr,
+        &importedStaticReflectionPipeline);
+    if (singleSidedReflectionResult != VK_SUCCESS) {
+        logVkFailure("vkCreateGraphicsPipelines(importedReflectionSingleSided)", singleSidedReflectionResult);
+    }
+
     VkPipeline importedStaticPipelineRt = VK_NULL_HANDLE;
     if (hasRtImportedVariant) {
         VkGraphicsPipelineCreateInfo importedRtPipelineCreateInfo = importedPipelineCreateInfo;
@@ -1003,6 +1019,9 @@ bool RendererBackend::createImportedScenePipelines() {
     if (m_importedStaticPipeline != VK_NULL_HANDLE) {
         vkDestroyPipeline(m_device, m_importedStaticPipeline, nullptr);
     }
+    if (m_importedStaticReflectionPipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(m_device, m_importedStaticReflectionPipeline, nullptr);
+    }
     if (m_importedStaticReflectionPipelineTwoSided != VK_NULL_HANDLE) {
         vkDestroyPipeline(m_device, m_importedStaticReflectionPipelineTwoSided, nullptr);
     }
@@ -1032,6 +1051,7 @@ bool RendererBackend::createImportedScenePipelines() {
     if (m_importedStaticPipelineAdditiveTwoSided != VK_NULL_HANDLE) vkDestroyPipeline(m_device, m_importedStaticPipelineAdditiveTwoSided, nullptr);
     m_importedStaticPipelineAdditiveTwoSided = std::exchange(importedStaticPipelineAdditiveTwoSided, VK_NULL_HANDLE);
     m_importedStaticPipelineTwoSided = importedStaticPipelineTwoSided;
+    m_importedStaticReflectionPipeline = std::exchange(importedStaticReflectionPipeline, VK_NULL_HANDLE);
     m_importedStaticReflectionPipelineTwoSided = importedStaticReflectionPipelineTwoSided;
     m_importedStaticPipelineRt = importedStaticPipelineRt;
     m_skyCloudPipeline = skyCloudPipeline;

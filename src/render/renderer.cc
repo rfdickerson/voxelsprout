@@ -255,6 +255,9 @@ FramePacingStats Renderer::framePacingStats() const {
 
 std::uint64_t Renderer::benchmarkGpuSampleSerial() const { return m_backend->benchmarkGpuSampleSerial(); }
 std::uint64_t Renderer::benchmarkGpuSubmissionId() const { return m_backend->benchmarkGpuSubmissionId(); }
+GpuPassTimings Renderer::benchmarkGpuPassTimings() const { return m_backend->benchmarkGpuPassTimings(); }
+bool Renderer::importedGiPreparationReady() const { return m_backend->importedGiPreparationReady(); }
+float Renderer::benchmarkGiOccupancyPublishMs() const { return m_backend->benchmarkGiOccupancyPublishMs(); }
 float Renderer::benchmarkGpuFrameMs() const { return m_backend->benchmarkGpuFrameMs(); }
 std::uint32_t Renderer::benchmarkDrawCalls() const { return m_backend->benchmarkDrawCalls(); }
 std::uint32_t Renderer::benchmarkWaterDrawCalls() const { return m_backend->benchmarkWaterDrawCalls(); }

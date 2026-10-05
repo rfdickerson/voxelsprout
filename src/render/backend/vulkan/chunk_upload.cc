@@ -411,6 +411,8 @@ void RendererBackend::clearGpuScene() {
     m_visibleImportedNearTerrainDrawCount = 0;
     m_visibleImportedShadowTerrainDrawCounts.fill(0u);
     m_importedGiTriangles.clear();
+    m_importedGiTriangleCount = 0;
+    ++m_voxelGiWorldVersion;
     m_voxelGiWorldDirty = true;
     m_voxelGiHasPreviousFrameState = false;
     m_screenSpaceGiHistoryValid = false;
@@ -922,7 +924,11 @@ void RendererBackend::removeImportedSceneChunk(std::size_t chunkIndex) {
     }
 
     const auto removedGi = std::erase_if(m_importedGiTriangles,
-        [chunkIndex](const ImportedGiTriangle& triangle) { return triangle.chunkIndex == chunkIndex; });
+        [&](const auto& block) {
+            if (block->front().chunkIndex != chunkIndex) return false;
+            m_importedGiTriangleCount -= block->size();
+            return true;
+        });
     if (removedGi) {
         m_voxelGiWorldDirty = true;
         m_voxelGiHasPreviousFrameState = false;
@@ -2993,13 +2999,16 @@ bool RendererBackend::uploadImportedSceneInternal(
         computeImportedDrawBounds(uploadScene.packedVertices, uploadScene.packedIndices, staticDraws);
     if (!appendChunk) {
         m_importedGiTriangles.clear();
+        m_importedGiTriangleCount = 0;
+        ++m_voxelGiWorldVersion;
     }
     if (importedSceneIsInterior || m_importedExteriorLighting.worldSpaceGi) {
+        std::vector<ImportedGiTriangle> triangles;
         // Bounded by the resident imported geometry; eviction removes these
         // triangles alongside its GPU draw ranges. Never silently truncate walls.
         const std::size_t kImportedGiTriangleLimit =
-            m_importedGiTriangles.size() + uploadScene.packedIndices.size() / 3u;
-        m_importedGiTriangles.reserve(
+            uploadScene.packedIndices.size() / 3u;
+        triangles.reserve(
             std::min<std::size_t>(uploadScene.packedIndices.size() / 3u, kImportedGiTriangleLimit));
         for (const odai::importer::ImportedScenePackedDraw& draw : allDraws) {
             const std::size_t indexEnd =
@@ -3020,7 +3029,7 @@ bool RendererBackend::uploadImportedSceneInternal(
                 const odai::importer::ImportedScenePackedVertex& v0 = uploadScene.packedVertices[i0];
                 const odai::importer::ImportedScenePackedVertex& v1 = uploadScene.packedVertices[i1];
                 const odai::importer::ImportedScenePackedVertex& v2 = uploadScene.packedVertices[i2];
-                if (m_importedGiTriangles.size() >= kImportedGiTriangleLimit) break;
+                if (triangles.size() >= kImportedGiTriangleLimit) break;
                 // Transparent effects must not become opaque GI blockers.
                 if ((v0.flags & (odai::importer::kImportedSceneMaterialFlagAlphaBlend |
                                  odai::importer::kImportedSceneMaterialFlagAlphaTest)) != 0u) continue;
@@ -3035,14 +3044,19 @@ bool RendererBackend::uploadImportedSceneInternal(
                 triangle.albedo[0] = (c0[0] + c1[0] + c2[0]) * (1.0f / 3.0f);
                 triangle.albedo[1] = (c0[1] + c1[1] + c2[1]) * (1.0f / 3.0f);
                 triangle.albedo[2] = (c0[2] + c1[2] + c2[2]) * (1.0f / 3.0f);
-                m_importedGiTriangles.push_back(triangle);
-                if (m_importedGiTriangles.size() >= kImportedGiTriangleLimit) {
+                triangles.push_back(triangle);
+                if (triangles.size() >= kImportedGiTriangleLimit) {
                     break;
                 }
             }
-            if (m_importedGiTriangles.size() >= kImportedGiTriangleLimit) {
+            if (triangles.size() >= kImportedGiTriangleLimit) {
                 break;
             }
+        }
+        if (!triangles.empty()) {
+            m_importedGiTriangleCount += triangles.size();
+            m_importedGiTriangles.push_back(
+                std::make_shared<const std::vector<ImportedGiTriangle>>(std::move(triangles)));
         }
     }
     ImportedDrawBounds waterBounds{};
@@ -3150,14 +3164,14 @@ bool RendererBackend::uploadImportedSceneInternal(
     if (!m_importedGiTriangles.empty()) {
         m_debugImportedGiTriangleCount = static_cast<std::uint32_t>(
             std::min<std::size_t>(
-                m_importedGiTriangles.size(),
+                m_importedGiTriangleCount,
                 static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max())));
         m_voxelGiWorldDirty = true;
         ++m_voxelGiWorldVersion;
         m_voxelGiOccupancyFullRebuildInProgress = true;
         m_voxelGiOccupancyFullRebuildNeedsClear = true;
         VOX_LOGI("render") << "imported GI source triangles="
-                           << m_importedGiTriangles.size();
+                           << m_importedGiTriangleCount;
     }
     if (m_importedWaterIndexCount > 0) {
         VOX_LOGI("render") << "imported water geometry uploaded (vertices=" << waterVertices.size()
