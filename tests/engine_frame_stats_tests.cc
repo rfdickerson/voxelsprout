@@ -1,6 +1,7 @@
 #include "engine/game_frame_stats.h"
 #include "engine/benchmark_preload.h"
 #include "engine/frame_timing_csv.h"
+#include "engine/frame_deadline.h"
 
 #include <cmath>
 #include <cstddef>
@@ -20,6 +21,26 @@ void expectTrue(bool condition, const char* message) {
         ++g_failures;
         std::cerr << "[engine frame stats test] FAILED: " << message << "\n";
     }
+}
+
+void testFrameDeadline() {
+    using odai::engine::FrameDeadline;
+    FrameDeadline disabled(0, 100);
+    expectTrue(!disabled.enabled(), "zero FPS leaves capacity runs uncapped");
+    FrameDeadline invalid(std::nan(""), 100);
+    expectTrue(!invalid.enabled(), "nonfinite FPS disables pacing");
+    FrameDeadline deadline(90, 1000);
+    expectTrue(deadline.advance() == 12111, "90 Hz advances by an integer microsecond period");
+    deadline.bound(12180); // Sleep overshoot does not shift the schedule.
+    expectTrue(deadline.advance() == 23222, "sleep overshoot preserves the accumulated deadline");
+    deadline.bound(24000); // A slightly late frame does not incur another full wait.
+    expectTrue(deadline.advance() == 34333, "late frames retain the schedule");
+    deadline.bound(200000); // Long pause: at most one interval of debt.
+    expectTrue(deadline.targetUs() == 188889, "long stalls bound catch-up debt");
+    expectTrue(deadline.advance() == 200000, "first post-stall frame has no extra delay");
+    expectTrue(deadline.advance() == 211111, "normal pacing resumes immediately after catch-up");
+    deadline.bound(100000);
+    expectTrue(deadline.targetUs() == 111111, "future schedule is also bounded by one interval");
 }
 
 using odai::engine::GameFrameProfiler;
@@ -158,6 +179,9 @@ void testCsvAttribution() {
     tickStall.tick.scheduleResolveMs = 4;
     tickStall.tick.scheduleReservationChecks = 12000;
     tickStall.tick.activationInstances = 250;
+    tickStall.maxFps = 90;
+    tickStall.pacingWaitMs = 2;
+    tickStall.pacingLateMs = 0.07;
     tickStall.tick.streamerRendererRemoveMs = 3;
     tickStall.tick.evictionCollisionMs = 2;
     tickStall.renderAttempted = tickStall.presentAccepted = true;
@@ -244,6 +268,9 @@ void testCsvAttribution() {
                rows[0]["publication_slice_overruns"] == "1", "publication overrun belongs to original CPU frame");
     expectTrue(rows[1]["publication_version"].empty() && rows[1]["publication_consumed_ms"].empty(),
                "unavailable publication telemetry is not repeated or zero-filled");
+    expectTrue(rows[0]["pacing_version"] == "1" && rows[0]["max_fps"] == "90" &&
+               rows[0]["pacing_wait_ms"] == "2" && rows[0]["pacing_late_ms"] == "0.07",
+               "pacing waits retain original frame attribution outside CPU work");
     expectTrue(rows[0]["activation_version"] == "1" &&
                rows[0]["schedule_resolve_ms"] == "4" &&
                rows[0]["schedule_reservation_checks"] == "12000" &&
@@ -293,6 +320,7 @@ int main() {
     testFpsDerivesFromTheFrameChannel();
     testCsvAttribution();
     testBenchmarkPreload();
+    testFrameDeadline();
 
     if (g_failures != 0) {
         std::cerr << "[engine frame stats test] " << g_failures << " failure(s)\n";

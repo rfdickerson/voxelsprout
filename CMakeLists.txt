@@ -590,7 +590,7 @@ if(ODAI_BUILD_RUNTIME)
         src/games/bethesda/bethesda_collision.cc src/bethesda/navigation_world.cc
         src/games/bethesda/audio_decode.cc src/games/bethesda/newvegas_victor.cc
         src/games/bethesda/bethesda_actors.cc src/import/bethesda/cell_streamer.cc
-        src/engine/game_app.cc)
+        src/engine/game_app.cc src/engine/x11_presentation_feedback.cc)
     target_include_directories(odai PRIVATE src ${Stb_INCLUDE_DIR})
     target_include_directories(odai SYSTEM BEFORE PRIVATE ${Vulkan_INCLUDE_DIRS})
     target_compile_definitions(odai PRIVATE ODAI_HAS_GLFW=1

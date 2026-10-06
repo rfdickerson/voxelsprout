@@ -11,8 +11,9 @@ namespace odai::render {
 constexpr std::uint32_t chooseSwapchainImageCount(std::uint32_t minimum,
                                                  std::uint32_t maximum,
                                                  std::uint32_t gpuFrameSlots,
-                                                 bool mailbox) {
-    const auto desired = std::max(minimum, gpuFrameSlots + (mailbox ? 2u : 0u));
+                                                 bool mailbox,
+                                                 std::uint32_t requested = 0) {
+    const auto desired = std::max({minimum, requested, gpuFrameSlots + (mailbox ? 2u : 0u)});
     return maximum ? std::min(desired, maximum) : desired;
 }
 

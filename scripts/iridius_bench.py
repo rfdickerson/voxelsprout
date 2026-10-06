@@ -239,6 +239,69 @@ def summarize_timing(rows):
     return result
 
 
+def summarize_present_feedback(path, frame_csv, first_frame, count):
+    with path.open(newline='') as stream:
+        events = [row for row in csv.DictReader(stream) if row['kind'] == '0']
+    with frame_csv.open(newline='') as stream:
+        frames = list(csv.DictReader(stream))
+    # Mesa X Present serials are independent of GPU submission IDs. Map their
+    # origin-one sequence to accepted presents, including the warm-up prefix.
+    if not events or min(int(row['serial']) for row in events) != 1 or not frames or int(frames[0]['frame']) != 0:
+        raise ValueError('cannot establish X Present serial origin')
+    by_serial = {}
+    for row in events:
+        serial = int(row['serial'])
+        mode, ust, msc = int(row['mode']), int(row['ust_us']), int(row['msc'])
+        if serial < 1 or mode not in (0, 1, 2, 3) or ust < 0 or msc < 0 or serial in by_serial:
+            raise ValueError('invalid or duplicate X Present event')
+        by_serial[serial] = row
+    serial = 0
+    selected = []
+    expected = 0
+    for row in frames:
+        if row['present_accepted'] == '1':
+            serial += 1
+            if first_frame <= int(row['frame']) < first_frame + count:
+                expected += 1
+                if serial in by_serial:
+                    selected.append(by_serial[serial])
+    displayed = [row for row in selected if row['mode'] != '2']
+    times = [int(row['ust_us']) for row in displayed]
+    if len(times) < 2 or any(value <= 0 for value in times) or times != sorted(times):
+        raise ValueError('missing or nonmonotonic X Present timestamps')
+    intervals = [(after - before) / 1000 for before, after in zip(times, times[1:])]
+    distinct = sorted(set(times))
+    distinct_intervals = [(after - before) / 1000 for before, after in zip(distinct, distinct[1:])]
+    if not distinct_intervals:
+        raise ValueError('X Present timestamps never advanced')
+    result = {'version': 1, 'source': 'XPresentUSTMSC', 'expected_presents': expected,
+              'captured_presents': len(selected), 'complete_coverage': expected == count == len(selected),
+              'skipped_presents': len(selected) - len(displayed),
+              'duplicate_timestamps': len(times) - len(distinct),
+              'modes': {str(mode): sum(int(row['mode']) == mode for row in selected) for mode in range(4)},
+              'completion_interval_ms': distribution(intervals),
+              'distinct_presentation_interval_ms': distribution(distinct_intervals)}
+    result['distinct_presentation_interval_ms']['long_frames'] = sum(value > 16.67 for value in distinct_intervals)
+    return result
+
+
+def validate_display_90hz(result):
+    runs = result.get('presentation_feedback_runs', [])
+    if len(runs) != 3 or any(run is None for run in runs):
+        return ['display gate requires three native presentation feedback captures']
+    failures = []
+    for index, run in enumerate(runs):
+        if run.get('version') != 1 or run.get('source') != 'XPresentUSTMSC' or not run.get('complete_coverage'):
+            failures.append(f'display run {index}: incomplete native feedback coverage')
+        for name in ('skipped_presents', 'duplicate_timestamps'):
+            if run.get(name, 0):
+                failures.append(f'display run {index}: {name}={run[name]}')
+        timing = {'frame_interval_ms': run['distinct_presentation_interval_ms']}
+        failures.extend(f'display run {index}: {failure}' for failure in
+                        _validate_frame_pacing({'summary': timing}, 90))
+    return failures
+
+
 def summarize_allocations(rows):
     return percentile([float(r['allocations']) for r in rows], .95)
 
@@ -249,6 +312,14 @@ def digest(path):
         for chunk in iter(lambda: stream.read(1 << 20), b''):
             result.update(chunk)
     return result.hexdigest()
+
+
+def optimized_build_configuration(binary):
+    cache = (binary.parent / 'CMakeCache.txt').read_text()
+    match = re.search(r'^CMAKE_BUILD_TYPE:STRING=(.+)$', cache, re.MULTILINE)
+    if not match or match.group(1) not in ('RelWithDebInfo', 'Release'):
+        raise ValueError('performance measurements require an optimized CMake build')
+    return match.group(1)
 
 
 def power_configuration(sysfs=Path('/sys')):
@@ -275,7 +346,36 @@ def power_configuration(sysfs=Path('/sys')):
     }
 
 
-def hardware(log, extent=EXTENT, power_policy=None):
+def parse_display_configuration(text):
+    monitors = {}
+    monitor = None
+    expecting_mode = False
+    for line in text.splitlines():
+        name = re.search(r'Monitor (\S+) \(', line)
+        if name:
+            monitor = name.group(1)
+        if 'Current mode' in line:
+            expecting_mode = True
+        elif expecting_mode:
+            mode = re.search(r'(\d+x\d+@[\d.]+)(\+vrr)?', line)
+            if monitor and mode:
+                monitors[monitor] = {'mode': mode.group(1), 'variable_refresh_mode': bool(mode.group(2))}
+            expecting_mode = False
+    return {'source': 'gdctl', 'monitors': monitors} if monitors else None
+
+
+def display_configuration():
+    # Capture compositor VRR policy separately from GLFW's window feedback.
+    # Availability is explicit; a variable mode does not prove this window uses VRR.
+    try:
+        result = subprocess.run(['gdctl', 'show'], capture_output=True, text=True,
+                                check=True, timeout=5, env=dict(os.environ, LC_ALL='C'))
+        return parse_display_configuration(result.stdout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def hardware(log, extent=EXTENT, power_policy=None, display_policy=None):
     cpuinfo = Path('/proc/cpuinfo').read_text()
     cpu = re.search(r'^model name\s*:\s*(.+)$', cpuinfo, re.MULTILINE)
     gpu = re.search(r'selected GPU:\s*(.+)', log)
@@ -287,7 +387,8 @@ def hardware(log, extent=EXTENT, power_policy=None):
         raise ValueError(f'benchmark framebuffer is not {extent}')
     identity = {'cpu': cpu.group(1).strip(), 'gpu': gpu.group(1).strip(),
                 'extent': extent, 'present_mode': swapchain.group(2),
-                'power_policy': power_configuration() if power_policy is None else power_policy}
+                'power_policy': power_configuration() if power_policy is None else power_policy,
+                'display_configuration': display_policy}
     # New runtime logs fingerprint the presentation environment too. Missing
     # window-output/VRR feedback remains explicitly unavailable in the log.
     environment_line = re.search(r'presentation environment: (.+)', log)
@@ -318,7 +419,47 @@ def validate_budget(result, budget):
     return failures
 
 
+def validate_90hz(result):
+    failures = _validate_frame_pacing(result, 90)
+    if result.get('frame_pacing', {}).get('max_fps', 0) != 0:
+        failures.append('PERF-001 capacity gate requires an uncapped run; evaluate paced cadence separately')
+    if 'hardware' in result:
+        host = result['hardware']
+        power = host.get('power_policy', {})
+        policies = power.get('cpu_policies', {})
+        if ('Intel(R) Core(TM) Ultra 7 258V' not in host.get('cpu', '') or
+                'vendorId=32902' not in host.get('gpu', '') or
+                'deviceId=25760' not in host.get('gpu', '')):
+            failures.append('PERF-001 requires the Intel 258V/LNL reference host')
+        if (power.get('platform_profile') != 'performance' or
+                '1' not in power.get('mains_online', {}).values() or not policies or
+                any(policy.get('governor') != 'performance' or
+                    policy.get('energy_performance_preference') != 'performance'
+                    for policy in policies.values())):
+            failures.append('PERF-001 requires AC power and performance platform/CPU policy')
+        if (result.get('warmup_frames') != 240 or result.get('measured_frames') != 1200 or
+                result.get('timing_schema_version') != 3 or
+                result.get('build_configuration') not in ('RelWithDebInfo', 'Release')):
+            failures.append('PERF-001 requires optimized schema-3 runs with 240 warmup/1200 measured frames')
+        quality = result.get('render_quality', {})
+        if result['hardware'].get('extent') != '1920x1080' or quality.get('render_scale') != 1.0:
+            failures.append('PERF-001 requires native 1920x1080 rendering')
+        if (quality.get('preset_settings', {}).get('preset') != 'balanced' or
+                quality.get('preset_settings', {}).get('ODAI_TAA') != '1'):
+            failures.append('PERF-001 requires balanced quality with TAA enabled')
+        if result.get('resource_mode') != 'streaming' or result.get('scenario') != 'balmora':
+            failures.append('PERF-001 requires Balmora streaming traversal')
+        if 'timing_runs' not in result or result.get('repetitions', 3) != 3:
+            failures.append('PERF-001 requires three timing repetitions')
+    return failures
+
+
 def validate_120hz(result):
+    # Retain the historical gate for stretch-target comparisons.
+    return _validate_frame_pacing(result, 120)
+
+
+def _validate_frame_pacing(result, hz):
     presentation_failures = []
     if 'hardware' in result and result['hardware'].get('present_mode') != 'MAILBOX':
         presentation_failures.append('PERF-001 requires selected MAILBOX presentation')
@@ -327,9 +468,11 @@ def validate_120hz(result):
             raise ValueError('incomplete timing repetitions')
         return presentation_failures + [f'run {index}: {failure}'
                 for index, timing in enumerate(result['timing_runs'])
-                for failure in validate_120hz({'summary': timing})]
+                for failure in _validate_frame_pacing({'summary': timing}, hz)]
     intervals = result['summary']['frame_interval_ms']
-    limits = {'median': 8.33, 'p95': 8.33, 'p99': 10.0,
+    frame_budget = 1000.0 / 90 if hz == 90 else 8.33
+    limits = {'median': frame_budget, 'p95': frame_budget,
+              'p99': 13.0 if hz == 90 else 10.0,
               'max': 16.67, 'p99_minus_median': 3.0}
     if any(not math.isfinite(intervals[key]) or intervals[key] < 0
            for key in ('median', 'p95', 'p99', 'max', 'long_frames')):
@@ -345,18 +488,27 @@ def validate_120hz(result):
     return presentation_failures + failures
 
 
-def report_verdict(result, budget_path, target_120hz=False):
+def report_verdict(result, budget_path, target_120hz=False, target_90hz=False, target_display_90hz=False):
     budget = json.loads(budget_path.read_text())
     if budget['route_sha256'] != result['route_sha256']:
         raise ValueError('route changed since calibration')
     if result.get('resource_mode', 'streaming') != budget.get('resource_mode', 'streaming'):
         raise ValueError('resource mode changed since calibration')
+    if result.get('presentation_feedback_capture', False) != budget.get('presentation_feedback_capture', False):
+        raise ValueError('presentation feedback instrumentation changed since calibration')
+    uncapped = {'max_fps': 0, 'strategy': 'uncapped'}
+    if result.get('frame_pacing', uncapped) != budget.get('frame_pacing', uncapped):
+        raise ValueError('frame pacing changed since calibration')
     native_quality = {"render_scale": 1.0, "reflection_divisor": 2}
     if result.get("render_quality", native_quality) != budget.get("render_quality", native_quality):
         raise ValueError("render quality changed since calibration")
     failures = validate_budget(result, budget)
-    if target_120hz:
+    if target_90hz:
+        failures.extend(validate_90hz(result))
+    elif target_120hz:
         failures.extend(validate_120hz(result))
+    if target_display_90hz:
+        failures.extend(validate_display_90hz(result))
     if failures:
         print('PERFORMANCE: FAIL\n' + '\n'.join(failures), file=sys.stderr)
         return 3
@@ -373,7 +525,13 @@ def measurement_start(log_text, preload_route):
     return int(markers[0])
 
 
-def environment(csv_path, heap_path=None, interposer=None, extent=EXTENT, present_mode='immediate', present_completion=None, preload_route=False, reflection_material_culling=None, render_scale=1.0, reflection_divisor=None, quality=None):
+def environment(csv_path, heap_path=None, interposer=None, extent=EXTENT, present_mode='immediate', present_completion=None, preload_route=False, reflection_material_culling=None, render_scale=1.0, reflection_divisor=None, quality=None, max_fps=0, swapchain_images=0, wsi="automatic", fullscreen=False, present_feedback=False):
+    if wsi not in ("automatic", "wayland", "x11"):
+        raise ValueError("invalid window platform")
+    if not isinstance(swapchain_images, int) or not 0 <= swapchain_images <= 16:
+        raise ValueError("invalid swapchain image reserve")
+    if not math.isfinite(max_fps) or not (max_fps == 0 or 1 <= max_fps <= 1000):
+        raise ValueError("invalid maximum FPS")
     if reflection_divisor is None:
         reflection_divisor = 4 if quality in ('balanced', 'low') else 2
     if not math.isfinite(render_scale) or not 0.3 <= render_scale <= 1.0 or reflection_divisor not in (1, 2, 3, 4):
@@ -383,13 +541,15 @@ def environment(csv_path, heap_path=None, interposer=None, extent=EXTENT, presen
     env = {k: v for k, v in os.environ.items() if not k.startswith(('ODAI_', 'VK_LAYER')) and k != 'VK_INSTANCE_LAYERS'}
     if quality is not None:
         env['ODAI_QUALITY'] = quality
-    env.update({'ODAI_WINDOW_SIZE': extent, 'ODAI_WINDOW_HIDPI': '0',
+    env.update({'ODAI_FULLSCREEN': '1' if fullscreen else '0', 'ODAI_WSI': wsi, 'ODAI_SWAPCHAIN_IMAGES': str(swapchain_images), 'ODAI_MAX_FPS': format(max_fps, 'g'), 'ODAI_WINDOW_SIZE': extent, 'ODAI_WINDOW_HIDPI': '0',
                 'ODAI_RENDER_SIZE': extent, 'ODAI_RENDER_SCALE': format(render_scale, 'g'),
                 'ODAI_WATER_REFLECTION_DIVISOR': str(reflection_divisor),
                 'ODAI_PRESENT_MODE': present_mode, 'ODAI_FNV_NOHUD': '1',
                 'ODAI_TOUR_FIXED_DT': '1', 'ODAI_TOUR_WARMUP_FRAMES': str(WARMUP),
                 'ODAI_TOUR_STREAMING': '1', 'ODAI_BENCHMARK_CSV': '1',
                 'ODAI_FRAME_STATS_CSV': str(csv_path)})
+    if present_feedback:
+        env['ODAI_PRESENT_FEEDBACK_CSV'] = str(Path(csv_path).with_name('presentation.csv'))
     if preload_route:
         env['ODAI_BENCHMARK_PRELOAD'] = '1'
         env.pop('ODAI_TOUR_STREAMING')
@@ -413,7 +573,28 @@ def runtime_quality_settings(log_text, requested=None):
     return settings
 
 
-def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, present_mode='immediate', present_completion=None, preload_route=False, reflection_material_culling=None, keep_endpoint=False, render_scale=1.0, reflection_divisor=None, quality=None):
+def summarize_pacing(rows, max_fps):
+    if not rows or any(row.get('pacing_version') != '1' or
+                       float(row.get('max_fps', 'nan')) != max_fps for row in rows):
+        raise ValueError('runtime did not apply the requested maximum FPS')
+    result = {}
+    for name in ('pacing_wait_ms', 'pacing_late_ms'):
+        values = [float(row[name]) for row in rows]
+        if any(not math.isfinite(value) or value < 0 for value in values):
+            raise ValueError('invalid pacing telemetry')
+        if max_fps == 0 and any(values):
+            raise ValueError('uncapped run recorded a pacing wait or deadline')
+        result[name] = distribution(values)
+    return result
+
+
+def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, present_mode='immediate', present_completion=None, preload_route=False, reflection_material_culling=None, keep_endpoint=False, render_scale=1.0, reflection_divisor=None, quality=None, max_fps=0, swapchain_images=0, wsi="automatic", fullscreen=False, present_feedback=False):
+    if wsi not in ("automatic", "wayland", "x11"):
+        raise ValueError("invalid window platform")
+    if not isinstance(swapchain_images, int) or not 0 <= swapchain_images <= 16:
+        raise ValueError("invalid swapchain image reserve")
+    if not math.isfinite(max_fps) or not (max_fps == 0 or 1 <= max_fps <= 1000):
+        raise ValueError("invalid maximum FPS")
     if reflection_divisor is None:
         reflection_divisor = 4 if quality in ('balanced', 'low') else 2
     csv_path = out / 'frames.csv'
@@ -421,7 +602,7 @@ def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, pr
     interposer = binary.parent / 'libodai_bench_heap.so'
     if allocation and not interposer.is_file():
         raise ValueError(f'missing allocation interposer: {interposer}')
-    env = environment(csv_path, heap_path, interposer, extent, present_mode, present_completion, preload_route, reflection_material_culling, render_scale, reflection_divisor, quality)
+    env = environment(csv_path, heap_path, interposer, extent, present_mode, present_completion, preload_route, reflection_material_culling, render_scale, reflection_divisor, quality, max_fps, swapchain_images, wsi, fullscreen, present_feedback)
     command = [str(binary), '--stream', str(data), '--plugin', 'Morrowind.esm',
                '--worldspace', 'Vvardenfell', '--no-resume',
                '--tour-file', str(route), '--flythrough', str(FRAMES / 60),
@@ -430,6 +611,7 @@ def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, pr
                '--screenshot', str(out / 'endpoint.ppm'), str(WARMUP + FRAMES + 4)]
     out.mkdir(parents=True, exist_ok=True)
     power_before = power_configuration()
+    display_before = display_configuration()
     with (out / 'runtime.log').open('w') as log:
         proc = subprocess.Popen(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
         started = time.monotonic()
@@ -448,9 +630,13 @@ def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, pr
         raise RuntimeError(f'odai exited {proc.returncode}; see {out / "runtime.log"}')
     if power_configuration() != power_before:
         raise ValueError(f'power policy changed during benchmark; see {out}')
+    if display_configuration() != display_before:
+        raise ValueError(f'display mode or VRR configuration changed during benchmark; see {out}')
     screenshot = out / 'endpoint.ppm'
     if not screenshot.is_file() or not screenshot.open('rb').readline().startswith(b'P6'):
         raise ValueError('runtime did not reach the benchmark endpoint')
+    if wsi != 'automatic' and f'presentation environment: wsi={wsi},' not in log_text:
+        raise ValueError('runtime did not apply the requested window platform')
     quality_settings = runtime_quality_settings(log_text, quality)
     if not keep_endpoint:
         screenshot.unlink()
@@ -460,9 +646,10 @@ def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, pr
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    record = {'peak_rss_mb': usage.ru_maxrss / 1024, 'hardware': hardware(log_text, extent, power_before),
+    record = {'peak_rss_mb': usage.ru_maxrss / 1024, 'hardware': hardware(log_text, extent, power_before, display_before),
               'command': command, 'allocation_instrumented': allocation,
               'resource_mode': 'preloaded' if preload_route else 'streaming',
+              'frame_pacing': {'max_fps': max_fps, 'strategy': 'deadline' if max_fps else 'uncapped'},
               'render_quality': {'render_scale': render_scale, 'reflection_divisor': reflection_divisor},
               'render_metadata': [line.split('] ', 1)[-1] for line in log_text.splitlines()
                   if 'upscaler:' in line or 'water planar reflection target:' in line],
@@ -472,6 +659,11 @@ def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, pr
                   if any(marker in line for marker in ('presentation environment:',
                       'presentation monitor:', 'presentation surface:',
                       'presentation completion:', 'swapchain ready:'))]}
+    record['pacing'] = summarize_pacing(rows, max_fps)
+    record['presentation_feedback_capture'] = bool(env.get('ODAI_PRESENT_FEEDBACK_CSV'))
+    if record['presentation_feedback_capture']:
+        record['presentation_feedback'] = summarize_present_feedback(
+            Path(env['ODAI_PRESENT_FEEDBACK_CSV']), csv_path, first_frame, FRAMES)
     if quality_settings:
         record['render_quality']['preset_settings'] = quality_settings
     if allocation:
@@ -545,6 +737,12 @@ def main():
     parser.add_argument('--extent', choices=['768x432', '1920x1080'], default=EXTENT,
                         help='fixed native framebuffer extent (1080p needs its own budget)')
     parser.add_argument('--render-scale', type=float, default=1.0, help='internal scene scale; output extent stays unchanged')
+    parser.add_argument('--present-feedback', action='store_true', help='capture X Present UST/MSC separately from CPU intervals (X11 only)')
+    parser.add_argument('--target-display-90hz', action='store_true', help='enforce the separate native presentation cadence gate')
+    parser.add_argument('--fullscreen', action='store_true', help='fullscreen output association for presentation diagnostics; requires separate calibration')
+    parser.add_argument('--wsi', choices=['automatic', 'wayland', 'x11'], default='automatic', help='GLFW window platform; actual WSI is fingerprinted')
+    parser.add_argument('--swapchain-images', type=int, choices=range(17), default=0, help='minimum desired swapchain images, bounded by surface policy; 0 uses default')
+    parser.add_argument('--max-fps', type=float, default=0, help='deadline FPS limit; 0 measures uncapped capacity (default)')
     parser.add_argument('--quality', choices=['high', 'balanced', 'low'], help='native scene quality preset; lighting/reflection settings are fingerprinted')
     parser.add_argument('--reflection-divisor', type=int, choices=[1, 2, 3, 4], default=None, help='reflection extent divisor relative to internal scene')
     parser.add_argument('--present-mode', choices=['immediate', 'mailbox', 'fifo', 'fifo_relaxed'],
@@ -556,10 +754,16 @@ def main():
     parser.add_argument('--data', type=Path, default=Path.home() / '.local/share/Steam/steamapps/common/Morrowind/Data Files')
     parser.add_argument('--binary', type=Path, default=ROOT / 'build-linux-relwithdebinfo/odai')
     parser.add_argument('--output', type=Path)
-    parser.add_argument('--budget', type=Path, default=BUDGET)
+    parser.add_argument('--budget', type=Path, help='calibrated budget; defaults to the selected milestone budget')
     parser.add_argument('--report', type=Path, help='check a saved report without rerunning the engine')
-    parser.add_argument('--target-120hz', action='store_true', help='also enforce PERF-001 frame pacing limits')
+    pacing = parser.add_mutually_exclusive_group()
+    pacing.add_argument('--target-90hz', action='store_true', help='enforce the PERF-001 90 Hz milestone')
+    pacing.add_argument('--target-120hz', action='store_true', help='enforce the historical 120 Hz stretch gate')
     args = parser.parse_args()
+    if args.budget is None:
+        args.budget = ROOT / 'benchmarks/balmora-90hz.json' if args.target_90hz else BUDGET
+    if not math.isfinite(args.max_fps) or not (args.max_fps == 0 or 1 <= args.max_fps <= 1000):
+        parser.error('--max-fps must be 0 or between 1 and 1000')
     if args.reflection_divisor is None:
         args.reflection_divisor = 4 if args.quality in ('balanced', 'low') else 2
     if args.report:
@@ -567,7 +771,7 @@ def main():
             result = json.loads(args.report.read_text())
             if result['scenario'] != args.scenario:
                 raise ValueError('report scenario mismatch')
-            return report_verdict(result, args.budget, args.target_120hz)
+            return report_verdict(result, args.budget, args.target_120hz, args.target_90hz, args.target_display_90hz)
         except (OSError, ValueError, KeyError) as exc:
             print(f'PERFORMANCE: UNCALIBRATED/INVALID: {exc}', file=sys.stderr)
             return 2
@@ -578,16 +782,18 @@ def main():
     data = args.data.resolve()
     if not binary.is_file() or not (data / 'Morrowind.esm').is_file():
         parser.error('optimized odai binary or local Morrowind.esm is missing')
-    if 'relwithdebinfo' not in str(binary.parent).lower() and 'release' not in str(binary.parent).lower():
-        parser.error('performance measurements require an optimized build')
+    try:
+        build_configuration = optimized_build_configuration(binary)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     destination = args.output or Path(tempfile.mkdtemp(prefix='iridius-bench-balmora-'))
     destination.mkdir(parents=True, exist_ok=True)
     print(f'benchmark evidence: {destination}', flush=True)
     present_completion = None if args.present_completion == 'automatic' else args.present_completion == 'enabled'
     reflection_material_culling = None if args.reflection_material_culling == 'automatic' else args.reflection_material_culling == 'enabled'
     try:
-        timings = [run_once(binary, data, destination / f'timing-{n}', extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion, preload_route=args.resource_mode == 'preloaded', reflection_material_culling=reflection_material_culling, render_scale=args.render_scale, reflection_divisor=args.reflection_divisor, quality=args.quality) for n in range(3)]
-        allocations = [run_once(binary, data, destination / f'allocations-{n}', True, extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion, preload_route=args.resource_mode == 'preloaded', reflection_material_culling=reflection_material_culling, render_scale=args.render_scale, reflection_divisor=args.reflection_divisor, quality=args.quality) for n in range(3)]
+        timings = [run_once(binary, data, destination / f'timing-{n}', extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion, preload_route=args.resource_mode == 'preloaded', reflection_material_culling=reflection_material_culling, render_scale=args.render_scale, reflection_divisor=args.reflection_divisor, quality=args.quality, max_fps=args.max_fps, swapchain_images=args.swapchain_images, wsi=args.wsi, fullscreen=args.fullscreen, present_feedback=args.present_feedback) for n in range(3)]
+        allocations = [run_once(binary, data, destination / f'allocations-{n}', True, extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion, preload_route=args.resource_mode == 'preloaded', reflection_material_culling=reflection_material_culling, render_scale=args.render_scale, reflection_divisor=args.reflection_divisor, quality=args.quality, max_fps=args.max_fps, swapchain_images=args.swapchain_images, wsi=args.wsi, fullscreen=args.fullscreen, present_feedback=args.present_feedback) for n in range(3)]
         fingerprints = [run['hardware'] for run in timings + allocations]
         if any(item != fingerprints[0] for item in fingerprints):
             raise ValueError('hardware changed between runs')
@@ -596,13 +802,17 @@ def main():
         metrics, summary = aggregate(timings, allocations)
         result = {'scenario': args.scenario, 'resource_mode': args.resource_mode,
                   'reflection_material_culling': args.reflection_material_culling,
+                  'presentation_feedback_capture': timings[0].get('presentation_feedback_capture', False),
+                  'presentation_feedback_runs': [run.get('presentation_feedback') for run in timings],
+                  'frame_pacing': timings[0]['frame_pacing'],
+                  'pacing_runs': [run['pacing'] for run in timings],
                   'render_quality': timings[0]['render_quality'],
                   'render_metadata': [run['render_metadata'] for run in timings],
                   'preparation_frames': [run['preparation_frames'] for run in timings],
                   'first_measured_frames': [run['first_measured_frame'] for run in timings],
                   'hardware': fingerprints[0],
                   'route_sha256': digest(route), 'binary_sha256': digest(binary),
-                  'build_configuration': 'RelWithDebInfo',
+                  'build_configuration': build_configuration,
                   'warmup_frames': WARMUP, 'measured_frames': FRAMES,
                   'repetitions': 3, 'timing_schema_version': 3,
                   'metrics': metrics, 'summary': summary,
@@ -611,16 +821,22 @@ def main():
         (destination / 'report.json').write_text(json.dumps(result, indent=2) + '\n')
         print(json.dumps(summary, indent=2))
         if args.calibrate:
+            failures = validate_90hz(result) if args.target_90hz else validate_120hz(result) if args.target_120hz else []
+            if args.target_display_90hz:
+                failures.extend(validate_display_90hz(result))
+            if failures:
+                print('PERFORMANCE: FAIL — refusing to calibrate a failed target\n' + '\n'.join(failures), file=sys.stderr)
+                return 3
             factors = {'cpu_p95_ms': 1.25, 'gpu_p95_ms': 1.25,
                        'interval_p95_ms': 1.25, 'memory_mb': 1.15,
                        'allocations_per_frame': 1.25}
-            budget = {'render_quality': result['render_quality'], 'scenario': args.scenario, 'resource_mode': args.resource_mode, 'hardware': fingerprints[0],
+            budget = {'presentation_feedback_capture': result['presentation_feedback_capture'], 'frame_pacing': result['frame_pacing'], 'render_quality': result['render_quality'], 'scenario': args.scenario, 'resource_mode': args.resource_mode, 'hardware': fingerprints[0],
                       'route_sha256': result['route_sha256'], 'baseline': metrics,
                       'limits': {key: round(value * factors[key], 3) for key, value in metrics.items()}}
             args.budget.write_text(json.dumps(budget, indent=2) + '\n')
             print(f'calibrated budget: {args.budget}')
             return 0
-        return report_verdict(result, args.budget, args.target_120hz)
+        return report_verdict(result, args.budget, args.target_120hz, args.target_90hz, args.target_display_90hz)
     except (OSError, ValueError, RuntimeError, TimeoutError, KeyError) as exc:
         print(f'PERFORMANCE: UNCALIBRATED/INVALID: {exc}', file=sys.stderr)
         return 2

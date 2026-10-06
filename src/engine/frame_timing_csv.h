@@ -25,6 +25,7 @@ struct FrameTimingSample {
     render::GpuPassTimings gpuPasses{};
     std::uint32_t queuedFrames = 0, drawCalls = 0;
     std::uint64_t triangles = 0;
+    double maxFps = 0, pacingWaitMs = 0, pacingLateMs = 0;
     TickTiming tick{};
     std::optional<core::PublicationBudgetStats> publication;
 };
@@ -58,7 +59,8 @@ public:
                 ",publication_slices,publication_deferred,publication_slice_overruns"
                 ",activation_version,schedule_gather_ms,schedule_resolve_ms,gameplay_index_ms"
                 ",gameplay_residency_ms,cell_doors_ms,schedule_candidate_checks"
-                ",schedule_reservation_checks,activation_instances";
+                ",schedule_reservation_checks,activation_instances"
+                ",pacing_version,max_fps,pacing_wait_ms,pacing_late_ms";
         }
         m_stream << '\n';
     }
@@ -122,7 +124,8 @@ private:
             m_stream << ",1," << s.tick.scheduleGatherMs << ',' << s.tick.scheduleResolveMs
                 << ',' << s.tick.gameplayIndexMs << ',' << s.tick.gameplayResidencyMs
                 << ',' << s.tick.cellDoorsMs << ',' << s.tick.scheduleCandidateChecks
-                << ',' << s.tick.scheduleReservationChecks << ',' << s.tick.activationInstances;
+                << ',' << s.tick.scheduleReservationChecks << ',' << s.tick.activationInstances
+                << ",1," << s.maxFps << ',' << s.pacingWaitMs << ',' << s.pacingLateMs;
         }
         m_stream << '\n';
         m_pending.reset();

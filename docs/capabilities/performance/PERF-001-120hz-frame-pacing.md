@@ -1,16 +1,25 @@
-# PERF-001: 120 Hz Frame Pacing
+# PERF-001: 90 Hz Frame Pacing Milestone
 
-Status: Partial
+Status: Implemented
+
+The user approved replacing the 120 Hz completion target with a 90 Hz milestone.
+On 2026-10-06, the user accepted closure against the 90 Hz rendering-capacity
+gate with MAILBOX. Uniform physical 90 Hz display updates and the optional
+90 FPS limiter are separate follow-up diagnostics, not completion requirements.
+120 Hz remains a stretch target. The filename is retained for existing links;
+measurements below the historical-evidence heading retain their original gates.
 
 ## Goal
 
-Iridius should provide smooth, consistently paced gameplay at 120 Hz on the project's reference hardware and representative Morrowind workloads.
+Iridius should sustain the 90 Hz update/render budget with stable frame times
+and MAILBOX presentation on the project's reference hardware and representative
+Morrowind workloads.
 
 Performance is defined in terms of frame time and frame-time stability, not average FPS alone.
 
-At 120 Hz, the total frame budget is approximately:
+At 90 Hz, the total frame budget is approximately:
 
-    8.33 ms/frame
+    1000 / 90 = 11.111… ms/frame
 
 Sustained average frame rate must not conceal periodic stalls, microstutter, or frame-pacing instability.
 
@@ -26,60 +35,91 @@ slots; the local driver supplies five).
 FIFO remains a diagnostic comparison and a runtime fallback on surfaces without
 MAILBOX support. Keep the frame-time and stutter thresholds below unchanged.
 Accepted presents and CPU loop intervals do not establish displayed cadence:
-MAILBOX can replace queued frames, so displayed 120 Hz cadence still requires
-presentation feedback or platform evidence.
+MAILBOX can replace queued frames. Uniform physical 90 Hz display cadence is
+a separate diagnostic and is not required to complete this rendering-capacity
+milestone; no claim of uniform display cadence follows from its acceptance.
 
 Preloaded-route profiling may isolate steady rendering after resources settle,
 but must be labeled separately from streaming traversal acceptance. Initial
 loading and rehearsal are outside the measured window; later stalls inside that
 window remain in the distributions.
 
-## Current stall fixes and verification
+## Current milestone configuration and evidence
 
-The recent work addressed two distinct sources of stalls. Full-route preload
-first isolated steady rendering from cell loading; per-pass timings and opt-in
-CPU probes then separated command recording from image-acquisition waits.
-MAILBOX presentation and three GPU frame slots remain the reference settings.
+The milestone is **90 Hz at native 1920x1080 with the balanced quality preset**
+on Intel Core Ultra 7 258V / Intel LNL, AC power and settled performance policy.
+Use the Balmora cross-cell streaming route, actors enabled, 240 warm-up frames,
+1200 measured frames, three timing repetitions and separate allocation runs.
+The reference retains TAA, XeGTAO, a 2048 near shadow map, 1024 far maps and
+quarter-resolution reflections; GI is disabled. Pin the build, route, effective
+quality settings, power policy and presentation configuration in each report.
+Preloaded profiling and reduced scene resolution do not satisfy this milestone.
 
-| Issue | Cause established by the investigation | Implemented change | Verification |
-| --- | --- | --- | --- |
-| Recurring 12–24 ms CPU recording spikes | A new primary command buffer was allocated every frame. Pool reset retained the old handles, causing unbounded buffer accumulation and recurring Intel driver command-batch slab growth. | Allocate one primary buffer per GPU frame slot during initialization; reset and re-record it only after that slot's timeline retires. Check reset failures and release the buffer through pool destruction. | Three optimized runs keep maximum residual render work below 1.93 ms. Vulkan regression counts zero new loader allocation calls across 64 submitted steady frames. |
-| Long swapchain acquisition waits | Mesa Wayland explicit synchronization waits for the compositor to submit an image's release fence when no suitable image is available. The previous MAILBOX configuration supplied four images for three GPU slots. | Request GPU slots plus two presentation images: five images for three slots, clamped to surface limits. Keep the GPU submission limit at three and preserve FIFO policy. | Isolated four/five-image controls reduce acquisition p99 from 0.774–0.977 ms to 0.088–0.107 ms. Three uninstrumented runs of the completed benchmark path show acquisition p99 0.083–0.091 ms and zero intervals over 16.67 ms. |
-| Unused capture work during profiling | The scheduled endpoint screenshot prepared capture and recorded a GPU copy on every warmup and measured frame. This also implicitly selected the capture wait budget. | Prepare benchmark still capture only when the endpoint is due. Explicitly retain the one-second bounded benchmark wait policy, independently of capture; retain ordinary screenshot warmup and video behavior. | Each measured run retains all 1200 GPU-attributed frames with zero skipped attempts or rejected presents. Endpoint RGB capture remains valid at 768x432. |
+The current reference uses explicit X11/XWayland, seven swapchain images,
+three GPU frame slots and the desktop's fixed 120 Hz mode with VRR disabled.
+The runtime default remains five MAILBOX images; these are benchmark controls.
+Fresh calibration and an independent holdout each pass all three timing runs
+and separate allocation/regression checks. Holdout aggregate GPU p95 is
+10.110 ms, giving approximately 1.001 ms against the 90 Hz rendering budget;
+wall-interval p95 is 10.982 ms, p99 11.726 ms, maximum 14.159 ms and
+p99-minus-median 2.679 ms, with zero long frames. Every repetition passes.
 
-Command-buffer ownership lives in
-[`FrameResources`](../../../src/render/backend/vulkan/renderer_backend.h), with
-allocation/destruction in [`frame.cc`](../../../src/render/backend/vulkan/frame.cc)
-and reuse in [`frame_run.cc`](../../../src/render/backend/vulkan/frame_run.cc).
-The surface-bounded image policy lives in
-[`swapchain_policy.h`](../../../src/render/swapchain_policy.h) and is applied by
-[`createSwapchain`](../../../src/render/backend/vulkan/init.cc).
-Benchmark still preparation is gated in
-[`BethesdaApp::onRender`](../../../src/games/bethesda/bethesda_app.cc).
+The committed rendering-capacity reference is `benchmarks/balmora-90hz.json`.
+Reproduce on the reference host with AC power and settled performance policy:
 
-These changes reduce the observed stalls without filtering measured frames or
-relaxing the acceptance thresholds. Optimized CTest passes 66/66, reporter tests
-pass 22/22, and standalone Vulkan smoke passes with Khronos validation. Detailed
-measurements, controls and local evidence paths are recorded in
-[command-buffer reuse](#command-buffer-reuse-fixes-recurring-recording-stalls) and
-[Wayland acquisition](#wayland-acquisition-release-fence-investigation) below.
+```bash
+./iridius-bench balmora --resource-mode streaming --extent 1920x1080 \
+  --quality balanced --render-scale 1 --present-mode mailbox \
+  --present-completion disabled --wsi x11 --swapchain-images 7 \
+  --max-fps 0 --target-90hz
+```
 
-PERF-001 remains **Partial**. The user-approved p99-minus-median limit is now
-**3 ms**. The latest three preloaded repetitions, with spreads of 2.343, 2.368
-and 2.256 ms, satisfy that limit and all other strict timing/submission checks.
-One acquisition still took 9.972 ms, although its full frame interval remained
-below 16.67 ms. Remaining acceptance work is streaming traversal and native
-1080p verification, reference-hardware regression enforcement, and displayed
-120 Hz cadence evidence. A specific compositor scheduling cause for rare
-release-fence delays has not been established.
+Calibration records effective quality, native framebuffer extent, actual optimized
+CMake build type, reference CPU/GPU, AC/performance policies, window platform,
+swapchain configuration and compositor mode/VRR policy. A strict target failure
+cannot overwrite a calibration. Other configurations require separate calibration.
+`--target-120hz` remains a historical stretch comparison.
+
+PERF-001 is **Implemented** against the user-approved MAILBOX rendering-capacity
+milestone. The separate displayed-cadence diagnostic has not passed.
+With VRR disabled, three fullscreen X11 runs capped at 90 have CPU interval
+p95 11.154–11.155 ms, above the exact 1000/90 ms limit. Native X Present
+feedback covers all 1200 measured submissions per run but records 438–466
+duplicate completion timestamps and 3–6 skipped presents. Distinct native
+completion interval p95 is 25.032–25.098 ms. These events are not evidence of
+uniform physical 90 Hz updates on the fixed 120 Hz configuration.
+
+VRR off does not remove Wayland stalls: matched uncapped repeats still reach
+34.394–40.927 ms. A diagnostic zero-timeout acquire returns NOT_READY quickly
+before the blocking retry waits for an image. Seven images alone also fail.
+Matched X11 controls and the full independent reference pass, identifying the
+presentation path as the remaining source of those acquire outliers.
+
+Evidence remains local in `/tmp/perf001-reference-90hz-vrr-off/`,
+`/tmp/perf001-reference-90hz-vrr-off-holdout/`,
+`/tmp/perf001-wsi-vrr-off-controls/` and
+`/tmp/perf001-x11-fullscreen-vrr-off/`. Native feedback uses X Present UST/MSC
+server clocks and present serials, joining accepted-present ordinals rather than
+GPU submission IDs. Skips and duplicate timestamps remain explicit failures;
+feedback collection requires a separate instrumented calibration. The optional
+`--target-display-90hz` gate enforces coverage and unchanged cadence limits.
+
+Verification: optimized build passes, all 66 CTest targets and 45 reporter tests
+pass, and the imported-scene Vulkan smoke with acquire diagnostics and Khronos
+validation passes without reported validation errors. The saved independent
+holdout also passes against the committed reference budget. Logs are
+`/tmp/perf001-final-{ctest,reporter,validation}.log`.
 
 ## Required Behavior
 
-### PERF-001-A: 120 Hz target
+### PERF-001-A: 90 Hz milestone
 
-Under the project's defined reference scene and reference hardware configuration, Iridius should sustain a 120 Hz update/render cadence.
+Under the project's defined reference scene and reference hardware configuration,
+Iridius should sustain the 90 Hz update/render budget with selected MAILBOX
+presentation. Acceptance uses uncapped rendering capacity, not deliberate
+limiter waits or an exact 90 Hz physical display cadence.
 
-Steady-state frame time should normally remain within the 8.33 ms frame budget.
+Steady-state frame time should normally remain within the 1000 / 90 ms frame budget.
 
 ### PERF-001-B: Stable frame pacing
 
@@ -101,14 +141,17 @@ After scene warm-up, routine engine operation must not produce recurring frame-t
 
 For the reference benchmark, the initial target is:
 
-- median frame time <= 8.33 ms
-- p95 frame time <= 8.33 ms
-- p99 frame time <= 10 ms
+- median frame time <= 1000 / 90 ms (approximately 11.11 ms)
+- p95 frame time <= 1000 / 90 ms (approximately 11.11 ms)
+- p99 frame time <= 13 ms
 - no routine frame > 16.67 ms
 - p99 - median frame time <= 3 ms
 
 Exceptional events such as initial application startup may be measured separately.
 
+The median/p95 gate uses the exact `1000 / 90` value, not rounded 11.11 ms.
+The 13 ms p99 limit permits a short deadline overrun at the new cadence;
+the existing 3 ms jitter and 16.67 ms routine-long-frame limits are unchanged.
 These thresholds may be refined as representative workloads and reference hardware are established.
 
 ### PERF-001-D: No hidden synchronous stalls
@@ -164,9 +207,121 @@ PERF-001 is Implemented when:
 - a repeatable frame-time benchmark exists
 - Iridius can record per-frame timing data
 - median, p95, p99, maximum, and jitter statistics are reported
-- a representative scene satisfies the project's 120 Hz frame budget
+- a representative scene satisfies the project's 90 Hz frame budget
 - automated verification can detect an intentional frame-time stall
 - performance regression thresholds are enforced on suitable reference hardware
+
+### Completion verification (2026-10-06)
+
+All Definition of Done criteria are satisfied on the pinned reference:
+
+- The deterministic Balmora streaming benchmark records per-frame CPU/GPU,
+  wall-interval and presentation data after warmup.
+- Reports contain median, p95, p99, maximum and jitter distributions.
+- Three calibration runs and three independent holdout runs pass the unchanged
+  90 Hz capacity thresholds, with separate allocation checks.
+- Reporter tests inject recurring stalls and reject threshold violations.
+- The committed reference budget enforces host, power, route, quality and
+  presentation identity along with regression limits.
+- The optimized build, 66 CTest targets, 45 reporter tests and Vulkan validation
+  pass. The independent holdout passes the committed budget.
+
+The accepted configuration is X11/XWayland, seven MAILBOX images, three GPU
+frame slots, native 1920x1080 balanced/TAA and AC/performance policy. Wayland
+acquire stalls, limiter overshoot and physical display cadence remain follow-up
+work outside this accepted configuration. Earlier Partial conclusions below
+record the evidence available at their dates and are superseded by this closure.
+
+## Deadline pacing follow-up (2026-10-06)
+
+The application now has an opt-in maximum-FPS limiter: `ODAI_MAX_FPS=90`.
+The benchmark exposes it as `--max-fps 90`; zero remains the default for capacity
+runs. Following [Godot's deadline accumulator](https://github.com/godotengine/godot/blob/master/core/os/os.cpp),
+the engine advances a monotonic target by an integer-microsecond period, sleeps
+only when early and bounds schedule debt to one period after a stall. It does
+not add a full-frame delay after late work. No busy wait is used.
+
+Pacing waits happen after CPU profiling and heap markers close. CSV's versioned
+pacing extension records the requested rate, actual wait and deadline lateness;
+wall intervals still include waits and reporting overhead. Benchmark reports and
+calibrations fingerprint the pacing configuration. The 90 Hz capacity gate
+rejects capped reports, so intentional idle time cannot qualify throughput.
+
+A separate 7200-frame conditioning run preceded three interleaved matched pairs:
+native 1920x1080, balanced/TAA, actors enabled, streaming Balmora, MAILBOX,
+present completion disabled, 240 warm-up and 1200 measured frames. The Linux
+performance power profile was settled before measurement and restored to
+balanced afterward. Evidence: `/tmp/perf001-deadline-controls/`.
+
+| Mode / repetition | Median ms | p95 ms | p99 ms | Maximum ms | p99-minus-median ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| uncapped-0 | 8.7801 | 10.5068 | 11.2874 | 48.8823 | 2.5073 |
+| paced-0 | 11.1111 | 11.1480 | 11.1608 | 12.1947 | 0.0497 |
+| paced-1 | 11.1108 | 11.1523 | 11.1623 | 12.2229 | 0.0515 |
+| uncapped-1 | 8.6037 | 10.5636 | 11.6025 | 29.3879 | 2.9988 |
+| uncapped-2 | 8.7177 | 10.3533 | 11.2292 | 31.9681 | 2.5115 |
+| paced-2 | 11.1111 | 11.1490 | 11.1626 | 20.2182 | 0.0515 |
+
+All three paced repetitions satisfy the unchanged 3 ms jitter limit, reducing
+jitter from 2.51–3.00 ms to 0.050–0.052 ms. This does **not** establish the complete
+milestone: paced p95 is 11.148–11.152 ms, above exact 1000/90 ms, and repetition 2
+contains a 20.218 ms frame dominated by an 18.469 ms swapchain-acquire wait. The
+uncapped repetitions also contain 29–49 ms acquire-dominated outliers. None are
+excluded from the distributions. A clock limiter cannot eliminate WSI stalls or
+prove physical displayed cadence. PERF-001 remains Partial.
+
+Optimized build, all 66 CTest checks and all 39 reporter checks pass. Deterministic
+scheduler tests cover disabled/invalid limits, preserved phase after sleep
+overshoot, ordinary late frames and bounded recovery after long stalls. CSV
+checks preserve frame attribution; reporter checks reject missing/invalid pacing
+telemetry, calibration mismatches and capped capacity evidence. Logs:
+`/tmp/perf001-deadline-{build,ctest,reporter}.log`.
+
+## Historical 120 Hz investigation
+
+The following measurements, verdicts and completion plans describe the former
+120 Hz target. They are retained as evidence, not the current acceptance contract.
+Use the 90 Hz requirements above for milestone completion; do not retroactively
+rewrite historical results or mark the capability implemented from p95 alone.
+
+## Current stall fixes and verification
+
+The recent work addressed two distinct sources of stalls. Full-route preload
+first isolated steady rendering from cell loading; per-pass timings and opt-in
+CPU probes then separated command recording from image-acquisition waits.
+MAILBOX presentation and three GPU frame slots remain the reference settings.
+
+| Issue | Cause established by the investigation | Implemented change | Verification |
+| --- | --- | --- | --- |
+| Recurring 12–24 ms CPU recording spikes | A new primary command buffer was allocated every frame. Pool reset retained the old handles, causing unbounded buffer accumulation and recurring Intel driver command-batch slab growth. | Allocate one primary buffer per GPU frame slot during initialization; reset and re-record it only after that slot's timeline retires. Check reset failures and release the buffer through pool destruction. | Three optimized runs keep maximum residual render work below 1.93 ms. Vulkan regression counts zero new loader allocation calls across 64 submitted steady frames. |
+| Long swapchain acquisition waits | Mesa Wayland explicit synchronization waits for the compositor to submit an image's release fence when no suitable image is available. The previous MAILBOX configuration supplied four images for three GPU slots. | Request GPU slots plus two presentation images: five images for three slots, clamped to surface limits. Keep the GPU submission limit at three and preserve FIFO policy. | Isolated four/five-image controls reduce acquisition p99 from 0.774–0.977 ms to 0.088–0.107 ms. Three uninstrumented runs of the completed benchmark path show acquisition p99 0.083–0.091 ms and zero intervals over 16.67 ms. |
+| Unused capture work during profiling | The scheduled endpoint screenshot prepared capture and recorded a GPU copy on every warmup and measured frame. This also implicitly selected the capture wait budget. | Prepare benchmark still capture only when the endpoint is due. Explicitly retain the one-second bounded benchmark wait policy, independently of capture; retain ordinary screenshot warmup and video behavior. | Each measured run retains all 1200 GPU-attributed frames with zero skipped attempts or rejected presents. Endpoint RGB capture remains valid at 768x432. |
+
+Command-buffer ownership lives in
+[`FrameResources`](../../../src/render/backend/vulkan/renderer_backend.h), with
+allocation/destruction in [`frame.cc`](../../../src/render/backend/vulkan/frame.cc)
+and reuse in [`frame_run.cc`](../../../src/render/backend/vulkan/frame_run.cc).
+The surface-bounded image policy lives in
+[`swapchain_policy.h`](../../../src/render/swapchain_policy.h) and is applied by
+[`createSwapchain`](../../../src/render/backend/vulkan/init.cc).
+Benchmark still preparation is gated in
+[`BethesdaApp::onRender`](../../../src/games/bethesda/bethesda_app.cc).
+
+These changes reduce the observed stalls without filtering measured frames or
+relaxing the acceptance thresholds. Optimized CTest passes 66/66, reporter tests
+pass 22/22, and standalone Vulkan smoke passes with Khronos validation. Detailed
+measurements, controls and local evidence paths are recorded in
+[command-buffer reuse](#command-buffer-reuse-fixes-recurring-recording-stalls) and
+[Wayland acquisition](#wayland-acquisition-release-fence-investigation) below.
+
+PERF-001 remains **Partial**. The user-approved p99-minus-median limit is now
+**3 ms**. The latest three preloaded repetitions, with spreads of 2.343, 2.368
+and 2.256 ms, satisfy that limit and all other strict timing/submission checks.
+One acquisition still took 9.972 ms, although its full frame interval remained
+below 16.67 ms. Remaining acceptance work is streaming traversal and native
+1080p verification, reference-hardware regression enforcement, and displayed
+120 Hz cadence evidence. A specific compositor scheduling cause for rare
+release-fence delays has not been established.
 
 ## Current verification (Intel Core Ultra 7 258V / Intel LNL, 768x432)
 

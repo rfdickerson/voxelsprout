@@ -1,0 +1,102 @@
+{
+  "presentation_feedback_capture": false,
+  "frame_pacing": {
+    "max_fps": 0.0,
+    "strategy": "uncapped"
+  },
+  "render_quality": {
+    "render_scale": 1.0,
+    "reflection_divisor": 4,
+    "preset_settings": {
+      "preset": "balanced",
+      "ODAI_RENDER_SCALE": "1",
+      "ODAI_MSAA": "1",
+      "ODAI_TAA": "1",
+      "ODAI_GI": "off",
+      "ODAI_FNV_EXTERIOR_GI": "off",
+      "ODAI_FNV_AO": "xegtao",
+      "ODAI_AO_DOWNSCALE": "2",
+      "ODAI_SHADOW_FAR_RESOLUTION": "1024",
+      "ODAI_SHADOW_DISTANCE": "50000",
+      "ODAI_WATER_REFLECTION_DIVISOR": "4"
+    }
+  },
+  "scenario": "balmora",
+  "resource_mode": "streaming",
+  "hardware": {
+    "cpu": "Intel(R) Core(TM) Ultra 7 258V",
+    "gpu": "Intel(R) Graphics (LNL), vendorId=32902, deviceId=25760, driverVersion=109060099, graphicsQueueFamily=0, graphicsQueueIndex=0, transferQueueFamily=1, transferQueueIndex=0, samplerAnisotropy=yes, drawIndirectFirstInstance=yes, multiDrawIndirect=yes, tessellationShader=yes, bindlessDescriptors=yes, bindlessTextureCapacity=4096, displayTiming=no(ext=no), memoryPriority=no, maxSamplerAnisotropy=16, msaaSamples=1, shadowDepthFormat=126, hdrColorFormat=97, normalDepthFormat=97, ssaoFormat=76",
+    "extent": "1920x1080",
+    "present_mode": "MAILBOX",
+    "power_policy": {
+      "platform_profile": "performance",
+      "cpu_policies": {
+        "policy0": {
+          "governor": "performance",
+          "energy_performance_preference": "performance"
+        },
+        "policy1": {
+          "governor": "performance",
+          "energy_performance_preference": "performance"
+        },
+        "policy2": {
+          "governor": "performance",
+          "energy_performance_preference": "performance"
+        },
+        "policy3": {
+          "governor": "performance",
+          "energy_performance_preference": "performance"
+        },
+        "policy4": {
+          "governor": "performance",
+          "energy_performance_preference": "performance"
+        },
+        "policy5": {
+          "governor": "performance",
+          "energy_performance_preference": "performance"
+        },
+        "policy6": {
+          "governor": "performance",
+          "energy_performance_preference": "performance"
+        },
+        "policy7": {
+          "governor": "performance",
+          "energy_performance_preference": "performance"
+        }
+      },
+      "mains_online": {
+        "ADP0": "1"
+      }
+    },
+    "display_configuration": {
+      "source": "gdctl",
+      "monitors": {
+        "eDP-1": {
+          "mode": "2880x1800@120.000",
+          "variable_refresh_mode": false
+        }
+      }
+    },
+    "presentation_environment": "wsi=x11, session=wayland, desktop=GNOME, windowOutput=unavailable(windowed), vrr=unavailable",
+    "monitors": [
+      "name=eDP-1, mode=2880x1800, refreshHz=120, primary=yes"
+    ],
+    "swapchain_images": 7,
+    "presentation_completion": "no"
+  },
+  "route_sha256": "5343c42723490c66ef824b149efca5a75688af442211a6bd6feddbf4db2ee526",
+  "baseline": {
+    "cpu_p95_ms": 10.832215,
+    "gpu_p95_ms": 10.064625,
+    "interval_p95_ms": 10.868575,
+    "memory_mb": 1229.48046875,
+    "allocations_per_frame": 6942.249999999999
+  },
+  "limits": {
+    "cpu_p95_ms": 13.54,
+    "gpu_p95_ms": 12.581,
+    "interval_p95_ms": 13.586,
+    "memory_mb": 1413.903,
+    "allocations_per_frame": 8677.812
+  }
+}

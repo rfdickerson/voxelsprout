@@ -1,6 +1,8 @@
 #include "core/resource_path.h"
 #include "engine/game_app.h"
 #include "engine/frame_timing_csv.h"
+#include "engine/frame_deadline.h"
+#include "engine/x11_presentation_feedback.h"
 
 #include "render/upscale/upscale_policy.h"
 #include "core/log.h"
@@ -17,6 +19,8 @@
 #include <filesystem>
 #include <fstream>
 #include <string_view>
+#include <chrono>
+#include <thread>
 #if defined(__linux__)
 #include <dlfcn.h>
 #endif
@@ -36,6 +40,20 @@ bool GameApp::init(const char* title) {
 
     glfwSetErrorCallback(glfwErrorCb);
 
+    if (const char* platform = std::getenv("ODAI_WSI")) {
+        const std::string_view requested(platform);
+        const int selected = requested == "wayland" ? GLFW_PLATFORM_WAYLAND :
+            requested == "x11" ? GLFW_PLATFORM_X11 : GLFW_ANY_PLATFORM;
+        if (selected == GLFW_ANY_PLATFORM && requested != "automatic") {
+            VOX_LOGE("engine") << "invalid ODAI_WSI; expected automatic, wayland or x11";
+            return false;
+        }
+        if (selected != GLFW_ANY_PLATFORM && !glfwPlatformSupported(selected)) {
+            VOX_LOGE("engine") << "requested window platform is not available: " << platform;
+            return false;
+        }
+        glfwInitHint(GLFW_PLATFORM, selected);
+    }
     if (glfwInit() == GLFW_FALSE) {
         VOX_LOGE("engine") << "glfwInit failed";
         return false;
@@ -95,7 +113,18 @@ bool GameApp::init(const char* title) {
         }
     }
 
-    m_window = glfwCreateWindow(winW, winH, title, nullptr, nullptr);
+    GLFWmonitor* fullscreenMonitor = nullptr;
+    if (const char* setting = std::getenv("ODAI_FULLSCREEN"); setting && setting[0] == '1') {
+        fullscreenMonitor = glfwGetPrimaryMonitor();
+        if (fullscreenMonitor && !explicitWindowSize) {
+            if (const auto* mode = glfwGetVideoMode(fullscreenMonitor)) {
+                winW = mode->width;
+                winH = mode->height;
+            }
+        }
+        glfwWindowHint(GLFW_AUTO_ICONIFY, GLFW_FALSE);
+    }
+    m_window = glfwCreateWindow(winW, winH, title, fullscreenMonitor, nullptr);
     if (!m_window) {
         VOX_LOGE("engine") << "glfwCreateWindow failed";
         glfwTerminate();
@@ -117,10 +146,12 @@ bool GameApp::init(const char* title) {
         glfwGetPlatform() == GLFW_PLATFORM_X11 ? "x11" : "other";
     const char* session = std::getenv("XDG_SESSION_TYPE");
     const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
+    GLFWmonitor* windowOutput = glfwGetWindowMonitor(m_window);
     VOX_LOGI("engine") << "presentation environment: wsi=" << wsi
         << ", session=" << (session ? session : "unavailable")
         << ", desktop=" << (desktop ? desktop : "unavailable")
-        << ", windowOutput=unavailable(windowed), vrr=unavailable";
+        << ", windowOutput=" << (windowOutput ? glfwGetMonitorName(windowOutput) : "unavailable(windowed)")
+        << ", vrr=unavailable";
     int monitorCount = 0;
     GLFWmonitor** monitors = glfwGetMonitors(&monitorCount);
     for (int index = 0; index < monitorCount; ++index) {
@@ -199,6 +230,22 @@ bool GameApp::init(const char* title) {
 }
 
 void GameApp::run() {
+    using PacingClock = std::chrono::steady_clock;
+    const auto clockUs = [] {
+        return std::chrono::duration_cast<std::chrono::microseconds>(
+            PacingClock::now().time_since_epoch()).count();
+    };
+    double maxFps = 0;
+    if (const char* setting = std::getenv("ODAI_MAX_FPS")) {
+        char* end = nullptr;
+        const double value = std::strtod(setting, &end);
+        if (end != setting && *end == '\0' && std::isfinite(value) &&
+            (value == 0 || (value >= 1 && value <= 1000))) maxFps = value;
+        else VOX_LOGW("engine") << "invalid ODAI_MAX_FPS; expected 0 or 1..1000";
+    }
+    FrameDeadline deadline(maxFps, clockUs());
+    VOX_LOGI("engine") << "frame limiter: maxFps=" << maxFps
+        << " strategy=" << (deadline.enabled() ? "deadline" : "uncapped");
     double prevTime = glfwGetTime();
     std::ofstream frameCsv;
     std::optional<FrameTimingCsv> timingCsv;
@@ -216,6 +263,9 @@ void GameApp::run() {
         }
         else VOX_LOGW("engine") << "cannot open frame statistics CSV: " << path;
     }
+    std::unique_ptr<X11PresentationFeedback> presentationFeedback;
+    if (const char* path = std::getenv("ODAI_PRESENT_FEEDBACK_CSV"))
+        presentationFeedback = X11PresentationFeedback::open(m_window, path);
     std::uint64_t measuredFrame = 0;
     bool benchmarkStartLogged = false;
 
@@ -383,8 +433,26 @@ void GameApp::run() {
 #if defined(__linux__)
         if (heapEnd) heapEnd(measuredFrame);
 #endif
+        m_publicationBudget.endFrame();
+        double pacingWaitMs = 0, pacingLateMs = 0;
+        if (deadline.enabled() && !glfwWindowShouldClose(m_window)) {
+            const auto targetUs = deadline.advance();
+            const auto beforeUs = clockUs();
+            if (beforeUs < targetUs) {
+                std::this_thread::sleep_until(PacingClock::time_point(
+                    std::chrono::duration_cast<PacingClock::duration>(
+                        std::chrono::microseconds(targetUs))));
+            }
+            const auto afterUs = clockUs();
+            pacingWaitMs = static_cast<double>(afterUs - beforeUs) / 1000.0;
+            pacingLateMs = static_cast<double>(std::max<std::int64_t>(0, afterUs - targetUs)) / 1000.0;
+            deadline.bound(afterUs);
+        }
         if (timingCsv) {
             FrameTimingSample sample;
+            sample.maxFps = maxFps;
+            sample.pacingWaitMs = pacingWaitMs;
+            sample.pacingLateMs = pacingLateMs;
             sample.frame = measuredFrame;
             sample.startSeconds = now;
             sample.cpuMs = m_frameProfiler.channel(GameZone::Frame).lastMs();
@@ -426,7 +494,7 @@ void GameApp::run() {
             }
             timingCsv->endFrame(sample);
         }
-        m_publicationBudget.endFrame();
+        if (presentationFeedback) presentationFeedback->poll(measuredFrame);
         ++measuredFrame;
 
         // ODAI_FRAME_STATS=<seconds>: collect wall-clock frame intervals, print

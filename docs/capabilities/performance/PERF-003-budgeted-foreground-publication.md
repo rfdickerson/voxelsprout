@@ -29,7 +29,7 @@ over multiple frames without a whole-item exception to the budget.
 
 ## Dependencies and scope
 
-- [PERF-001](PERF-001-120hz-frame-pacing.md): unchanged frame-time acceptance.
+- [PERF-001](PERF-001-120hz-frame-pacing.md): 90 Hz milestone frame-time acceptance; publication slice limits remain unchanged.
 - [PERF-002](PERF-002-multithreaded-game-updates.md): worker preparation,
   deterministic ownership and CPU gates. This ticket owns the shared publication
   budget and continuation contract; completing it does not complete PERF-002.

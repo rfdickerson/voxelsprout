@@ -408,17 +408,31 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
 
     uint32_t imageIndex = 0;
     const auto acquireStartTime = std::chrono::steady_clock::now();
-    const VkResult acquireResult = vkAcquireNextImageKHR(
-        m_device,
-        m_swapchain,
-        retainRequestedFrame ? renderWaitBudget : kAcquireNextImageTimeoutNs,
-        frame.imageAvailable,
-        VK_NULL_HANDLE,
-        &imageIndex
-    );
+    VkResult acquireResult = VK_NOT_READY;
+    float acquireProbeMs = 0;
+    VkResult acquireProbeResult = VK_NOT_READY;
+    if (presentationDiagnostics) {
+        acquireProbeResult = vkAcquireNextImageKHR(m_device, m_swapchain, 0,
+            frame.imageAvailable, VK_NULL_HANDLE, &imageIndex);
+        acquireProbeMs = std::chrono::duration<float, std::milli>(
+            std::chrono::steady_clock::now() - acquireStartTime).count();
+        acquireResult = acquireProbeResult;
+    }
+    // Failed zero-timeout acquisition does not signal the semaphore. Only
+    // retry NOT_READY/TIMEOUT; a successful probe already owns the image.
+    if (!presentationDiagnostics || acquireResult == VK_NOT_READY || acquireResult == VK_TIMEOUT) {
+        acquireResult = vkAcquireNextImageKHR(m_device, m_swapchain,
+            retainRequestedFrame ? renderWaitBudget : kAcquireNextImageTimeoutNs,
+            frame.imageAvailable, VK_NULL_HANDLE, &imageIndex);
+    }
     const float acquireWaitMs = static_cast<float>(
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - acquireStartTime).count()
     );
+    if (presentationDiagnostics && acquireWaitMs >= 12.0f) {
+        VOX_LOGI("pacing-acquire") << "attempt=" << m_framePacingStats.renderAttempt
+            << " probeResult=" << acquireProbeResult << " probeMs=" << acquireProbeMs
+            << " totalMs=" << acquireWaitMs;
+    }
     cpuWaitMs += acquireWaitMs;
     cpuWaitAcquireMs += acquireWaitMs;
 

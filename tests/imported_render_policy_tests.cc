@@ -143,6 +143,12 @@ int main() {
            "surface minimum above mailbox target is retained");
     expect(chooseSwapchainImageCount(2, 2, 3, true) == 2,
            "limited surfaces can expose fewer images than GPU slots");
+    expect(chooseSwapchainImageCount(3, 0, 3, true, 7) == 7,
+           "explicit WSI reserve does not change GPU frame slots");
+    expect(chooseSwapchainImageCount(3, 6, 3, true, 7) == 6,
+           "explicit image reserve respects surface maximum");
+    expect(chooseSwapchainImageCount(3, 0, 3, true, 1) == 5,
+           "explicit reserve cannot undercut the default safety margin");
     {
         auto triangles = std::make_shared<ImportedGiGeometry>();
         auto block = std::make_shared<std::vector<ImportedGiTriangle>>();

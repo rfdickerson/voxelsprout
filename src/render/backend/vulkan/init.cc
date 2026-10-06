@@ -1749,9 +1749,17 @@ bool RendererBackend::createSwapchain() {
         << ", maxGpuFrames=" << kMaxFramesInFlight;
     const VkExtent2D extent = chooseExtent(m_window, support.capabilities);
 
+    uint32_t requestedImages = 0;
+    if (const char* setting = std::getenv("ODAI_SWAPCHAIN_IMAGES")) {
+        char* end = nullptr;
+        const long value = std::strtol(setting, &end, 10);
+        if (end != setting && *end == '\0' && value >= 0 && value <= 16)
+            requestedImages = static_cast<uint32_t>(value);
+        else VOX_LOGW("render") << "invalid ODAI_SWAPCHAIN_IMAGES; expected 0..16";
+    }
     uint32_t imageCount = chooseSwapchainImageCount(
         support.capabilities.minImageCount, support.capabilities.maxImageCount,
-        kMaxFramesInFlight, presentMode == VK_PRESENT_MODE_MAILBOX_KHR);
+        kMaxFramesInFlight, presentMode == VK_PRESENT_MODE_MAILBOX_KHR, requestedImages);
     VOX_LOGI("render") << "swapchain image policy: requestedImages=" << imageCount
         << ", maxGpuFrames=" << kMaxFramesInFlight;
     if (imageCount < kMaxFramesInFlight) {

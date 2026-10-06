@@ -36,7 +36,7 @@ checks a saved report against a budget without replaying the route.
 For native 1080p, use `--extent 1920x1080` and a separate `--budget` path.
 The framebuffer, render extent and render scale are checked; the existing
 768x432 calibration is not reused for 1080p. New reports retain each timing
-repetition and the strict 120 Hz gate requires every repetition to pass.
+repetition and the strict 90 Hz milestone gate requires every repetition to pass.
 
 `balmora-cell` is a separate resident-cell scenario with a versioned canal-district
 route inside exterior cell (-3,-2). It permits initial asset loading and the
@@ -144,7 +144,7 @@ Vulkan; it is not evidence that an image reached the display. `cpu_ms` and
 `render_work_ms` subtract the four measured waits; other uninstrumented blocking
 and OS preemption can still appear in these residual durations. Reports include
 median/p95/p99/max/stddev for each phase and counts of skipped submissions and
-unaccepted presents. The strict 120 Hz gate rejects either outcome.
+unaccepted presents. The strict 90 Hz milestone gate rejects either outcome.
 
 Bethesda timing rows further split the tick into session, actors, and streaming.
 Streaming records the streamer's apply, renderer upload, resident callbacks,
@@ -268,3 +268,61 @@ The reporter stores the runtime's effective preset settings under
 recalibration even when scene/reflection extents match. Preset requests fail if
 the runtime does not emit their identity. Explicit `--reflection-divisor` overrides
 the preset; its default is 2 for high/legacy and 4 for balanced/low.
+
+
+### PERF-001 90 Hz milestone
+
+Use `--target-90hz` with `balmora --resource-mode streaming --extent 1920x1080
+--quality balanced --render-scale 1 --present-mode mailbox
+--present-completion disabled` and a separate native/balanced calibration.
+Median/p95 must be <=1000/90 ms, p99 <=13 ms, maximum <=16.67 ms and
+p99-minus-median <=3 ms. No routine long frames or skipped/rejected submissions
+are permitted. Exactly three timing repetitions must pass. Real milestone reports reject
+another route, preloaded mode, a reduced scene scale, another output extent, another preset,
+disabled TAA or a selected presentation mode other than MAILBOX. Calibrated
+hardware/power/effective-quality identity checks still apply.
+
+`--target-120hz` remains the historical stretch gate (8.33 ms median/p95,
+10 ms p99); it is mutually exclusive with `--target-90hz`. PERF-001 closure
+uses the uncapped MAILBOX rendering-capacity gate and reference-host regression
+enforcement. Uniform physical 90 Hz displayed cadence remains an optional
+separate diagnostic, not a PERF-001 completion requirement.
+
+### Deadline FPS limiter
+
+`ODAI_MAX_FPS=90` enables the application's Godot-style deadline accumulator.
+Zero (the default) disables it; valid positive settings are 1 through 1000 FPS.
+The benchmark's `--max-fps` argument sets this explicitly, clearing inherited
+runtime settings. Early frames sleep until an accumulated monotonic deadline;
+late frames proceed without waiting, and schedule debt is bounded to one period.
+The integer-microsecond period follows Godot's limiter convention.
+
+CSV schema 3 adds `pacing_version=1`, `max_fps`, `pacing_wait_ms` and
+`pacing_late_ms`. Waits are included in wall intervals and excluded from active
+CPU work and heap measurement. Lateness includes sleep overshoot. Reports record
+per-run distributions and fingerprint the limiter configuration; a paced run
+requires separate calibration. `--target-90hz` still requires uncapped capacity
+evidence. Paced intervals and physical display cadence are separate measurements.
+
+### Presentation controls and native feedback
+
+`--wsi automatic|wayland|x11`, `--swapchain-images 0..16` and `--fullscreen`
+control the window/presentation configuration explicitly. Zero images preserves
+the renderer policy; explicit image counts do not increase GPU frame slots.
+Reports fingerprint actual WSI, image count and window output. The optional
+`gdctl show` snapshot records compositor mode and VRR policy before and after
+runs; a transition invalidates a run. This policy does not prove a window uses VRR.
+
+`--present-feedback` captures X11 X Present CompleteNotify UST/MSC, serial and
+mode in a separate CSV. Unsupported platforms fail the requested capture.
+Only the observer's own special event queue is consumed. Serial numbers map to
+accepted-present ordinals including warmup; CPU poll attribution and GPU IDs
+are not server presentation timestamps. Reports preserve skips and duplicate
+completion timestamps, full measured coverage and distinct completion intervals.
+`--target-display-90hz` requires three complete captures, no skips/duplicates,
+and the unchanged cadence limits. It is separate from uncapped capacity.
+
+The strict capacity gate defaults to `benchmarks/balmora-90hz.json`. Real reference
+runs enforce optimized CMake cache configuration, Intel 258V/LNL identity,
+AC power and settled performance governor/EPP policies. Failed strict target
+calibration leaves an existing budget untouched and saves diagnostic evidence.

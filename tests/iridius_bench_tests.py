@@ -16,7 +16,147 @@ bench = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bench)
 
 
+def reference_host():
+    return {'cpu': 'Intel(R) Core(TM) Ultra 7 258V',
+            'gpu': 'Intel LNL, vendorId=32902, deviceId=25760',
+            'extent': '1920x1080', 'present_mode': 'MAILBOX',
+            'power_policy': {'platform_profile': 'performance',
+                             'mains_online': {'AC': '1'},
+                             'cpu_policies': {'policy0': {'governor': 'performance', 'energy_performance_preference': 'performance'}}}}
+
+
 class PerformanceReporterTests(unittest.TestCase):
+    def test_failed_target_cannot_replace_calibration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / 'build-release/odai'
+            binary.parent.mkdir()
+            binary.write_bytes(b'fixture')
+            (binary.parent / 'CMakeCache.txt').write_text('CMAKE_BUILD_TYPE:STRING=Release\n')
+            data = root / 'data'
+            data.mkdir()
+            (data / 'Morrowind.esm').write_bytes(b'fixture')
+            budget = root / 'budget.json'
+            budget.write_text('preserve existing calibration')
+            timing = {'frame_interval_ms': dict(median=10, p95=11, p99=12, max=25, long_frames=1)}
+            run = {'hardware': reference_host(), 'render_quality': {'render_scale': 1,
+                   'preset_settings': {'preset': 'balanced', 'ODAI_TAA': '1'}},
+                   'frame_pacing': {'max_fps': 0, 'strategy': 'uncapped'}, 'pacing': {},
+                   'render_metadata': [], 'preparation_frames': 0, 'first_measured_frame': 240,
+                   'timing': timing, 'presentation_metadata': []}
+            arguments = ['bench', 'balmora', '--calibrate', '--target-90hz',
+                         '--resource-mode', 'streaming', '--extent', '1920x1080',
+                         '--quality', 'balanced', '--binary', str(binary), '--data', str(data),
+                         '--budget', str(budget), '--output', str(root / 'output')]
+            with mock.patch.object(sys, 'argv', arguments), \
+                    mock.patch.object(bench, 'run_once', return_value=run), \
+                    mock.patch.object(bench, 'aggregate', return_value=({}, timing)), \
+                    mock.patch('builtins.print'):
+                self.assertEqual(bench.main(), 3)
+            self.assertEqual(budget.read_text(), 'preserve existing calibration')
+            self.assertTrue((root / 'output/report.json').is_file())
+
+    def test_optimized_build_is_verified_from_cmake(self):
+        with tempfile.TemporaryDirectory(prefix='looks-like-release-') as directory:
+            binary = Path(directory) / 'odai'
+            cache = binary.parent / 'CMakeCache.txt'
+            with self.assertRaises(OSError):
+                bench.optimized_build_configuration(binary)
+            for build in ('Debug', ''):
+                cache.write_text(f'CMAKE_BUILD_TYPE:STRING={build}\n')
+                with self.assertRaises(ValueError):
+                    bench.optimized_build_configuration(binary)
+            for build in ('Release', 'RelWithDebInfo'):
+                cache.write_text(f'CMAKE_BUILD_TYPE:STRING={build}\n')
+                self.assertEqual(bench.optimized_build_configuration(binary), build)
+
+    def test_native_feedback_uses_server_clock_and_detects_lost_or_duplicate_presents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            frames = root / 'frames.csv'
+            frames.write_text('frame,present_accepted\n' + ''.join(f'{i},1\n' for i in range(6)))
+            capture = root / 'presentation.csv'
+            events = [dict(cpu_frame=str(i + 2), serial=str(i + 1), ust_us=str((i + 1) * 10000),
+                           msc=str(i + 1), kind='0', mode='1') for i in range(6)]
+            def summarize(rows):
+                with capture.open('w', newline='') as stream:
+                    writer = csv.DictWriter(stream, fieldnames=list(events[0]))
+                    writer.writeheader()
+                    writer.writerows(rows)
+                return bench.summarize_present_feedback(capture, frames, 1, 4)
+            valid = summarize(events)
+            self.assertTrue(summarize(events[1:3] + events[:1] + events[3:])['complete_coverage'])
+            self.assertTrue(valid['complete_coverage'])
+            self.assertEqual(valid['distinct_presentation_interval_ms']['median'], 10)
+            self.assertEqual(bench.validate_display_90hz({'presentation_feedback_runs': [valid] * 3}), [])
+            duplicate = [dict(row) for row in events]
+            duplicate[2]['ust_us'] = duplicate[1]['ust_us']
+            repeated = summarize(duplicate)
+            self.assertEqual(repeated['duplicate_timestamps'], 1)
+            self.assertTrue(bench.validate_display_90hz({'presentation_feedback_runs': [repeated] * 3}))
+            skipped = [dict(row) for row in events]
+            skipped[2]['mode'] = '2'
+            self.assertEqual(summarize(skipped)['skipped_presents'], 1)
+            missing = summarize(events[:2] + events[3:])
+            self.assertFalse(missing['complete_coverage'])
+            self.assertTrue(bench.validate_display_90hz({'presentation_feedback_runs': [valid, missing, valid]}))
+            for rows in (events + [events[2]], [dict(events[0], serial='9')] + events[1:],
+                         [dict(events[0], mode='9')] + events[1:]):
+                with self.assertRaises(ValueError):
+                    summarize(rows)
+            self.assertTrue(bench.validate_display_90hz({}))
+
+    def test_display_mode_and_vrr_are_recorded_without_backlight_noise(self):
+        text = "Monitor eDP-1 (Built-in display)\n Current mode\n 2880x1800@120.000+vrr\n Backlight 133\n"
+        variable = bench.parse_display_configuration(text)
+        fixed = bench.parse_display_configuration(text.replace('+vrr', ''))
+        self.assertTrue(variable['monitors']['eDP-1']['variable_refresh_mode'])
+        self.assertFalse(fixed['monitors']['eDP-1']['variable_refresh_mode'])
+        self.assertEqual(variable, bench.parse_display_configuration(text.replace('133', '166')))
+        self.assertIsNone(bench.parse_display_configuration(''))
+        with mock.patch('subprocess.run', side_effect=FileNotFoundError):
+            self.assertIsNone(bench.display_configuration())
+        self.assertEqual(bench.environment(Path('/tmp/frames.csv'), fullscreen=True)['ODAI_FULLSCREEN'], '1')
+        self.assertEqual(bench.environment(Path('/tmp/frames.csv'))['ODAI_FULLSCREEN'], '0')
+
+    def test_window_platform_is_explicit(self):
+        self.assertEqual(bench.environment(Path('/tmp/frames.csv'))['ODAI_WSI'], 'automatic')
+        for platform in ('x11', 'wayland'):
+            self.assertEqual(bench.environment(Path('/tmp/frames.csv'), wsi=platform)['ODAI_WSI'], platform)
+        with self.assertRaises(ValueError):
+            bench.environment(Path('/tmp/frames.csv'), wsi='missing')
+
+    def test_swapchain_image_reserve_is_explicit(self):
+        self.assertEqual(bench.environment(Path('/tmp/frames.csv'))['ODAI_SWAPCHAIN_IMAGES'], '0')
+        self.assertEqual(bench.environment(Path('/tmp/frames.csv'), swapchain_images=7)['ODAI_SWAPCHAIN_IMAGES'], '7')
+        for count in (-1, 17, 3.5):
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                bench.environment(Path('/tmp/frames.csv'), swapchain_images=count)
+
+    def test_pacing_telemetry_rejects_missing_or_invalid_evidence(self):
+        row = {'pacing_version': '1', 'max_fps': '90', 'pacing_wait_ms': '2', 'pacing_late_ms': '.07'}
+        self.assertEqual(bench.summarize_pacing([row], 90)['pacing_wait_ms']['median'], 2)
+        for bad in ({}, dict(row, max_fps='0'), dict(row, pacing_version='2'),
+                    dict(row, pacing_wait_ms='nan'), dict(row, pacing_late_ms='-1')):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                bench.summarize_pacing([bad], 90)
+        with self.assertRaises(ValueError):
+            bench.summarize_pacing([dict(row, max_fps='0')], 0)
+
+    def test_deadline_pacing_is_explicit_and_fingerprinted(self):
+        self.assertEqual(bench.environment(Path('/tmp/frames.csv'))['ODAI_MAX_FPS'], '0')
+        self.assertEqual(bench.environment(Path('/tmp/frames.csv'), max_fps=90)['ODAI_MAX_FPS'], '90')
+        for rate in (-1, .5, 1001, float('nan'), float('inf')):
+            with self.subTest(rate=rate), self.assertRaises(ValueError):
+                bench.environment(Path('/tmp/frames.csv'), max_fps=rate)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'budget.json'
+            path.write_text(json.dumps({'route_sha256': 'same'}))
+            with self.assertRaisesRegex(ValueError, 'frame pacing changed'):
+                bench.report_verdict({'route_sha256': 'same', 'frame_pacing':
+                                     {'max_fps': 90, 'strategy': 'deadline'}}, path)
+
+
     def test_activation_extension_is_versioned_and_preserves_costs(self):
         self.assertIsNone(bench.summarize_activation([{'frame': '1'}]))
         row = dict.fromkeys(bench.ACTIVATION_METRICS, '0')
@@ -99,6 +239,7 @@ class PerformanceReporterTests(unittest.TestCase):
             root = Path(tmp)
             with mock.patch.object(bench, 'power_configuration', side_effect=[
                     {'platform_profile': 'balanced'}, {'platform_profile': 'performance'}]), \
+                    mock.patch.object(bench, 'display_configuration', return_value=None), \
                     mock.patch.object(bench.subprocess, 'Popen', return_value=mock.Mock(pid=123)), \
                     mock.patch.object(bench.os, 'wait4', return_value=(123, 0, mock.Mock())):
                 with self.assertRaisesRegex(ValueError, 'power policy changed during benchmark'):
@@ -179,6 +320,90 @@ class PerformanceReporterTests(unittest.TestCase):
             env = bench.environment(Path('/tmp/frames.csv'), reflection_material_culling=enabled)
             self.assertEqual(env['ODAI_REFLECTION_MATERIAL_CULLING'], '1' if enabled else '0')
         self.assertNotIn('ODAI_REFLECTION_MATERIAL_CULLING', bench.environment(Path('/tmp/frames.csv')))
+
+    def test_90hz_exact_budget_and_tail_boundaries(self):
+        intervals = dict(median=10, p95=1000 / 90, p99=13, max=16.67, long_frames=0)
+        report = {'summary': {'frame_interval_ms': intervals}}
+        self.assertEqual(bench.validate_90hz(report), [])
+        for key, value in [('median', 1000 / 90 + .001), ('p95', 1000 / 90 + .001),
+                           ('p99', 13.001), ('max', 16.671), ('long_frames', 1)]:
+            with self.subTest(key=key):
+                changed = dict(intervals, **{key: value})
+                self.assertTrue(bench.validate_90hz({'summary': {'frame_interval_ms': changed}}))
+        changed = dict(intervals, median=9.999)
+        self.assertTrue(any('p99_minus_median' in f for f in
+                            bench.validate_90hz({'summary': {'frame_interval_ms': changed}})))
+        self.assertTrue(bench.validate_120hz(report))
+
+    def test_90hz_reference_configuration(self):
+        timing = {'frame_interval_ms': dict(median=10, p95=11, p99=12, max=14, long_frames=0)}
+        report = {'scenario': 'balmora', 'hardware': reference_host(),
+                  'warmup_frames': 240, 'measured_frames': 1200, 'timing_schema_version': 3,
+                  'build_configuration': 'RelWithDebInfo', 'resource_mode': 'streaming', 'render_quality': {'render_scale': 1,
+                  'preset_settings': {'preset': 'balanced', 'ODAI_TAA': '1'}},
+                  'timing_runs': [timing] * 3, 'repetitions': 3}
+        self.assertEqual(bench.validate_90hz(report), [])
+        for changed in [dict(report, build_configuration='Debug'),
+                        dict(report, warmup_frames=0), dict(report, measured_frames=12),
+                        dict(report, timing_schema_version=2),
+                        dict(report, hardware=dict(reference_host(), cpu='another CPU')),
+                        dict(report, hardware=dict(reference_host(), gpu='software Vulkan')),
+                        dict(report, hardware=dict(reference_host(), power_policy={})),
+                        dict(report, hardware=dict(reference_host(), power_policy=dict(
+                            reference_host()['power_policy'], platform_profile='balanced'))),
+                        dict(report, hardware=dict(reference_host(), power_policy=dict(
+                            reference_host()['power_policy'], mains_online={'AC': '0'}))),
+                        dict(report, hardware=dict(reference_host(), power_policy=dict(
+                            reference_host()['power_policy'], cpu_policies={'policy0': {
+                                'governor': 'powersave', 'energy_performance_preference': 'performance'}}))),
+                        dict(report, frame_pacing={'max_fps': 90, 'strategy': 'deadline'}),
+                        dict(report, scenario='balmora-cell'),
+                        dict(report, repetitions=1, timing_runs=[timing]),
+                        dict(report, resource_mode='preloaded'),
+                        dict(report, hardware={'extent': '768x432', 'present_mode': 'MAILBOX'}),
+                        dict(report, hardware={'extent': '1920x1080', 'present_mode': 'FIFO'}),
+                        dict(report, render_quality={'render_scale': .6}),
+                        dict(report, render_quality={'render_scale': 1,
+                            'preset_settings': {'preset': 'balanced', 'ODAI_TAA': '0'}})]:
+            self.assertTrue(bench.validate_90hz(changed))
+
+    def test_90hz_stalls_and_each_repetition_are_checked(self):
+        rows = [dict(cpu_ms='2', gpu_ms='4', interval_ms='10', draw_calls='10', triangles='100')] * 200
+        smooth = bench.summarize_timing(rows)
+        self.assertEqual(bench.validate_90hz({'summary': smooth}), [])
+        stalled_rows = [dict(row, interval_ms='25' if i % 40 == 0 else '10')
+                        for i, row in enumerate(rows)]
+        stalled = bench.summarize_timing(stalled_rows)
+        failures = bench.validate_90hz({'timing_runs': [smooth, stalled, smooth], 'repetitions': 3})
+        self.assertTrue(any('run 1: routine frames' in f for f in failures))
+        self.assertIn('skipped: 1 frames', bench.validate_90hz({
+            'summary': dict(smooth, submissions={'skipped': 1})}))
+        with self.assertRaises(ValueError):
+            bench.validate_90hz({'timing_runs': [], 'repetitions': 3})
+
+    def test_90hz_cli_and_retained_stretch_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            timing = {'frame_interval_ms': dict(median=10, p95=11, p99=12, max=14, long_frames=0)}
+            quality = {'render_scale': 1, 'preset_settings': {'preset': 'balanced', 'ODAI_TAA': '1'}}
+            host = reference_host()
+            report = {'scenario': 'balmora', 'hardware': host, 'render_quality': quality,
+                      'warmup_frames': 240, 'measured_frames': 1200, 'timing_schema_version': 3,
+                      'build_configuration': 'RelWithDebInfo',
+                      'resource_mode': 'streaming', 'route_sha256': 'same', 'metrics': {},
+                      'timing_runs': [timing] * 3, 'repetitions': 3}
+            budget = {'hardware': host, 'render_quality': quality, 'resource_mode': 'streaming',
+                      'route_sha256': 'same', 'baseline': {}, 'limits': {}}
+            (root / 'report.json').write_text(json.dumps(report))
+            (root / 'budget.json').write_text(json.dumps(budget))
+            command = [sys.executable, str(bench.ROOT / 'scripts/iridius_bench.py'), 'balmora',
+                       '--report', str(root / 'report.json'), '--budget', str(root / 'budget.json')]
+            milestone = subprocess.run(command + ['--target-90hz'], text=True, capture_output=True)
+            self.assertEqual(milestone.returncode, 0, milestone.stderr)
+            stretch = subprocess.run(command + ['--target-120hz'], text=True, capture_output=True)
+            self.assertEqual(stretch.returncode, 3)
+            both = subprocess.run(command + ['--target-90hz', '--target-120hz'], text=True, capture_output=True)
+            self.assertEqual(both.returncode, 2)
 
     def test_120hz_jitter_limit_is_three_ms(self):
         intervals = {'median': 6, 'p95': 8, 'p99': 9, 'max': 10, 'long_frames': 0}
