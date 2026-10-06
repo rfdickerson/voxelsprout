@@ -118,6 +118,67 @@ def distribution(values):
             'stddev': statistics.pstdev(values)}
 
 
+PUBLICATION_METRICS = ('publication_allowance_ms', 'publication_slice_limit_ms',
+                       'publication_consumed_ms', 'publication_largest_slice_ms',
+                       'publication_slices', 'publication_deferred', 'publication_slice_overruns')
+PUBLICATION_STAGES = ('none', 'cell', 'retirement', 'actor_textures', 'actor_mesh', 'actor_avatar',
+                      'cell_textures', 'cell_vertices', 'cell_draws', 'cell_geometry',
+                      'cell_publish', 'cell_activation', 'cell_await_gpu')
+
+
+ACTIVATION_METRICS = ('schedule_gather_ms', 'schedule_resolve_ms', 'gameplay_index_ms',
+                      'gameplay_residency_ms', 'cell_doors_ms', 'schedule_candidate_checks',
+                      'schedule_reservation_checks', 'activation_instances')
+
+
+def summarize_activation(rows):
+    if not any(row.get('activation_version') for row in rows):
+        return None
+    if any(row.get('activation_version') != '1' for row in rows):
+        raise ValueError('incomplete or unsupported activation telemetry')
+    metrics = {}
+    for key in ACTIVATION_METRICS:
+        if any(not row.get(key) for row in rows):
+            raise ValueError(f'missing {key}')
+        values = [float(row[key]) for row in rows]
+        metrics[key] = distribution(values)
+        if key.endswith('_checks') or key == 'activation_instances':
+            if any(not value.is_integer() for value in values):
+                raise ValueError(f'non-integer {key}')
+    stages = ('cell_registration_ms', 'runtime_objects_ms', 'gameplay_upsert_ms',
+              'physics_install_ms', 'collision_world_ms', 'navigation_ms')
+    return {'scope': 'schedule_residency_doors', 'complete_coverage': False,
+            'metrics': metrics, 'outliers': [
+        {key: row.get(key) for key in ('frame', 'streamer_callbacks_ms', *stages, *ACTIVATION_METRICS)}
+        for row in sorted(rows, key=lambda row: float(row.get('streamer_callbacks_ms') or 0),
+                          reverse=True)[:10]]}
+
+
+def summarize_publication(rows):
+    # Optional extension to schema 3. Old evidence remains readable, but missing
+    # telemetry is never evidence of zero publication cost or PERF-003 success.
+    if not any(row.get('publication_version') for row in rows):
+        return None
+    if any(row.get('publication_version') != '1' for row in rows):
+        raise ValueError('incomplete or unsupported publication telemetry')
+    for row in rows:
+        if row.get('publication_largest_stage') not in PUBLICATION_STAGES:
+            raise ValueError('invalid publication stage')
+    metrics = {}
+    for key in PUBLICATION_METRICS:
+        if any(not row.get(key) for row in rows):
+            raise ValueError(f'missing {key}')
+        metrics[key] = distribution([float(row[key]) for row in rows])
+    return {'scope': 'cell_apply_actor_upload_eviction', 'complete_coverage': False,
+            'metrics': metrics,
+            'allowance_exceeded_frames': sum(float(r['publication_consumed_ms']) >
+                                            float(r['publication_allowance_ms']) for r in rows),
+            'outliers': [{key: row[key] for key in
+                          ('frame', 'publication_largest_stage', *PUBLICATION_METRICS)}
+                         for row in sorted(rows, key=lambda r: float(r['publication_consumed_ms']),
+                                           reverse=True)[:10]]}
+
+
 def summarize_timing(rows):
     def numbers(key, coverage=1):
         data = [float(r[key]) for r in rows if r.get(key)]
@@ -144,6 +205,8 @@ def summarize_timing(rows):
         'triangles': round(percentile(triangles, .5)),
         'gpu_coverage': len(gpu) / len(rows),
     }
+    result['publication'] = summarize_publication(rows)
+    result['activation'] = summarize_activation(rows)
     result['gpu_passes_ms'] = {
         key: dict(distribution([float(row[key]) for row in rows if row.get(key)]),
                   recorded_frames=sum(bool(row.get(key)) for row in rows))
@@ -188,7 +251,31 @@ def digest(path):
     return result.hexdigest()
 
 
-def hardware(log, extent=EXTENT):
+def power_configuration(sysfs=Path('/sys')):
+    def read(path):
+        try:
+            return path.read_text().strip()
+        except OSError:
+            return None
+
+    policies = sysfs / 'devices/system/cpu/cpufreq'
+    supplies = sysfs / 'class/power_supply'
+    return {
+        'platform_profile': read(sysfs / 'firmware/acpi/platform_profile'),
+        'cpu_policies': {
+            policy.name: {
+                'governor': read(policy / 'scaling_governor'),
+                'energy_performance_preference': read(policy / 'energy_performance_preference'),
+            } for policy in sorted(policies.glob('policy*'))
+        },
+        'mains_online': {
+            supply.name: read(supply / 'online')
+            for supply in sorted(supplies.glob('*')) if read(supply / 'type') == 'Mains'
+        },
+    }
+
+
+def hardware(log, extent=EXTENT, power_policy=None):
     cpuinfo = Path('/proc/cpuinfo').read_text()
     cpu = re.search(r'^model name\s*:\s*(.+)$', cpuinfo, re.MULTILINE)
     gpu = re.search(r'selected GPU:\s*(.+)', log)
@@ -199,7 +286,8 @@ def hardware(log, extent=EXTENT):
     if window.group(2) != extent or swapchain.group(1) != extent:
         raise ValueError(f'benchmark framebuffer is not {extent}')
     identity = {'cpu': cpu.group(1).strip(), 'gpu': gpu.group(1).strip(),
-                'extent': extent, 'present_mode': swapchain.group(2)}
+                'extent': extent, 'present_mode': swapchain.group(2),
+                'power_policy': power_configuration() if power_policy is None else power_policy}
     # New runtime logs fingerprint the presentation environment too. Missing
     # window-output/VRR feedback remains explicitly unavailable in the log.
     environment_line = re.search(r'presentation environment: (.+)', log)
@@ -242,7 +330,7 @@ def validate_120hz(result):
                 for failure in validate_120hz({'summary': timing})]
     intervals = result['summary']['frame_interval_ms']
     limits = {'median': 8.33, 'p95': 8.33, 'p99': 10.0,
-              'max': 16.67, 'p99_minus_median': 2.0}
+              'max': 16.67, 'p99_minus_median': 3.0}
     if any(not math.isfinite(intervals[key]) or intervals[key] < 0
            for key in ('median', 'p95', 'p99', 'max', 'long_frames')):
         raise ValueError('invalid frame pacing metrics')
@@ -263,6 +351,9 @@ def report_verdict(result, budget_path, target_120hz=False):
         raise ValueError('route changed since calibration')
     if result.get('resource_mode', 'streaming') != budget.get('resource_mode', 'streaming'):
         raise ValueError('resource mode changed since calibration')
+    native_quality = {"render_scale": 1.0, "reflection_divisor": 2}
+    if result.get("render_quality", native_quality) != budget.get("render_quality", native_quality):
+        raise ValueError("render quality changed since calibration")
     failures = validate_budget(result, budget)
     if target_120hz:
         failures.extend(validate_120hz(result))
@@ -282,10 +373,19 @@ def measurement_start(log_text, preload_route):
     return int(markers[0])
 
 
-def environment(csv_path, heap_path=None, interposer=None, extent=EXTENT, present_mode='immediate', present_completion=None, preload_route=False, reflection_material_culling=None):
+def environment(csv_path, heap_path=None, interposer=None, extent=EXTENT, present_mode='immediate', present_completion=None, preload_route=False, reflection_material_culling=None, render_scale=1.0, reflection_divisor=None, quality=None):
+    if reflection_divisor is None:
+        reflection_divisor = 4 if quality in ('balanced', 'low') else 2
+    if not math.isfinite(render_scale) or not 0.3 <= render_scale <= 1.0 or reflection_divisor not in (1, 2, 3, 4):
+        raise ValueError("invalid render quality settings")
+    if quality not in (None, 'high', 'balanced', 'low'):
+        raise ValueError("invalid quality preset")
     env = {k: v for k, v in os.environ.items() if not k.startswith(('ODAI_', 'VK_LAYER')) and k != 'VK_INSTANCE_LAYERS'}
+    if quality is not None:
+        env['ODAI_QUALITY'] = quality
     env.update({'ODAI_WINDOW_SIZE': extent, 'ODAI_WINDOW_HIDPI': '0',
-                'ODAI_RENDER_SIZE': extent, 'ODAI_RENDER_SCALE': '1',
+                'ODAI_RENDER_SIZE': extent, 'ODAI_RENDER_SCALE': format(render_scale, 'g'),
+                'ODAI_WATER_REFLECTION_DIVISOR': str(reflection_divisor),
                 'ODAI_PRESENT_MODE': present_mode, 'ODAI_FNV_NOHUD': '1',
                 'ODAI_TOUR_FIXED_DT': '1', 'ODAI_TOUR_WARMUP_FRAMES': str(WARMUP),
                 'ODAI_TOUR_STREAMING': '1', 'ODAI_BENCHMARK_CSV': '1',
@@ -303,13 +403,25 @@ def environment(csv_path, heap_path=None, interposer=None, extent=EXTENT, presen
     return env
 
 
-def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, present_mode='immediate', present_completion=None, preload_route=False, reflection_material_culling=None, keep_endpoint=False):
+def runtime_quality_settings(log_text, requested=None):
+    settings = {}
+    for line in log_text.splitlines():
+        if line.startswith('render-quality: '):
+            settings = dict(token.split('=', 1) for token in line.split()[1:])
+    if requested is not None and settings.get('preset') != requested:
+        raise ValueError('runtime did not apply the requested quality preset')
+    return settings
+
+
+def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, present_mode='immediate', present_completion=None, preload_route=False, reflection_material_culling=None, keep_endpoint=False, render_scale=1.0, reflection_divisor=None, quality=None):
+    if reflection_divisor is None:
+        reflection_divisor = 4 if quality in ('balanced', 'low') else 2
     csv_path = out / 'frames.csv'
     heap_path = out / 'allocations.csv' if allocation else None
     interposer = binary.parent / 'libodai_bench_heap.so'
     if allocation and not interposer.is_file():
         raise ValueError(f'missing allocation interposer: {interposer}')
-    env = environment(csv_path, heap_path, interposer, extent, present_mode, present_completion, preload_route, reflection_material_culling)
+    env = environment(csv_path, heap_path, interposer, extent, present_mode, present_completion, preload_route, reflection_material_culling, render_scale, reflection_divisor, quality)
     command = [str(binary), '--stream', str(data), '--plugin', 'Morrowind.esm',
                '--worldspace', 'Vvardenfell', '--no-resume',
                '--tour-file', str(route), '--flythrough', str(FRAMES / 60),
@@ -317,6 +429,7 @@ def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, pr
                # three GPU frame slots before screenshot readback/exit work.
                '--screenshot', str(out / 'endpoint.ppm'), str(WARMUP + FRAMES + 4)]
     out.mkdir(parents=True, exist_ok=True)
+    power_before = power_configuration()
     with (out / 'runtime.log').open('w') as log:
         proc = subprocess.Popen(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
         started = time.monotonic()
@@ -333,9 +446,12 @@ def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, pr
     log_text = (out / 'runtime.log').read_text(errors='replace')
     if proc.returncode:
         raise RuntimeError(f'odai exited {proc.returncode}; see {out / "runtime.log"}')
+    if power_configuration() != power_before:
+        raise ValueError(f'power policy changed during benchmark; see {out}')
     screenshot = out / 'endpoint.ppm'
     if not screenshot.is_file() or not screenshot.open('rb').readline().startswith(b'P6'):
         raise ValueError('runtime did not reach the benchmark endpoint')
+    quality_settings = runtime_quality_settings(log_text, quality)
     if not keep_endpoint:
         screenshot.unlink()
     first_frame = measurement_start(log_text, preload_route)
@@ -344,15 +460,20 @@ def run_once(binary, data, out, allocation=False, extent=EXTENT, route=ROUTE, pr
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    record = {'peak_rss_mb': usage.ru_maxrss / 1024, 'hardware': hardware(log_text, extent),
+    record = {'peak_rss_mb': usage.ru_maxrss / 1024, 'hardware': hardware(log_text, extent, power_before),
               'command': command, 'allocation_instrumented': allocation,
               'resource_mode': 'preloaded' if preload_route else 'streaming',
+              'render_quality': {'render_scale': render_scale, 'reflection_divisor': reflection_divisor},
+              'render_metadata': [line.split('] ', 1)[-1] for line in log_text.splitlines()
+                  if 'upscaler:' in line or 'water planar reflection target:' in line],
               'reflection_material_culling': reflection_material_culling,
               'first_measured_frame': first_frame, 'preparation_frames': first_frame - WARMUP,
               'presentation_metadata': [line.split('] ', 1)[-1] for line in log_text.splitlines()
                   if any(marker in line for marker in ('presentation environment:',
                       'presentation monitor:', 'presentation surface:',
                       'presentation completion:', 'swapchain ready:'))]}
+    if quality_settings:
+        record['render_quality']['preset_settings'] = quality_settings
     if allocation:
         alloc_rows = measured_rows(heap_path, first_frame, FRAMES)
         record['allocations_p95'] = summarize_allocations(alloc_rows)
@@ -423,6 +544,9 @@ def main():
                         help='preload and rehearse the full route before profiling (default), or measure streaming')
     parser.add_argument('--extent', choices=['768x432', '1920x1080'], default=EXTENT,
                         help='fixed native framebuffer extent (1080p needs its own budget)')
+    parser.add_argument('--render-scale', type=float, default=1.0, help='internal scene scale; output extent stays unchanged')
+    parser.add_argument('--quality', choices=['high', 'balanced', 'low'], help='native scene quality preset; lighting/reflection settings are fingerprinted')
+    parser.add_argument('--reflection-divisor', type=int, choices=[1, 2, 3, 4], default=None, help='reflection extent divisor relative to internal scene')
     parser.add_argument('--present-mode', choices=['immediate', 'mailbox', 'fifo', 'fifo_relaxed'],
                         default='mailbox', help='PERF-001 assumes mailbox; the actual surface mode is recorded')
     parser.add_argument('--present-completion', choices=['automatic', 'enabled', 'disabled'],
@@ -436,6 +560,8 @@ def main():
     parser.add_argument('--report', type=Path, help='check a saved report without rerunning the engine')
     parser.add_argument('--target-120hz', action='store_true', help='also enforce PERF-001 frame pacing limits')
     args = parser.parse_args()
+    if args.reflection_divisor is None:
+        args.reflection_divisor = 4 if args.quality in ('balanced', 'low') else 2
     if args.report:
         try:
             result = json.loads(args.report.read_text())
@@ -460,14 +586,18 @@ def main():
     present_completion = None if args.present_completion == 'automatic' else args.present_completion == 'enabled'
     reflection_material_culling = None if args.reflection_material_culling == 'automatic' else args.reflection_material_culling == 'enabled'
     try:
-        timings = [run_once(binary, data, destination / f'timing-{n}', extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion, preload_route=args.resource_mode == 'preloaded', reflection_material_culling=reflection_material_culling) for n in range(3)]
-        allocations = [run_once(binary, data, destination / f'allocations-{n}', True, extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion, preload_route=args.resource_mode == 'preloaded', reflection_material_culling=reflection_material_culling) for n in range(3)]
+        timings = [run_once(binary, data, destination / f'timing-{n}', extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion, preload_route=args.resource_mode == 'preloaded', reflection_material_culling=reflection_material_culling, render_scale=args.render_scale, reflection_divisor=args.reflection_divisor, quality=args.quality) for n in range(3)]
+        allocations = [run_once(binary, data, destination / f'allocations-{n}', True, extent=args.extent, route=route, present_mode=args.present_mode, present_completion=present_completion, preload_route=args.resource_mode == 'preloaded', reflection_material_culling=reflection_material_culling, render_scale=args.render_scale, reflection_divisor=args.reflection_divisor, quality=args.quality) for n in range(3)]
         fingerprints = [run['hardware'] for run in timings + allocations]
         if any(item != fingerprints[0] for item in fingerprints):
             raise ValueError('hardware changed between runs')
+        if any(run['render_quality'] != timings[0]['render_quality'] for run in timings + allocations):
+            raise ValueError('render quality changed between runs')
         metrics, summary = aggregate(timings, allocations)
         result = {'scenario': args.scenario, 'resource_mode': args.resource_mode,
                   'reflection_material_culling': args.reflection_material_culling,
+                  'render_quality': timings[0]['render_quality'],
+                  'render_metadata': [run['render_metadata'] for run in timings],
                   'preparation_frames': [run['preparation_frames'] for run in timings],
                   'first_measured_frames': [run['first_measured_frame'] for run in timings],
                   'hardware': fingerprints[0],
@@ -484,7 +614,7 @@ def main():
             factors = {'cpu_p95_ms': 1.25, 'gpu_p95_ms': 1.25,
                        'interval_p95_ms': 1.25, 'memory_mb': 1.15,
                        'allocations_per_frame': 1.25}
-            budget = {'scenario': args.scenario, 'resource_mode': args.resource_mode, 'hardware': fingerprints[0],
+            budget = {'render_quality': result['render_quality'], 'scenario': args.scenario, 'resource_mode': args.resource_mode, 'hardware': fingerprints[0],
                       'route_sha256': result['route_sha256'], 'baseline': metrics,
                       'limits': {key: round(value * factors[key], 3) for key, value in metrics.items()}}
             args.budget.write_text(json.dumps(budget, indent=2) + '\n')

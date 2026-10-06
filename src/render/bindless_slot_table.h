@@ -39,6 +39,10 @@ public:
     void setCapacity(std::uint32_t capacity) { m_capacity = capacity; }
     [[nodiscard]] std::uint32_t capacity() const { return m_capacity; }
 
+    [[nodiscard]] bool contains(const std::string& key) const {
+        return !key.empty() && m_slotByKey.contains(key);
+    }
+
     // Reserves a slot for `key`. An empty key is never deduplicated: it always
     // takes a fresh slot and can only be released by index.
     Acquisition acquire(const std::string& key) {

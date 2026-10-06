@@ -275,7 +275,7 @@ struct alignas(16) CameraUniform {
     // src/render/shaders/light_clusters.slang for the scheme.
     //
     // config0 = (grid x, grid y, grid z, tile size in pixels)
-    // config1 = (slice scale, slice bias, unused, unused)
+    // config1 = (slice scale, slice bias, reflected masks enabled, reflection plane y)
     //
     // A ZERO GRID MEANS THE PASS DID NOT RUN and every consumer falls back to
     // walking the full light array. That is the safe direction: a stale mask

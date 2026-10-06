@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 
 namespace odai::render {
 
@@ -58,16 +59,20 @@ RendererBackend::VisibleImportedDrawCounts RendererBackend::buildVisibleImported
         outDraws.reserve(m_importedMeshDraws.size());
     }
     m_visibleImportedPageOrder.clear();
+    const bool fineCulling = std::getenv("ODAI_DEBUG_NO_IMPORTED_FINE_CULL") == nullptr;
+    const ImportedShapeClipTest shapeClip(clipMatrix, clipMargin);
+    static const bool legacyPlanes = std::getenv("ODAI_DEBUG_FULL_CLIP_PLANES") != nullptr;
     for (std::size_t pageIndex = 0; pageIndex < m_importedPageDrawRanges.size(); ++pageIndex) {
         const ImportedScenePageDrawRange& page = m_importedPageDrawRanges[pageIndex];
         if (page.drawCount == 0u || page.boundsMax[1] < minimumY - 32.0f ||
-            !importedBoundsIntersectClip(page.boundsMin, page.boundsMax, clipMatrix, clipMargin)) {
+            !(legacyPlanes ? importedBoundsIntersectClip(page.boundsMin, page.boundsMax, clipMatrix, clipMargin)
+                           : shapeClip.intersects(page.boundsMin, page.boundsMax))) {
             continue;
         }
         m_visibleImportedPageOrder.push_back(static_cast<std::uint32_t>(pageIndex));
     }
 
-    const auto appendDrawRange = [&](std::uint32_t firstDraw, std::uint32_t drawCount) {
+    const auto appendDrawRange = [&](std::uint32_t firstDraw, std::uint32_t drawCount, bool terrain = false) {
         if (drawCount == 0u || firstDraw >= m_importedMeshDraws.size()) {
             return std::uint32_t{0};
         }
@@ -77,6 +82,16 @@ RendererBackend::VisibleImportedDrawCounts RendererBackend::buildVisibleImported
         std::uint32_t appended = 0u;
         for (std::uint32_t i = firstDraw; i < end; ++i) {
             if (m_importedVegetationLodVisible[i] == 0u) continue;
+            const auto& draw = m_importedMeshDraws[i];
+            // Terrain can displace during tessellation; rigid animation and
+            // vegetation retain their conservative page visibility.
+            if (fineCulling && !terrain && draw.boundsValid && draw.rigidAnimationIndex == 0xffffffffu &&
+                draw.vegetationLod == 0u && !draw.distantLodTessellation &&
+                (draw.boundsMax[1] < minimumY - 32.0f ||
+                 !(legacyPlanes ? shapeClip.intersectsAllPlanes(draw.boundsMin, draw.boundsMax)
+                               : shapeClip.intersects(draw.boundsMin, draw.boundsMax)))) {
+                continue;
+            }
             outDraws.push_back(m_importedMeshDraws[i]);
             ++appended;
         }
@@ -90,14 +105,14 @@ RendererBackend::VisibleImportedDrawCounts RendererBackend::buildVisibleImported
         if (m_importedPageNearTerrain[pageIndex] == 0u) continue;
         const ImportedScenePageDrawRange& page = m_importedPageDrawRanges[pageIndex];
         counts.nearTerrain += appendDrawRange(
-            page.firstDraw, std::min(page.terrainDrawCount, page.drawCount));
+            page.firstDraw, std::min(page.terrainDrawCount, page.drawCount), true);
     }
     counts.terrain = counts.nearTerrain;
     for (const std::uint32_t pageIndex : m_visibleImportedPageOrder) {
         if (m_importedPageNearTerrain[pageIndex] != 0u) continue;
         const ImportedScenePageDrawRange& page = m_importedPageDrawRanges[pageIndex];
         counts.terrain += appendDrawRange(
-            page.firstDraw, std::min(page.terrainDrawCount, page.drawCount));
+            page.firstDraw, std::min(page.terrainDrawCount, page.drawCount), true);
     }
     for (const std::uint32_t pageIndex : m_visibleImportedPageOrder) {
         const ImportedScenePageDrawRange& page = m_importedPageDrawRanges[pageIndex];

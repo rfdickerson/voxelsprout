@@ -1,5 +1,8 @@
 #include "bethesda/living_world.h"
 
+#include "core/frame_profiler.h"
+#include "core/log.h"
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -75,6 +78,7 @@ void LivingWorldSimulation::reset(LivingWorldConfig config) {
     }
     m_cells.clear();
     m_schedules = {};
+    m_publicationStats = {};
     m_archetypes.clear();
     m_anchors.clear();
     m_physicsPolicies.clear();
@@ -89,7 +93,10 @@ void LivingWorldSimulation::reset(LivingWorldConfig config) {
 
 void LivingWorldSimulation::installCells(std::vector<GameplayCellPayload> cells) {
     m_cells = std::move(cells);
-    m_schedules = SystemicScheduleCompiler{}.compile(m_cells);
+    core::Stopwatch installTimer;
+    m_schedules = SystemicScheduleCompiler{}.compile(m_cells, &m_publicationStats);
+    const float compileMs = installTimer.elapsedMs();
+    const core::Stopwatch indexTimer;
     m_archetypes.clear();
     m_anchors.clear();
     m_physicsPolicies.clear();
@@ -104,17 +111,39 @@ void LivingWorldSimulation::installCells(std::vector<GameplayCellPayload> cells)
             m_physicsPolicies.insert_or_assign(policy.object, policy);
         }
     }
+    m_publicationStats.indexMs = indexTimer.elapsedMs();
     m_needsEvaluation = true;
+    if (std::getenv("ODAI_STREAMING_DIAGNOSTICS"))
+        VOX_LOGI("performance") << "gameplay install compile=" << compileMs
+            << " index=" << installTimer.elapsedMs() - compileMs << " cells=" << m_cells.size();
 }
 
 void LivingWorldSimulation::upsertCell(GameplayCellPayload cell) {
+    m_publicationStats = {};
     const auto existing = std::find_if(m_cells.begin(), m_cells.end(),
         [&](const GameplayCellPayload& current) {
             return current.space == cell.space;
         });
-    if (existing == m_cells.end()) m_cells.push_back(std::move(cell));
-    else *existing = std::move(cell);
-    installCells(std::move(m_cells));
+    if (existing != m_cells.end() && *existing == cell) return;
+    if (existing == m_cells.end()) {
+        m_cells.push_back(std::move(cell));
+        const auto& added = m_cells.back();
+        // A new cell is last in the original traversal order, so assigning its
+        // keys preserves duplicate-key precedence without rebuilding old maps.
+        const core::Stopwatch indexTimer;
+        for (const auto& actor : added.actors) m_archetypes.insert_or_assign(actor.actor, actor);
+        for (const auto& anchor : added.anchors) m_anchors.insert_or_assign(anchor.object, anchor);
+        for (const auto& policy : added.physicsPolicies) m_physicsPolicies.insert_or_assign(policy.object, policy);
+        const float indexMs = indexTimer.elapsedMs();
+        m_schedules = SystemicScheduleCompiler{}.compile(m_cells, &m_publicationStats);
+        m_publicationStats.indexMs = indexMs;
+        m_needsEvaluation = true;
+    } else {
+        // Replacement may remove keys or expose an earlier cell's duplicate.
+        // Keep the complete rebuild for that less frequent case.
+        *existing = std::move(cell);
+        installCells(std::move(m_cells));
+    }
 }
 
 void LivingWorldSimulation::setResidentSpaces(std::vector<RuntimeSpaceState> spaces) {

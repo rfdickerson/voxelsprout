@@ -1,4 +1,5 @@
 #include "core/frame_profiler.h"
+#include "core/publication_budget.h"
 #include "core/grid3.h"
 #include "core/hash.h"
 #include "core/lcg.h"
@@ -28,6 +29,83 @@ void expectTrue(bool condition, const char* message) {
 // procgen/rng.h, world/chunk_grid_worldgen.cc, game/game_sim.cc, and
 // tools/strategy_map_gen_main.cc before they were merged into core/hash.h.
 // A change here means previously generated content no longer reproduces.
+struct PublicationTestClock {
+    using duration = std::chrono::nanoseconds;
+    using time_point = std::chrono::time_point<PublicationTestClock>;
+    static inline time_point time{};
+    static time_point now() { return time; }
+};
+
+void testSharedPublicationBudget() {
+    using namespace std::chrono_literals;
+    using Budget = odai::core::BasicPublicationBudget<PublicationTestClock>;
+    using Stage = odai::core::PublicationStage;
+    Budget budget;
+    expectTrue(!budget.active(), "startup has no foreground frame budget");
+    budget.beginFrame();
+    for (int stage = 0; stage < 4; ++stage) {
+        Budget::Slice slice(&budget, stage % 2 ? Stage::ActorTextures : Stage::Cell);
+        expectTrue(bool(slice), "independent clients share the remaining allowance");
+        PublicationTestClock::time += 250us;
+    }
+    expectTrue(budget.stats().consumedMs == 1.0, "exact exhaustion is charged without float drift");
+    expectTrue(budget.stats().sliceOverruns == 0, "exact slice limit is permitted");
+    {
+        Budget::Slice denied(&budget, Stage::Retirement);
+        expectTrue(!denied, "no first-item exception after another client exhausts allowance");
+    }
+    expectTrue(budget.stats().deferred == 1 && budget.stats().slices == 4,
+               "deferral does not count as performed work");
+    budget.endFrame();
+    budget.beginFrame();
+    PublicationTestClock::time += 20ms;
+    {
+        Budget::Slice oversized(&budget, Stage::Cell);
+        PublicationTestClock::time += 1500us;
+        expectTrue(oversized.exhausted(), "active slice sees elapsed deadline before admitting another item");
+    }
+    expectTrue(budget.stats().consumedMs == 1.5 && budget.stats().largestSliceMs == 1.5,
+               "oversized indivisible work is reported untruncated; unrelated work is excluded");
+    expectTrue(budget.stats().sliceOverruns == 1 && budget.stats().largestStage == Stage::Cell,
+               "overrun identifies its owning stage");
+    budget.endFrame();
+    budget.beginFrame();
+    expectTrue(budget.available() && budget.stats().consumedMs == 0,
+               "next frame receives fresh allowance without borrowing or carrying debt");
+    { Budget::Slice empty(&budget, Stage::ActorMesh); }
+    expectTrue(budget.stats().slices == 1, "zero-cost cache hit is still work");
+    budget.endFrame();
+    budget.beginFrame(0ns);
+    { Budget::Slice denied(&budget, Stage::Cell); expectTrue(!denied, "zero allowance does not force progress"); }
+    {
+        Budget::Slice startup(nullptr, Stage::Cell);
+        PublicationTestClock::time += 1s;
+        expectTrue(bool(startup) && !startup.exhausted(), "explicit startup scope is unbudgeted");
+    }
+    expectTrue(budget.stats().consumedMs == 0, "startup does not mutate the shared frame allowance");
+}
+
+void testPublicationWorkLimitAndSliceDeadline() {
+    using namespace std::chrono_literals;
+    using Budget = odai::core::BasicPublicationBudget<PublicationTestClock>;
+    using Stage = odai::core::PublicationStage;
+    Budget budget;
+    budget.beginFrame(1ms, 250us, 2);
+    {
+        Budget::Slice slice(&budget, Stage::Cell);
+        PublicationTestClock::time += 250us;
+        expectTrue(slice.exhausted(), "slice yields at 250us even with frame allowance left");
+    }
+    { Budget::Slice slice(&budget, Stage::ActorTextures); expectTrue(bool(slice), "second client progresses"); }
+    { Budget::Slice slice(&budget, Stage::Retirement); expectTrue(!slice, "zero-time work shares finite admission count"); }
+    budget.endFrame();
+    budget.beginFrame(1ms, 250us, 0);
+    { Budget::Slice slice(&budget, Stage::Cell); expectTrue(!slice, "zero work allowance admits no operation"); }
+    budget.endFrame();
+    budget.beginFrame(1ms, 250us, 1);
+    { Budget::Slice slice(&budget, Stage::Retirement); expectTrue(bool(slice), "retirement progresses on fresh frame"); }
+}
+
 void testCoordinateHashGoldenVectors() {
     using odai::core::hashCoords2d;
     expectTrue(hashCoords2d(17, -5, 3) == 0xFF9C24B0u, "hashCoords2d(17,-5,3) golden");
@@ -441,6 +519,8 @@ void testRayIntersection() {
 }  // namespace
 
 int main() {
+    testSharedPublicationBudget();
+    testPublicationWorkLimitAndSliceDeadline();
     testAabb();
     testRayIntersection();
     testLcgIsBitExactWithTheReplacedInlineCopies();

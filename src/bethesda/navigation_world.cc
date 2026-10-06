@@ -488,8 +488,16 @@ bool ActorNavigationWorld::findNearestGenerated(
     float bestScore = std::numeric_limits<float>::infinity();
     bool found = false;
     for (const auto& [cellCoord, cell] : m_generatedCells) {
-        for (std::size_t index = 0u; index < cell.nodes.size(); ++index) {
-            const GeneratedNode& node = cell.nodes[index];
+        // Worker-prepared nodes are sorted by raster X/Z/height. Restrict
+        // exact nearest-point evaluation to the requested X slab; scores and
+        // stable tie-breaking remain identical to the full resident scan.
+        const auto first = std::lower_bound(cell.nodes.begin(), cell.nodes.end(),
+            point.x - maxHorizontalDistance,
+            [](const GeneratedNode& node, float x) { return node.position.x < x; });
+        for (auto it = first; it != cell.nodes.end() &&
+                it->position.x <= point.x + maxHorizontalDistance; ++it) {
+            const std::size_t index = static_cast<std::size_t>(it - cell.nodes.begin());
+            const GeneratedNode& node = *it;
             const float horizontalSquared = distanceSquaredXZ(point, node.position);
             const float vertical = std::abs(point.y - node.position.y);
             if (horizontalSquared > maxHorizontalSquared || vertical > maxVerticalDistance) {
@@ -774,8 +782,16 @@ bool ActorNavigationWorld::buildGeneratedWanderPath(
     std::size_t startNode = std::numeric_limits<std::size_t>::max();
     for (const auto& [coord, cell] : cells) {
         (void)coord;
-        for (std::size_t local = 0u; local < cell->nodes.size(); ++local) {
-            const GeneratedNode& node = cell->nodes[local];
+        float minX = origin.x - radius, maxX = origin.x + radius;
+        if (cell == startLocation.cell) {
+            minX = std::min(minX, startLocation.point.x);
+            maxX = std::max(maxX, startLocation.point.x);
+        }
+        const auto first = std::lower_bound(cell->nodes.begin(), cell->nodes.end(), minX,
+            [](const GeneratedNode& node, float x) { return node.position.x < x; });
+        for (auto it = first; it != cell->nodes.end() && it->position.x <= maxX; ++it) {
+            const std::size_t local = static_cast<std::size_t>(it - cell->nodes.begin());
+            const GeneratedNode& node = *it;
             if (distanceSquaredXZ(node.position, origin) > radiusSquared &&
                 !(cell == startLocation.cell && local == startLocation.node)) {
                 continue;

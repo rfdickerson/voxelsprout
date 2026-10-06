@@ -36,6 +36,10 @@ void testSharedKeyUploadsOnce() {
     CHECK(first.slotIndex == 0u);
     CHECK(first.needsUpload);
 
+    CHECK(table.contains("textures/landscape/rock01.dds"));
+    CHECK(!table.contains("unknown"));
+    CHECK(table.refCount(first.slotIndex) == 1u); // querying never acquires
+
     // Forty more cells place the same rock.
     for (int i = 0; i < 40; ++i) {
         const auto again = table.acquire("textures/landscape/rock01.dds");
@@ -58,6 +62,7 @@ void testSharedKeyUploadsOnce() {
     CHECK(table.refCount(first.slotIndex) == 0u);
     CHECK(table.residentCount() == 0u);
     CHECK(table.freeCount() == 1u);
+    CHECK(!table.contains("textures/landscape/rock01.dds"));
 }
 
 // Slots must be recycled rather than the table growing without bound -- this is
@@ -190,6 +195,7 @@ void testEmptyKeyIsNeverDeduplicated() {
     CHECK(a.slotIndex != b.slotIndex);
     CHECK(a.needsUpload);
     CHECK(b.needsUpload);
+    CHECK(!table.contains(""));
     CHECK(table.residentCount() == 0u);  // keyless entries are not in the key map
     CHECK(table.slotCount() == 2u);
 

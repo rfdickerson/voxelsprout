@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -262,9 +263,46 @@ void testTes3GeneratedMeshUsesTypedTeleportDoor() {
     assert(samePoint(activation->arrivalPosition, {1056.0f, 48.0f, 96.0f}));
 }
 
+void testGeneratedProjectionMatchesFullScan() {
+    odai::importer::ImportedScene scene;
+    addFloor(scene, -512, 512, -512, 512, 0);
+    addFloor(scene, -512, 512, -512, 512, 180);
+    GeneratedNavigationConfig config;
+    config.cellSize = 64;
+    const auto prepared = ActorNavigationWorld::prepareGeneratedCell(scene, config);
+    ActorNavigationWorld world;
+    world.installGeneratedCell({-1, -1}, prepared);
+    for (float x : {-600.f, -480.f, -32.f, 0.f, 480.f, 600.f}) {
+        for (float z : {-600.f, -32.f, 480.f}) {
+            for (float y : {0.f, 170.f, 500.f}) {
+                bool found = false;
+                float best = std::numeric_limits<float>::infinity();
+                Vector3 expected{};
+                for (const auto& node : prepared.nodes) {
+                    const float dx = x - node.position.x, dz = z - node.position.z;
+                    const float dy = std::abs(y - node.position.y);
+                    const float horizontal = dx * dx + dz * dz;
+                    if (horizontal > 128.f * 128.f || dy > 200.f) continue;
+                    const float score = horizontal + dy * dy * 4;
+                    if (score < best - 1.e-5f) {
+                        best = score; expected = node.position; found = true;
+                    }
+                }
+                Vector3 actual{};
+                assert(world.projectPoint(x, y, z, 128, 200, actual) == found);
+                if (found) assert(samePoint(actual, expected));
+            }
+        }
+    }
+    world.removeCell({-1, -1});
+    Vector3 actual{};
+    assert(!world.projectPoint(0, 0, 0, 128, 200, actual));
+}
+
 }  // namespace
 
 int main() {
+    testGeneratedProjectionMatchesFullScan();
     testResidentMeshesStitchAtSharedBorder();
     testVisibleGapDoesNotStitch();
     testPartialRouteStaysOnReachableResidentMesh();

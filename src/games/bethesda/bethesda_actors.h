@@ -145,6 +145,11 @@ struct SkinnedActor {
     std::vector<std::pair<std::uint32_t, std::int32_t>> inventoryStacks;
     odai::importer::bethesda::FalloutCharacter character;
     std::vector<odai::importer::ImportedSceneTexture> textures;
+    // Derived from immutable texture bytes during preparation, never serialized.
+    std::vector<std::string> textureKeys;
+    // Runtime-only progress; the renderer instance owns partial references.
+    std::size_t nextUploadTexture = 0;
+    std::vector<std::uint32_t> uploadedTextureSlots;
     std::vector<odai::importer::ImportedScenePackedDraw> draws;
 
     // idle plays whenever the actor is not in conversation; talk plays while it
@@ -411,18 +416,6 @@ bool loadGoodspringsActors(
     const odai::importer::bethesda::FalloutActorScan* actorCatalog = nullptr,
     const std::unordered_map<std::uint32_t, std::string>* catalogVoiceFolderPlugin = nullptr,
     const ActorPlacementRuntimeResolver& placementRuntimeResolver = {});
-
-// Imports a small number of Whiterun guards from a separate Skyrim Data
-// directory without importing Skyrim world records into the active game.
-// Returned actors use synthetic, stable TES3 reference identities; the caller
-// owns final navmesh projection and runtime-world registration in Balmora.
-bool loadSkyrimGuardShowcase(
-    const std::filesystem::path& skyrimDataDirectory,
-    const float engineCentre[3],
-    std::uint32_t firstInstanceSlot,
-    std::size_t guardCount,
-    std::vector<SkinnedActor>& outGuards,
-    std::string& outDetail);
 
 // Builds Skyrim's male Player base as a read-only visual avatar. The returned
 // actor has no runtime identity and is never inserted in the NPC population;

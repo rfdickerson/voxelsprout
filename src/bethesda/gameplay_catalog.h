@@ -216,10 +216,20 @@ struct ScheduleCompileResult {
     std::vector<std::string> diagnostics;
 };
 
+// Half-open daily intervals; equal endpoints mean all day. Wrapping and
+// endpoints outside the day preserve the historical minute-scan semantics.
+[[nodiscard]] bool scheduleIntervalsOverlap(std::uint16_t aStart, std::uint16_t aEnd,
+                                            std::uint16_t bStart, std::uint16_t bEnd);
+
+struct ScheduleCompileStats {
+    float gatherMs = 0, resolveMs = 0, indexMs = 0;
+    std::uint64_t candidateChecks = 0, reservationChecks = 0;
+};
+
 class SystemicScheduleCompiler {
 public:
     ScheduleCompileResult compile(
-        const std::vector<GameplayCellPayload>& cells) const;
+        const std::vector<GameplayCellPayload>& cells, ScheduleCompileStats* stats = nullptr) const;
 
     [[nodiscard]] static const ScheduleEntry* entryAt(
         const ActorSchedule& schedule, std::uint16_t minuteOfDay);

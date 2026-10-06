@@ -2,6 +2,7 @@
 #include "games/bethesda/bethesda_app.h"
 
 #include "render/upscale/upscale_policy.h"
+#include "render/quality_presets.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -31,6 +32,26 @@ int main(int argc, char** argv) {
         std::cerr << "Could not start ODAI setup. Install odai-launcher and Python 3 Tk, "
                      "or use --profile <path> with --scenario skyrim-bleak-falls.\n";
         return 1;
+    }
+    std::string qualityName = std::getenv("ODAI_QUALITY") ? std::getenv("ODAI_QUALITY") : "";
+    // Apply before renderer initialization and showcase defaults. CLI chooses
+    // the preset; explicit individual settings remain authoritative.
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--quality") != 0) continue;
+        if (++i == argc) {
+            std::cerr << "--quality requires high|balanced|low\n";
+            return 1;
+        }
+        qualityName = argv[i];
+    }
+    if (!qualityName.empty()) {
+        const auto* preset = odai::render::findQualityPreset(qualityName);
+        if (!preset) {
+            std::cerr << "unknown quality preset: " << qualityName << " (high|balanced|low)\n";
+            return 1;
+        }
+        for (std::size_t i = 0; i < preset->values.size(); ++i)
+            setenv(odai::render::qualitySettingNames[i], preset->values[i], 0);
     }
     const bool renderResolutionExplicit =
         std::getenv("ODAI_RENDER_SIZE") != nullptr ||
@@ -108,7 +129,9 @@ int main(int argc, char** argv) {
         app.setUpscalerSettings(upscaler);
     }
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) {
+        if (std::strcmp(argv[i], "--quality") == 0 && i + 1 < argc) {
+            ++i; // Already validated and applied before defaults above.
+        } else if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) {
             app.setScenePath(argv[++i]);
             conflictingShowcaseOption = true;
         } else if (std::strcmp(argv[i], "--stream") == 0 && i + 1 < argc) {
@@ -345,6 +368,9 @@ int main(int argc, char** argv) {
             }
             app.setCaptureSeed(static_cast<std::uint32_t>(value));
         } else if (std::strcmp(argv[i], "--help") == 0) {
+            std::cout << "--quality high|balanced|low (also $ODAI_QUALITY): native scene/TAA;\n"
+                         "  balanced reduces GI, distant shadows and reflections; low also\n"
+                         "  disables AO and shortens shadow distance. Per-setting overrides win.\n";
             std::cout << "ODAI " << ODAI_VERSION << "\n  --setup: open content setup\n  --version: print build version\n";
             std::cout << "  --scenario-report <file.jsonl>: append observed checkpoints; F8 marks a checkpoint\n";
             std::cout << "odai [--scene <path.bin>]\n"
@@ -604,6 +630,12 @@ int main(int argc, char** argv) {
             return 1;
         }
         app.setContentProfilePath(profiles.front().string());
+    }
+    if (!qualityName.empty()) {
+        std::cout << "render-quality: preset=" << qualityName;
+        for (const auto* name : odai::render::qualitySettingNames)
+            std::cout << " " << name << "=" << std::getenv(name);
+        std::cout << '\n';
     }
     if (!app.init("ODAI")) {
         return 1;

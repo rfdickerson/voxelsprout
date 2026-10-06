@@ -1,4 +1,5 @@
 #pragma once
+#include "render/imported_scene_upload.h"
 
 #include "bethesda/runtime_render_delta.h"
 #include "import/imported_scene.h"
@@ -18,6 +19,7 @@ using UiTextureId = std::uint32_t;
 namespace odai::render {
 
 class RendererBackend;
+struct PreparedImportedSceneGeometry;
 
 struct RuntimeDeltaApplyStats {
     std::size_t received = 0u;
@@ -56,7 +58,16 @@ public:
     // still grows automatically when required.
     bool reserveImportedSceneGeometry(
         std::uint64_t vertexCapacity, std::uint64_t indexCapacity);
-    std::size_t addImportedSceneChunk(const odai::importer::ImportedScene& scene);
+    // Optional geometry is prepared from this immutable packed scene. The
+    // renderer consumes its triangle storage; do not reuse it after publication.
+    std::size_t addImportedSceneChunk(const odai::importer::ImportedScene& scene,
+        std::span<const std::string> preparedTextureKeys = {},
+        PreparedImportedSceneGeometry* preparedGeometry = nullptr);
+    // Input payload must outlive the continuation. Destroy it on this owning
+    // thread before replacing/clearing the scene or destroying the renderer.
+    ImportedSceneUpload beginImportedSceneChunk(const importer::ImportedScene& scene,
+        std::span<const std::string> keys = {}, PreparedImportedSceneGeometry* geometry = nullptr);
+    ImportedUploadProgress advanceImportedSceneChunk(ImportedSceneUpload& upload);
     void removeImportedSceneChunk(std::size_t chunkIndex);
     // Capture-only readiness fence. Waits on the upload timeline values already
     // signalled by chunk staging; it never drains unrelated device work.
@@ -92,9 +103,22 @@ public:
     // remapping addImportedSceneChunk does for world geometry, so there is no
     // other way for a skinned actor to be textured. Call before
     // uploadSkinnedMeshTemplate and write the slots into the vertices.
+    // Optional keys must come from these exact immutable texture bytes and
+    // metadata (prepareImportedTextureKeys). Empty keys retain the legacy path.
+    // A nonzero byte budget requires nextTexture, initially zero. Continue
+    // with the same immutable inputs/cursor and merge the returned slots until
+    // the cursor reaches textures.size(). Existing references remain owned by
+    // the instance across calls. Cached textures consume no byte budget. One
+    // oversized texture may progress alone; the budget is a scheduling target,
+    // not a hard byte cap. Zero budget retains synchronous startup behavior.
+    // maxTextures also bounds examined entries, including empty/cached textures.
+    // A nonzero value requires a cursor; zero retains the existing batch policy.
     std::vector<std::uint32_t> uploadSkinnedActorTextures(
         std::uint32_t instanceIndex,
-        const std::vector<odai::importer::ImportedSceneTexture>& textures);
+        const std::vector<odai::importer::ImportedSceneTexture>& textures,
+        std::span<const std::string> preparedKeys = {},
+        std::size_t maxNewTextureBytes = 0, std::size_t* nextTexture = nullptr,
+        std::size_t maxTextures = 0);
     // Removes an actor from skinning and every geometry pass without releasing
     // its persistent template. Making it visible again resumes from the next
     // submitted pose, so callers can cheaply cull a town-sized actor set.
@@ -202,6 +226,8 @@ public:
     [[nodiscard]] GpuPassTimings benchmarkGpuPassTimings() const;
     [[nodiscard]] bool importedGiPreparationReady() const;
     [[nodiscard]] float benchmarkGiOccupancyPublishMs() const;
+    // Counts CPU occupancy builds/requests, including synchronous startup work.
+    [[nodiscard]] std::uint64_t benchmarkGiOccupancyPreparationCount() const;
     [[nodiscard]] std::uint32_t benchmarkDrawCalls() const;
     [[nodiscard]] std::uint32_t benchmarkWaterDrawCalls() const;
     [[nodiscard]] float benchmarkWaterCpuRecordMs() const;

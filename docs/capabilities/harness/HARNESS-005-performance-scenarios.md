@@ -58,6 +58,15 @@ local calibration. Window-to-output association and VRR remain explicitly
 unavailable where GLFW cannot establish them. Monitor inventory alone does not
 pin the output used by a window.
 
+New hardware fingerprints also record the Linux platform power profile, per-CPU
+governor/energy preference and mains online state. Start/end snapshots must match;
+a policy change invalidates the run, and different policies invalidate calibrated
+budget comparisons. Unavailable sysfs fields remain explicit null/empty values.
+These snapshots do not measure sustained clocks or detect a policy that changes
+and returns between snapshots. Use separate clock/throttle telemetry and sustained
+conditioning for performance investigations. Older budgets require a new local
+power-aware calibration; the PERF-001 absolute thresholds remain unchanged.
+
 `ODAI_PRESENT_DIAGNOSTICS=1` enables submission-keyed logs for GI occupancy CPU
 work, queue submission and existing waits on expensive render frames. Application
 `pacing-loop` logs also expose poll, UI, tick, audio and render durations when the
@@ -181,3 +190,81 @@ The requested control is retained in run/report metadata. Keep resource mode,
 route, extent, presentation and quality settings consistent in A/B runs; the
 control does not change reflection resolution or update frequency. Saved endpoint
 captures can be retained by diagnostic callers of `run_once(..., keep_endpoint=True)`.
+
+
+Benchmark endpoint still capture is prepared only when its frame threshold is
+reached; measured frames no longer record an unused screenshot copy. Benchmark
+render/acquire waits explicitly retain the one-second bounded policy regardless
+of endpoint capture, keeping image-acquisition stalls and rejected/skipped attempts
+visible. Ordinary still warmup and video/frame-sequence capture behavior is retained.
+MAILBOX requests five images for the three reference GPU slots, subject to surface
+limits; reports continue to record the actual driver image count independently.
+
+GPU quality comparisons can use `--render-scale` (0.3–1.0) and
+`--reflection-divisor` (1–4). Output extent stays fixed; reports record quality
+settings and actual render metadata. A quality change requires separate budget
+calibration and cannot silently replace native-quality regression evidence.
+
+
+### Foreground publication diagnostics (PERF-003)
+
+The optional `publication_version=1` CSV extension records a shared foreground
+allowance, slice target, consumed time, largest slice and stage, slice count,
+deferrals and slice overruns. It preserves raw overshoot. Reports include
+per-run distributions and frame-keyed outliers; old CSVs report unavailable
+publication telemetry, while partial/invalid extension records are rejected.
+Coverage currently includes cell apply, eviction and actor upload calls and is
+explicitly marked incomplete. These fields do not establish the full PERF-003
+byte, backlog, activation or latency gate. See
+[PERF-003](../performance/PERF-003-budgeted-foreground-publication.md).
+
+
+### Cell activation diagnostic extension
+
+Schema 3 optionally appends `activation_version=1`: `schedule_gather_ms`,
+`schedule_resolve_ms`, `gameplay_index_ms`, `gameplay_residency_ms`,
+`cell_doors_ms`, `schedule_candidate_checks`, `schedule_reservation_checks`
+and `activation_instances`. Timings accumulate per originating CPU frame;
+multiple publications in a frame accumulate rather than overwrite. Schedule
+gather/resolve/index timings nest inside `gameplay_upsert_ms`, residency refresh
+can occur during activation or eviction, and doors nest inside callbacks.
+Do not add these to their parent timings to reconstruct total tick time.
+Schedule counts describe work performed, including recompilation of known cells.
+
+Reports retain distributions and the callback outlier frames with existing
+runtime-object, gameplay, physics, lightweight-collision and navigation timings.
+Old CSVs explicitly have unavailable activation diagnostics. Partial versions,
+missing/non-finite/negative values and fractional work counts are rejected.
+Coverage is labeled incomplete: this is diagnostic attribution, not the full
+PERF-003 activation/latency/byte/backlog gate. Engine CSV tests preserve originating
+frame attribution and zero fresh-frame counters; reporter tests cover extension
+validation and backward compatibility.
+
+
+### Native-resolution quality presets
+
+`odai --quality high|balanced|low` (or `ODAI_QUALITY`) selects startup defaults.
+All three retain native scene scale, TAA and single-sample geometry. Individual
+`ODAI_*` overrides win; existing launches without a preset retain their defaults.
+
+| Setting | High | Balanced | Low |
+| --- | --- | --- | --- |
+| Scene scale / TAA | 1 / on | 1 / on | 1 / on |
+| Volume GI / exterior screen GI | on / on | off / off | off / off |
+| AO | XeGTAO | XeGTAO | off |
+| Near / far shadow resolution | 2048 / 2048 | 2048 / 1024 | 2048 / 512 |
+| Shadow distance (world units) | 50000 | 50000 | 12000 |
+| Reflection extent divisor | 2 | 4 | 4 |
+
+Balanced loses indirect illumination and distant shadow/reflection detail. Low
+also loses contact darkening and distant cast shadows. AA can be overridden
+with `ODAI_TAA` and `ODAI_MSAA`; retaining TAA is recommended for texture and
+foliage shimmer. These are quality trades, not equivalent-quality optimization.
+
+Example benchmark: `./iridius-bench balmora --resource-mode streaming
+--extent 1920x1080 --quality balanced --render-scale 1 --present-mode mailbox`.
+The reporter stores the runtime's effective preset settings under
+`render_quality.preset_settings`; preset or individual lighting changes require
+recalibration even when scene/reflection extents match. Preset requests fail if
+the runtime does not emit their identity. Explicit `--reflection-divisor` overrides
+the preset; its default is 2 for high/legacy and 4 for balanced/low.

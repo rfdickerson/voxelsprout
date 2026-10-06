@@ -2,6 +2,7 @@
 #include "render/backend/vulkan/renderer_backend.h"
 
 #include "render/upscale/upscale_policy.h"
+#include "render/swapchain_policy.h"
 
 #include <GLFW/glfw3.h>
 #include "core/grid3.h"
@@ -1748,10 +1749,11 @@ bool RendererBackend::createSwapchain() {
         << ", maxGpuFrames=" << kMaxFramesInFlight;
     const VkExtent2D extent = chooseExtent(m_window, support.capabilities);
 
-    uint32_t imageCount = std::max(support.capabilities.minImageCount, kMaxFramesInFlight);
-    if (support.capabilities.maxImageCount > 0 && imageCount > support.capabilities.maxImageCount) {
-        imageCount = support.capabilities.maxImageCount;
-    }
+    uint32_t imageCount = chooseSwapchainImageCount(
+        support.capabilities.minImageCount, support.capabilities.maxImageCount,
+        kMaxFramesInFlight, presentMode == VK_PRESENT_MODE_MAILBOX_KHR);
+    VOX_LOGI("render") << "swapchain image policy: requestedImages=" << imageCount
+        << ", maxGpuFrames=" << kMaxFramesInFlight;
     if (imageCount < kMaxFramesInFlight) {
         VOX_LOGI("render") << "swapchain limits only allow " << imageCount
                   << " images; renderer will reuse frame resources with "

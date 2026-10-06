@@ -104,6 +104,7 @@ public:
     void setNextStimulusSequence(std::uint64_t sequence) {
         m_nextStimulusSequence = sequence == 0u ? 1u : sequence;
     }
+    [[nodiscard]] const ScheduleCompileStats& publicationStats() const { return m_publicationStats; }
     [[nodiscard]] const ScheduleCompileResult& schedules() const { return m_schedules; }
     [[nodiscard]] const std::vector<GameplayCellPayload>& cells() const { return m_cells; }
 
@@ -122,6 +123,7 @@ private:
     LivingWorldConfig m_config;
     std::vector<GameplayCellPayload> m_cells;
     ScheduleCompileResult m_schedules;
+    ScheduleCompileStats m_publicationStats;
     std::map<ObjectId, ActorArchetype> m_archetypes;
     std::map<ObjectId, ActivityAnchor> m_anchors;
     std::map<ObjectId, PhysicsPolicy> m_physicsPolicies;

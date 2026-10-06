@@ -1,4 +1,5 @@
 #pragma once
+#include "render/imported_scene_upload.h"
 
 #include "core/log.h"
 #include "core/resource_path.h"
@@ -6,6 +7,7 @@
 
 #include "core/ring_buffer.h"
 #include "import/imported_scene.h"
+#include "import/imported_texture_key.h"
 #include "render/upscale/upscaler_backend.h"
 #include "render/backend/vulkan/buffer_helpers.h"
 #include "render/backend/vulkan/descriptor_manager.h"
@@ -17,6 +19,7 @@
 #include "render/renderer_types.h"
 #include "render/present_completion_queue.h"
 #include "render/imported_gi_occupancy.h"
+#include "render/imported_vertex_stream.h"
 #include "world/spatial_index.h"
 #include "math/math.h"
 #include <limits>
@@ -44,6 +47,7 @@ struct GLFWwindow;
 // Responsible for: owning the rendering interface used by the app.
 // Should NOT do: gameplay simulation, world editing rules, or graphics API specifics yet.
 namespace odai::render {
+struct PreparedImportedSceneGeometry;
 
 class CoreFrameGraphOrderValidator;
 struct CoreFrameGraphPlan;
@@ -55,41 +59,7 @@ struct CoreFrameGraphPlan;
 // as two different images. An empty path stays empty, which disables dedup for
 // that texture rather than collapsing every unnamed texture onto one slot.
 //
-// Shared by every acquireImportedTexture caller -- scene chunks, weather clouds,
-// skinned actors -- and it has to be ONE definition: reference counting is keyed
-// on this string, so two callers normalizing differently would upload the same
-// file twice and release the wrong slot.
-inline std::string normalizedImportedTextureKey(
-    std::string_view sourcePath,
-    odai::importer::TextureFormat format = odai::importer::TextureFormat::RGBA8,
-    bool linearData = false, std::uint8_t clampMode = 3, std::uint32_t layers = 1) {
-    std::string key(sourcePath);
-    for (char& c : key) {
-        if (c == '\\') {
-            c = '/';
-        } else {
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        }
-    }
-    if (key.empty()) {
-        return key;
-    }
-    key += "|layers=" + std::to_string(layers);
-    key += "|clamp=" + std::to_string(clampMode);
-    if (linearData) key += "|linear-data";
-    key += "|format=" + std::to_string(static_cast<unsigned>(format));
-    return key;
-}
-
-inline std::string normalizedImportedTextureKey(const odai::importer::ImportedSceneTexture& texture) {
-    auto key = normalizedImportedTextureKey(texture.sourcePath, texture.format,
-        texture.linearData, texture.clampMode, texture.arrayLayers);
-    if (key.empty()) return key;
-    std::uint64_t hash = 1469598103934665603ull;
-    for (auto byte : texture.rgba8) { hash ^= byte; hash *= 1099511628211ull; }
-    return key + "|" + std::to_string(texture.width) + "x" + std::to_string(texture.height) +
-        "|mips=" + std::to_string(texture.mipLevelCount) + "|bytes=" + std::to_string(hash);
-}
+using odai::importer::normalizedImportedTextureKey;
 
 struct RtVertex {
     float position[3];
@@ -419,7 +389,14 @@ public:
     static constexpr std::size_t kInvalidImportedChunkIndex = static_cast<std::size_t>(-1);
     bool reserveImportedSceneGeometry(
         std::uint64_t vertexCapacity, std::uint64_t indexCapacity);
-    std::size_t addImportedSceneChunk(const odai::importer::ImportedScene& scene);
+    std::size_t addImportedSceneChunk(const odai::importer::ImportedScene& scene,
+        std::span<const std::string> preparedTextureKeys = {},
+        PreparedImportedSceneGeometry* preparedGeometry = nullptr);
+    // Input payload must outlive the continuation. Destroy it on this owning
+    // thread before replacing/clearing the scene or destroying the renderer.
+    ImportedSceneUpload beginImportedSceneChunk(const importer::ImportedScene& scene,
+        std::span<const std::string> keys = {}, PreparedImportedSceneGeometry* geometry = nullptr);
+    ImportedUploadProgress advanceImportedSceneChunk(ImportedSceneUpload& upload);
     void removeImportedSceneChunkAt(std::size_t chunkIndex);
     bool waitForImportedSceneUploads();
     bool isImportedSceneChunkReady(std::size_t chunkIndex) const;
@@ -442,7 +419,10 @@ public:
     bool uploadSkinnedMeshTemplate(std::uint32_t instanceIndex, const ImportedSkinnedMeshTemplate& meshTemplate);
     std::vector<std::uint32_t> uploadSkinnedActorTextures(
         std::uint32_t instanceIndex,
-        const std::vector<odai::importer::ImportedSceneTexture>& textures);
+        const std::vector<odai::importer::ImportedSceneTexture>& textures,
+        std::span<const std::string> preparedKeys = {},
+        std::size_t maxNewTextureBytes = 0, std::size_t* nextTexture = nullptr,
+        std::size_t maxTextures = 0);
     void setSkinnedActorVisible(std::uint32_t instanceIndex, bool visible);
     void setSkinnedActorPose(std::uint32_t instanceIndex, const ImportedSkinnedActorFrameData& pose);
     // Debug bypass: when true, recordSkinningPass leaves the last-skinned (or
@@ -488,6 +468,7 @@ public:
              !m_importedGiOccupancyReady);
     }
     [[nodiscard]] float benchmarkGiOccupancyPublishMs() const { return m_debugCpuGiOccupancyBuildMs; }
+    [[nodiscard]] std::uint64_t benchmarkGiOccupancyPreparationCount() const { return m_importedGiOccupancyPreparationCount; }
     [[nodiscard]] float benchmarkGpuFrameMs() const { return m_debugGpuFrameTimeMs; }
     [[nodiscard]] std::uint32_t benchmarkDrawCalls() const { return m_debugDrawCallsTotal; }
     [[nodiscard]] std::uint32_t benchmarkWaterDrawCalls() const { return m_debugWaterDrawCalls; }
@@ -794,9 +775,14 @@ private:
     // appendChunk=false replaces everything (the original whole-scene load);
     // true keeps every resident chunk and adds one more, which is the path
     // streaming uses.
+    ImportedSceneUpload continueImportedSceneUpload(const importer::ImportedScene& scene,
+        bool appendChunk, std::span<const std::string> keys,
+        PreparedImportedSceneGeometry* geometry, bool incremental);
     bool uploadImportedSceneInternal(
         const odai::importer::ImportedScene& scene,
-        bool appendChunk = false
+        bool appendChunk = false,
+        std::span<const std::string> preparedTextureKeys = {},
+        PreparedImportedSceneGeometry* preparedGeometry = nullptr
     );
 
     // Lazily creates the shared sampler every imported texture is sampled
@@ -1097,6 +1083,7 @@ private:
         float sliceBias = 0.0f;
         std::uint32_t extentX = 1u;
         std::uint32_t extentY = 1u;
+        std::uint32_t reflected = 0u;
     };
 
     struct XeGtaoPrefilterPushConstants {
@@ -1201,14 +1188,7 @@ private:
     // layout of the main pass, the normal-depth prepass and the skinned-actor
     // path as well. That is the better end state; this is the part that pays for
     // itself against a measurement.
-    struct ImportedShadowVertex {
-        float position[3];
-        float uv[2];
-        std::uint32_t textureIndex = 0xffffffffu;
-        std::uint32_t flags = 0u;
-        std::uint32_t layerWeights = 0u;
-        std::uint32_t lightingMaterialIndex = 0xffffffffu;
-    };
+    using ImportedShadowVertex = odai::render::ImportedShadowVertex;
 
     // 64 bytes, including terrain normal slots and a typed lighting index.
     //
@@ -1236,27 +1216,7 @@ private:
     // 16bit_storage. The vertex-attribute formats do the unpacking for the
     // graphics pipelines; the compute shader packs by hand. See
     // imported_vertex_pack.slang, which mirrors the four helpers below.
-    struct ImportedMeshVertex {
-        float position[3];
-        std::uint32_t packedNormal = 0u;   // octahedral snorm16x2
-        std::uint32_t packedColor = 0xffffffffu;  // sRGB8 rgba, a=unused
-        float uv[2];
-        std::uint32_t textureIndex = 0xffffffffu;
-        std::uint32_t flags = 0u;
-        // Terrain layer blend (Fallout ATXT/VTXT). These are BINDLESS SLOTS, not
-        // scene texture indices -- uploadImportedScene remaps them the same way
-        // it remaps textureIndex. Live only when the vertex carries
-        // kImportedSceneMaterialFlagTerrainLayers. Two slots per word, low half
-        // first; 0xffff is "no layer".
-        std::uint32_t packedLayerTexture01 = 0xffffffffu;
-        std::uint32_t packedLayerTexture23 = 0xffffffffu;
-        std::uint32_t layerWeights = 0u;
-        std::uint32_t packedTerrainNormal01 = 0xffffffffu;
-        std::uint32_t packedTerrainNormal23 = 0xffffffffu;
-        std::uint32_t packedTerrainNormal45 = 0xffffffffu;
-        std::uint32_t lightingMaterialIndex = 0xffffffffu;
-        std::uint32_t terrainSurface01 = 0, terrainSurface23 = 0, terrainSurface45 = 0;
-    };
+    using ImportedMeshVertex = odai::render::ImportedMeshVertex;
     static_assert(sizeof(ImportedMeshVertex) == 76,
                   "ImportedMeshVertex is a GPU layout: pass_pipelines.cc's attribute offsets "
                   "and skinning.comp.slang's SkinnedVertexOut mirror it byte for byte.");
@@ -1300,6 +1260,9 @@ private:
         // back-to-front. Computed at upload for blended draws and left at the
         // origin for opaque ones, which never consult it.
         float center[3] = {0.0f, 0.0f, 0.0f};
+        float boundsMin[3] = {};
+        float boundsMax[3] = {};
+        bool boundsValid = false;
         float vegetationHeight = 0.0f;
         std::uint16_t vegetationGroup = 0u;
         std::uint8_t vegetationLod = 0u;
@@ -2396,6 +2359,7 @@ private:
     std::uint64_t m_debugDeviceMemoryPeakBytes = 0;
     // Slots vacated by removeImportedSceneChunk, reused before the vector grows.
     std::vector<std::size_t> m_freeImportedSceneChunks;
+    std::uint64_t m_importedSceneGeneration = 1;
     // Where uploadImportedSceneInternal placed the chunk it just built, since a
     // recycled slot means the vector's size no longer says. kInvalid when the
     // upload succeeded without producing one.
@@ -2421,6 +2385,7 @@ private:
     ImportedGiGeometry m_importedGiTriangles;
     std::size_t m_importedGiTriangleCount = 0;
     ImportedGiOccupancyWorker m_importedGiOccupancyWorker;
+    std::uint64_t m_importedGiOccupancyPreparationCount = 0;
     std::optional<ImportedGiOccupancyResult> m_importedGiOccupancyReady;
     std::uint64_t m_importedGiOccupancyPublishedVersion = 0;
     std::uint64_t m_importedGiOccupancyRequestedVersion = 0;

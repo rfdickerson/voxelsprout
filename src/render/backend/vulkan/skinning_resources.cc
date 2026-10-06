@@ -3,6 +3,7 @@
 #include <GLFW/glfw3.h>
 
 #include "core/log.h"
+#include "core/frame_profiler.h"
 #include "math/math.h"
 
 #include <algorithm>
@@ -722,18 +723,35 @@ void RendererBackend::rebuildVisibleSkinningDraws() {
 // by source path in the same table, so an actor sharing a texture with the
 // world costs nothing extra.
 std::vector<std::uint32_t> RendererBackend::uploadSkinnedActorTextures(
-    std::uint32_t instanceIndex, const std::vector<odai::importer::ImportedSceneTexture>& textures
+    std::uint32_t instanceIndex, const std::vector<odai::importer::ImportedSceneTexture>& textures,
+    std::span<const std::string> preparedKeys,
+    std::size_t maxNewTextureBytes, std::size_t* nextTexture, std::size_t maxTextures
 ) {
+    static const bool diagnostics = std::getenv("ODAI_STREAMING_DIAGNOSTICS") != nullptr;
+    core::Stopwatch phaseTimer;
     std::vector<std::uint32_t> slots(textures.size(), kInvalidImportedTextureSlot);
     if (instanceIndex >= kMaxSkinnedInstances || textures.empty()) {
         return slots;
     }
+    if (!preparedKeys.empty() && preparedKeys.size() != textures.size()) {
+        VOX_LOGE("render") << "skinned actor texture key count mismatch";
+        return slots;
+    }
+    if ((maxNewTextureBytes != 0 || maxTextures != 0) && nextTexture == nullptr) {
+        VOX_LOGE("render") << "budgeted actor texture upload requires a cursor";
+        return slots;
+    }
+    const std::size_t firstTexture = nextTexture ? *nextTexture : 0;
+    if (firstTexture > textures.size()) return slots;
     // Released only after the new acquires have run, so a texture shared
     // between the old set and the new one keeps its reference and its image
     // rather than being destroyed and re-uploaded.
     SkinnedInstanceSlot& slot = m_skinningInstances[instanceIndex];
-    const std::vector<std::uint32_t> previousSlots = std::move(slot.textureSlots);
-    slot.textureSlots.clear();
+    std::vector<std::uint32_t> previousSlots;
+    if (firstTexture == 0) {
+        previousSlots = std::move(slot.textureSlots);
+        slot.textureSlots.clear();
+    }
 
     // The same gate acquireImportedTexture applies; checking it up front avoids
     // building a command pool only to have every acquire refuse.
@@ -776,23 +794,42 @@ std::vector<std::uint32_t> RendererBackend::uploadSkinnedActorTextures(
         return slots;
     }
 
+    const float setupMs = phaseTimer.lapMs();
+    std::size_t cacheHits = 0, uploadBytes = 0;
     std::vector<BufferHandle> stagingBufferHandles;
-    for (std::size_t i = 0; i < textures.size(); ++i) {
+    std::size_t i = firstTexture;
+    for (; i < textures.size(); ++i) {
+        if (maxTextures != 0 && i - firstTexture >= maxTextures) break;
         const odai::importer::ImportedSceneTexture& texture = textures[i];
         if (texture.rgba8.empty()) {
             continue;
         }
+        const std::string key = preparedKeys.empty()
+            ? normalizedImportedTextureKey(texture) : preparedKeys[i];
+        const bool resident = m_importedTextureSlotTable.contains(key);
+        // An indivisible oversized texture progresses alone. Subsequent
+        // acquisitions may reuse cached images but cannot add another upload.
+        if (!resident && maxNewTextureBytes != 0 && uploadBytes != 0 &&
+            (uploadBytes >= maxNewTextureBytes ||
+             texture.rgba8.size() > maxNewTextureBytes - uploadBytes)) break;
+        const auto stagingBefore = stagingBufferHandles.size();
         slots[i] = acquireImportedTexture(
-            normalizedImportedTextureKey(texture), texture, commandBuffer,
+            key,
+            texture, commandBuffer,
             stagingBufferHandles);
         if (slots[i] != kInvalidImportedTextureSlot) {
             slot.textureSlots.push_back(slots[i]);
+            if (stagingBefore == stagingBufferHandles.size()) ++cacheHits;
+            else uploadBytes += texture.rgba8.size();
         }
     }
 
+    if (nextTexture) *nextTexture = i;
+    const float acquireMs = phaseTimer.lapMs();
     for (const std::uint32_t previous : previousSlots) {
         releaseImportedTexture(previous);
     }
+    const float releaseMs = phaseTimer.lapMs();
 
     std::uint64_t uploadTimelineValue = 0;
     if (vkEndCommandBuffer(commandBuffer) == VK_SUCCESS) {
@@ -821,12 +858,19 @@ std::vector<std::uint32_t> RendererBackend::uploadSkinnedActorTextures(
                 std::max(m_pendingTransferTimelineValue, uploadTimelineValue);
         }
     }
+    const float submitMs = phaseTimer.lapMs();
     for (const BufferHandle stagingHandle : stagingBufferHandles) {
         if (stagingHandle != kInvalidBufferHandle) {
             scheduleBufferRelease(stagingHandle, uploadTimelineValue);
         }
     }
     scheduleCommandPoolRelease(commandPool, uploadTimelineValue);
+    if (diagnostics) VOX_LOGI("performance") << "actor texture phases instance=" << instanceIndex
+        << " setupMs=" << setupMs << " acquireMs=" << acquireMs << " releaseMs=" << releaseMs
+        << " submitMs=" << submitMs << " retireMs=" << phaseTimer.elapsedMs()
+        << " cacheHits=" << cacheHits << " newTextures=" << stagingBufferHandles.size()
+        << " uploadBytes=" << uploadBytes << " nextTexture=" << i
+        << " totalTextures=" << textures.size();
     return slots;
 }
 

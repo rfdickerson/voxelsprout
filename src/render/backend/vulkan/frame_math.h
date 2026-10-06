@@ -4,6 +4,10 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 
 #include "math/math.h"
 #include "render/renderer_types.h"
@@ -49,6 +53,116 @@ inline bool importedBoundsIntersectClip(const float low[3], const float high[3],
     }
     return outsideAll == 0u;
 }
+
+// Precompute each view's planes once rather than transforming eight corners
+// for every static shape. Eye-crossing/behind-eye boxes retain the original
+// homogeneous test, including its abs(w) margin semantics.
+struct ImportedShapeClipTest {
+    math::Matrix4 matrix;
+    float margin;
+    std::array<std::array<float, 4>, 6> planes{};
+    std::array<float, 4> maximumPlaneMagnitude{};
+    bool planesFinite = true;
+#if defined(__AVX2__)
+    // One lane per plane, padding the last two lanes with neutral zero planes.
+    alignas(32) std::array<std::array<float, 8>, 4> planeColumns{};
+#endif
+
+    ImportedShapeClipTest(const math::Matrix4& view, float clipMargin)
+        : matrix(view), margin(std::max(clipMargin, 0.0f)) {
+        for (unsigned column = 0; column < 4; ++column) {
+            const float w = matrix(3, column);
+            planes[0][column] = matrix(0, column) + (1 + margin) * w;
+            planes[1][column] = -matrix(0, column) + (1 + margin) * w;
+            planes[2][column] = matrix(1, column) + (1 + margin) * w;
+            planes[3][column] = -matrix(1, column) + (1 + margin) * w;
+            planes[4][column] = matrix(2, column) + margin * w;
+            planes[5][column] = -matrix(2, column) + (1 + margin) * w;
+            for (const auto& plane : planes) {
+                planesFinite &= std::isfinite(plane[column]);
+                maximumPlaneMagnitude[column] = std::max(maximumPlaneMagnitude[column], std::abs(plane[column]));
+            }
+#if defined(__AVX2__)
+            for (unsigned plane = 0; plane < planes.size(); ++plane)
+                planeColumns[column][plane] = planes[plane][column];
+#endif
+        }
+    }
+
+    bool intersectsAllPlanes(const float low[3], const float high[3]) const {
+        float minimumW = matrix(3, 3);
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            if (!std::isfinite(low[axis]) || !std::isfinite(high[axis]) || low[axis] > high[axis]) return true;
+            minimumW += matrix(3, axis) * (matrix(3, axis) >= 0 ? low[axis] : high[axis]);
+        }
+        if (!std::isfinite(minimumW) || minimumW <= 0)
+            return importedBoundsIntersectClip(low, high, matrix, margin);
+        bool rejected = false;
+        for (const auto& plane : planes) {
+            float distance = plane[3];
+            float magnitude = std::abs(plane[3]);
+            for (unsigned axis = 0; axis < 3; ++axis) {
+                distance += plane[axis] * (plane[axis] >= 0 ? high[axis] : low[axis]);
+                magnitude += std::abs(plane[axis]) * std::max(std::abs(low[axis]), std::abs(high[axis]));
+            }
+            if (!std::isfinite(distance) || !std::isfinite(magnitude)) return true;
+            // Plane extraction and corner transforms round differently. Keep
+            // borderline shapes rather than risking a missing edge/caster.
+            rejected |= distance < -16 * std::numeric_limits<float>::epsilon() * magnitude;
+        }
+        return !rejected;
+    }
+    bool intersects(const float low[3], const float high[3]) const {
+        float minimumW = matrix(3, 3);
+        float bound = maximumPlaneMagnitude[3];
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            if (!std::isfinite(low[axis]) || !std::isfinite(high[axis]) || low[axis] > high[axis]) return true;
+            minimumW += matrix(3, axis) * (matrix(3, axis) >= 0 ? low[axis] : high[axis]);
+            bound += maximumPlaneMagnitude[axis] * std::max(std::abs(low[axis]), std::abs(high[axis]));
+        }
+        // An aggregate bound guarantees that later plane arithmetic is finite
+        // before we permit an early rejection. Keep the old path for overflow
+        // and malformed matrices, preserving its conservative behavior.
+        if (!std::isfinite(bound)) return intersectsAllPlanes(low, high);
+        if (!planesFinite) return intersectsAllPlanes(low, high);
+        if (!std::isfinite(minimumW) || minimumW <= 0)
+            return importedBoundsIntersectClip(low, high, matrix, margin);
+#if defined(__AVX2__)
+        __m256 distance = _mm256_load_ps(planeColumns[3].data());
+        const __m256 sign = _mm256_set1_ps(-0.0f);
+        __m256 magnitude = _mm256_andnot_ps(sign, distance);
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            const __m256 coefficient = _mm256_load_ps(planeColumns[axis].data());
+            const __m256 positive = _mm256_cmp_ps(coefficient, _mm256_setzero_ps(), _CMP_GE_OQ);
+            const __m256 support = _mm256_blendv_ps(_mm256_set1_ps(low[axis]),
+                _mm256_set1_ps(high[axis]), positive);
+            const __m256 extent = _mm256_set1_ps(std::max(std::abs(low[axis]), std::abs(high[axis])));
+#if defined(__FMA__)
+            distance = _mm256_fmadd_ps(coefficient, support, distance);
+            magnitude = _mm256_fmadd_ps(_mm256_andnot_ps(sign, coefficient), extent, magnitude);
+#else
+            distance = _mm256_add_ps(distance, _mm256_mul_ps(coefficient, support));
+            magnitude = _mm256_add_ps(magnitude, _mm256_mul_ps(_mm256_andnot_ps(sign, coefficient), extent));
+#endif
+        }
+        const __m256 slack = _mm256_mul_ps(_mm256_set1_ps(-16 * std::numeric_limits<float>::epsilon()), magnitude);
+        return (_mm256_movemask_ps(_mm256_cmp_ps(distance, slack, _CMP_LT_OQ)) & 63) == 0;
+#else
+        for (const auto& plane : planes) {
+            float distance = plane[3];
+            for (unsigned axis = 0; axis < 3; ++axis)
+                distance += plane[axis] * (plane[axis] >= 0 ? high[axis] : low[axis]);
+            if (distance >= 0) continue;
+            float magnitude = std::abs(plane[3]);
+            for (unsigned axis = 0; axis < 3; ++axis)
+                magnitude += std::abs(plane[axis]) * std::max(std::abs(low[axis]), std::abs(high[axis]));
+            if (distance < -16 * std::numeric_limits<float>::epsilon() * magnitude) return false;
+        }
+        return true;
+#endif
+    }
+
+};
 
 inline constexpr std::uint32_t screenSpaceGiQuarterExtent(std::uint32_t fullExtent) {
     return std::max(1u, (fullExtent + 3u) / 4u);

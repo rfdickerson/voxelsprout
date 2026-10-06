@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio/audio.h"
+#include "core/publication_budget.h"
 #include "engine/game_frame_stats.h"
 #include "engine/tick_timing.h"
 #include "render/renderer.h"
@@ -41,6 +42,7 @@ public:
     [[nodiscard]] bool isPerfOverlayVisible() const { return m_perfOverlayVisible; }
 
 protected:
+    core::PublicationBudget m_publicationBudget;
     virtual TickTiming tickTiming() const { return {}; }
     virtual bool benchmarkMeasurementReady() const { return true; }
     virtual bool onInit() = 0;

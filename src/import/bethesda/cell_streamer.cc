@@ -1,3 +1,5 @@
+#include "render/imported_scene_preparation.h"
+#include "import/imported_texture_key.h"
 #include "import/bethesda/cell_streamer.h"
 
 #include <algorithm>
@@ -241,14 +243,6 @@ std::string toLowerAscii(std::string value) {
 // 115: TES3 legacy formats, authored UV selection/tint, and full-resolution textures.
 constexpr int kCellBuildVersion = 115;
 
-// How long applyCompletedLoads may spend uploading finished cells in one frame,
-// and how slow a single chunk add has to be before it logs itself.
-//
-// 6 ms leaves room inside a 16.7 ms frame for the rest of the CPU work while
-// still draining the queue quickly when several small cells land together.
-constexpr float kChunkApplyBudgetMs = 6.0f;
-constexpr float kSlowChunkApplyLogMs = 8.0f;
-
 // Counts blended packed draws by inspecting the first vertex of each, matching
 // how the renderer decides which pipeline a draw goes through. Runs on the
 // cache-hit path too, so the number is the same whether a cell was rebuilt or
@@ -379,7 +373,10 @@ std::string pluginFingerprint(
 struct CellStreamer::Pending {
     struct Result {
         CellCoord cell;
+        std::uint64_t sequence = 0;
         ImportedScene scene;
+        std::vector<std::string> textureKeys;
+        std::optional<render::PreparedImportedSceneGeometry> geometry;
         std::shared_ptr<PreparedCellData> prepared;
         std::vector<FalloutNavMeshRecord> navMeshes;
         std::vector<FalloutSoundEmitterRecord> soundEmitters;
@@ -395,11 +392,17 @@ struct CellStreamer::Pending {
         std::uint64_t waterPatches = 0;
         std::uint64_t blendedParts = 0;
         ScenePresentationCounts presentation;
+        enum class Stage { Prepared, Uploading, ActivationReady } stage = Stage::Prepared;
+        std::size_t chunkIndex = render::Renderer::kInvalidImportedChunkIndex;
+        // Last member: GPU guards unwind before their referenced CPU payload.
+        render::ImportedSceneUpload upload;
     };
 
     std::mutex mutex;
     std::condition_variable idle;
     std::vector<Result> completed;
+    std::unique_ptr<Result> active; // owning thread only, one cell continuation
+    std::uint64_t nextRequest = 0, nextPublication = 0;
     std::uint32_t inFlight = 0;
 };
 
@@ -561,7 +564,11 @@ bool CellStreamer::selectWorldspace(
     waitIdle();
     {
         std::lock_guard<std::mutex> lock(m_pending->mutex);
+        if (m_pending->active && m_pending->active->chunkIndex != render::Renderer::kInvalidImportedChunkIndex)
+            renderer.removeImportedSceneChunk(m_pending->active->chunkIndex);
+        m_pending->active.reset();
         m_pending->completed.clear();
+        m_pending->nextPublication = m_pending->nextRequest;
     }
     for (const auto& [cell, chunk] : m_residentChunks) {
         renderer.removeImportedSceneChunk(chunk);
@@ -840,7 +847,8 @@ bool CellStreamer::referenceGameplayData(
 }
 
 void CellStreamer::update(
-    render::Renderer& renderer, const float position[3], const float velocity[3]) {
+    render::Renderer& renderer, const float position[3], const float velocity[3],
+    core::PublicationBudget* publicationBudget) {
     const core::Stopwatch updateTimer;
     m_stats.lastUpdateMs = 0.0f;
     m_stats.lastUploadMs = 0.0f;
@@ -858,14 +866,10 @@ void CellStreamer::update(
     // accepting it against the old centre uploads a chunk only to evict it
     // immediately below, causing an avoidable main-thread stall.
     m_planner.update(position, velocity);
-    applyCompletedLoads(renderer);
-
-    // Completed work has freed in-flight slots. Replan so they can be used in
-    // this frame, and include any newly resident cell in eviction decisions.
-    m_planner.update(position, velocity);
-
     const core::Stopwatch evictionTimer;
     for (const CellCoord& cell : m_planner.cellsToEvict()) {
+        core::PublicationBudget::Slice publicationSlice(publicationBudget, core::PublicationStage::Retirement);
+        if (!publicationSlice) break;
         const auto resident = m_residentChunks.find(cell);
         if (resident != m_residentChunks.end()) {
             const core::Stopwatch removeTimer;
@@ -886,6 +890,11 @@ void CellStreamer::update(
         m_planner.markEvicted(cell);
     }
     m_stats.lastEvictionMs = evictionTimer.elapsedMs();
+
+    // Retire before admitting arrivals so continuous loading cannot starve
+    // release of old resources. Replan after publication frees loading slots.
+    applyCompletedLoads(renderer, publicationBudget);
+    m_planner.update(position, velocity);
 
     for (const CellCoord& cell : m_planner.cellsToLoad()) {
         const auto available = m_availableCells.find(cell);
@@ -919,11 +928,13 @@ void CellStreamer::update(
         DecodedTextureCache* textureCache = &m_textureCache;
         const std::uint32_t maxTextureSize = m_maxTextureSize;
         const CellPreparation prepareCell = m_prepareCell;
-        m_jobs->enqueue([prepareCell, pending, esmPath, entry, cell, assets, tables, cachePath, textureCache,
+        const auto sequence = m_pending->nextRequest++;
+        m_jobs->enqueue([sequence, prepareCell, pending, esmPath, entry, cell, assets, tables, cachePath, textureCache,
                          maxTextureSize, cellIndex, loadOrder]() {
             const core::Stopwatch buildTimer;
             Pending::Result result;
             result.cell = cell;
+            result.sequence = sequence;
 
             // Navigation is record data rather than rendered scene data, so it
             // is deliberately not baked into the geometry cache. Even a warm
@@ -978,6 +989,8 @@ void CellStreamer::update(
                         }
                         if (result.succeeded) {
                             prepareImportedSceneVertexEncodings(result.scene);
+                            result.textureKeys = prepareImportedTextureKeys(result.scene.textures);
+                            result.geometry = render::prepareImportedSceneGeometry(result.scene, importedSceneSourceTagIsInterior(result.scene.sourceTag));
                         }
                         result.buildMs = buildTimer.elapsedMs();
                         std::lock_guard<std::mutex> lock(pending->mutex);
@@ -1043,6 +1056,8 @@ void CellStreamer::update(
             }
             if (result.succeeded) {
                 prepareImportedSceneVertexEncodings(result.scene);
+                result.textureKeys = prepareImportedTextureKeys(result.scene.textures);
+                result.geometry = render::prepareImportedSceneGeometry(result.scene, importedSceneSourceTagIsInterior(result.scene.sourceTag));
             }
             result.buildMs = buildTimer.elapsedMs();
 
@@ -1059,150 +1074,118 @@ void CellStreamer::update(
     m_stats.lastUpdateMs = updateTimer.elapsedMs();
 }
 
-void CellStreamer::applyCompletedLoads(render::Renderer& renderer) {
-    // Take only as many as this frame's budget allows; the rest stay queued and
-    // are applied over the following frames.
-    //
-    // The COUNT budget alone is not enough and measurement says so: with it
-    // already pinned at 1, a single apply was still measured at 70 ms -- a
-    // 69k-vertex, 52-texture cell uploads geometry and decodes textures
-    // synchronously here, and no count can subdivide one item. The time budget
-    // below is what stops a run of merely-expensive cells (0.7-10.8 ms each)
-    // from stacking into one frame behind a count of 1 per frame; it cannot
-    // help the single oversized cell, which needs the upload itself amortized.
-    const std::size_t budget = std::max<std::size_t>(1u, m_planner.config().maxChunkAppliesPerFrame);
-    std::vector<Pending::Result> drained;
-    {
-        std::lock_guard<std::mutex> lock(m_pending->mutex);
-        const std::size_t take = std::min(budget, m_pending->completed.size());
-        drained.insert(
-            drained.end(),
-            std::make_move_iterator(m_pending->completed.begin()),
-            std::make_move_iterator(m_pending->completed.begin() + static_cast<std::ptrdiff_t>(take)));
-        m_pending->completed.erase(
-            m_pending->completed.begin(),
-            m_pending->completed.begin() + static_cast<std::ptrdiff_t>(take));
-    }
-    if (drained.empty()) {
-        m_stats.lastApplyMs = 0.0f;
-        return;
-    }
-
+void CellStreamer::applyCompletedLoads(render::Renderer& renderer, core::PublicationBudget* publicationBudget) {
     const core::Stopwatch applyTimer;
-    std::size_t appliedThisFrame = 0;
-    for (Pending::Result& result : drained) {
-        // Stop once the frame's apply budget is spent, and put the rest back.
-        // Always apply at least one, or a machine where every cell exceeds the
-        // budget would never make progress.
-        if (appliedThisFrame > 0 && applyTimer.elapsedMs() > kChunkApplyBudgetMs) {
+    std::size_t activated = 0;
+    // A finite admission count also bounds work with a coarse or synthetic clock.
+    for (std::size_t step = 0; step < 128; ++step) {
+        core::PublicationBudget::Slice slice(publicationBudget, core::PublicationStage::Cell);
+        if (!slice) break;
+        if (!m_pending->active) {
             std::lock_guard<std::mutex> lock(m_pending->mutex);
-            m_pending->completed.insert(
-                m_pending->completed.begin(),
-                std::make_move_iterator(drained.begin() + static_cast<std::ptrdiff_t>(appliedThisFrame)),
-                std::make_move_iterator(drained.end()));
-            break;
+            // Commit in request order, independent of worker completion order.
+            const auto ready = std::find_if(m_pending->completed.begin(), m_pending->completed.end(),
+                [&](const auto& result) { return result.sequence == m_pending->nextPublication; });
+            if (ready == m_pending->completed.end()) break;
+            m_pending->active = std::make_unique<Pending::Result>(std::move(*ready));
+            m_pending->completed.erase(ready);
         }
-        ++appliedThisFrame;
-        if (!result.succeeded) {
-            ++m_stats.loadFailures;
-            VOX_LOGW("streamer") << "cell " << result.cell.x << "," << result.cell.z
-                                 << " failed to load: " << result.error;
-            // Not markUnavailable: the file exists and a retry may succeed, but
-            // the planner must stop counting it as in flight.
-            m_planner.markUnavailable(result.cell);
+        auto& result = *m_pending->active;
+        const auto retire = [&]() {
+            result.upload.reset(); // Vulkan guards must run on the renderer owner.
+            auto retired = std::shared_ptr<Pending::Result>(std::move(m_pending->active));
+            m_jobs->enqueue([retired = std::move(retired)] {});
+            ++m_pending->nextPublication;
+        };
+        if (!result.succeeded || !m_planner.canPublish(result.cell)) {
+            if (result.chunkIndex != render::Renderer::kInvalidImportedChunkIndex)
+                renderer.removeImportedSceneChunk(result.chunkIndex);
+            if (!result.succeeded) {
+                ++m_stats.loadFailures;
+                m_planner.markUnavailable(result.cell);
+            } else m_planner.discardLoad(result.cell);
+            retire();
             continue;
         }
-
-        // The player may have walked out of range while this was reading. The
-        // planner owns that decision and counts it as wasted work.
-        if (!m_planner.markLoadFinished(result.cell)) {
+        if (result.stage == Pending::Result::Stage::Prepared) {
+            m_stats.lastBuildMs = result.buildMs;
+            m_stats.worstBuildMs = std::max(m_stats.worstBuildMs, result.buildMs);
+            if (result.fromCache) { ++m_stats.cacheHits; m_stats.lastCacheLoadMs = result.cacheLoadMs; }
+            else ++m_stats.cacheMisses;
+            m_stats.cacheWriteFailures += result.cacheWriteFailed;
+            if (m_scenePresentationOverride) {
+                m_scenePresentationOverride(result.scene);
+                result.textureKeys.clear();
+                result.geometry.reset();
+                result.presentation = scenePresentationCounts(result.scene);
+            }
+            if (result.scene.packedIndices.empty()) {
+                ++m_stats.emptyScenes;
+                result.stage = Pending::Result::Stage::ActivationReady;
+            } else {
+                result.upload = renderer.beginImportedSceneChunk(result.scene, result.textureKeys,
+                    result.geometry ? &*result.geometry : nullptr);
+                result.stage = Pending::Result::Stage::Uploading;
+            }
             continue;
         }
-
-        m_stats.lastBuildMs = result.buildMs;
-        m_stats.worstBuildMs = std::max(m_stats.worstBuildMs, result.buildMs);
-        if (result.fromCache) {
-            ++m_stats.cacheHits;
-            m_stats.lastCacheLoadMs = result.cacheLoadMs;
-        } else {
-            ++m_stats.cacheMisses;
-        }
-        if (result.cacheWriteFailed) {
-            ++m_stats.cacheWriteFailures;
-        }
-        if (m_scenePresentationOverride) {
-            m_scenePresentationOverride(result.scene);
-            result.presentation = scenePresentationCounts(result.scene);
-        }
-        if (result.scene.packedIndices.empty()) {
-            ++m_stats.emptyScenes;
-            if (m_publishPreparedCell && result.prepared) {
-                m_publishPreparedCell(result.cell, std::move(result.prepared));
+        if (result.stage == Pending::Result::Stage::Uploading) {
+            const core::Stopwatch timer;
+            const auto progress = renderer.advanceImportedSceneChunk(result.upload);
+            m_stats.lastUploadMs += timer.elapsedMs();
+            using Stage = core::PublicationStage;
+            switch (progress.stage) {
+            case render::ImportedUploadStage::Textures: slice.setStage(Stage::CellTextures); break;
+            case render::ImportedUploadStage::Vertices: slice.setStage(Stage::CellVertices); break;
+            case render::ImportedUploadStage::Draws: slice.setStage(Stage::CellDraws); break;
+            case render::ImportedUploadStage::Geometry: slice.setStage(Stage::CellGeometry); break;
+            case render::ImportedUploadStage::AwaitGpu: slice.setStage(Stage::CellAwaitGpu); break;
+            case render::ImportedUploadStage::Publish: slice.setStage(Stage::CellPublish); break;
             }
-            if (m_onCellResident) {
-                m_onCellResident(result.cell, result.scene, result.navMeshes);
+            if (progress.status == render::ImportedUploadStatus::Failed) {
+                result.succeeded = false;
+                continue;
             }
-            if (m_onAmbientEmittersResident) {
-                m_onAmbientEmittersResident(result.cell, result.soundEmitters);
+            if (progress.status == render::ImportedUploadStatus::Pending) {
+                if (progress.stage == render::ImportedUploadStage::AwaitGpu) break;
+                continue;
             }
-            continue;  // legitimately empty cell; resident with no geometry
-        }
-
-        const core::Stopwatch chunkTimer;
-        const std::size_t chunkIndex = renderer.addImportedSceneChunk(result.scene);
-        const float chunkMs = chunkTimer.elapsedMs();
-        m_stats.lastUploadMs += chunkMs;
-        // Per-chunk, not just aggregated: a single slow add is what a player
-        // feels, and an average hides it.
-        //
-        // Gated, because this ran unconditionally on every chunk add -- one
-        // formatted log line with six fields, on the main thread, inside the
-        // frame it is trying to measure. Measuring a hitch should not be part
-        // of the hitch.
-        static const bool s_logChunkAdds = std::getenv("ODAI_FNV_LOG_CHUNK_ADDS") != nullptr;
-        if (s_logChunkAdds || chunkMs > kSlowChunkApplyLogMs) {
-            VOX_LOGI("streamer") << "cell " << result.cell.x << "," << result.cell.z
-                                 << " chunk add took " << chunkMs << " ms ("
-                                 << result.scene.packedVertices.size() << " verts, "
-                                 << result.scene.textures.size() << " textures)";
-        }
-        if (chunkIndex == render::Renderer::kInvalidImportedChunkIndex) {
-            VOX_LOGW("streamer") << "cell " << result.cell.x << "," << result.cell.z
-                                 << " geometry upload failed";
-            ++m_stats.loadFailures;
-            m_planner.markEvicted(result.cell);
+            result.chunkIndex = progress.chunkIndex;
+            result.stage = Pending::Result::Stage::ActivationReady;
             continue;
         }
-        if (m_publishPreparedCell && result.prepared) {
+        // Collision/gameplay dependencies must exist before the planner reports
+        // residency, including cells with no renderable geometry. Callback work
+        // remains measured even when an indivisible callback overruns its slice.
+        slice.setStage(core::PublicationStage::CellActivation);
+        const core::Stopwatch callbackTimer;
+        if (m_publishPreparedCell && result.prepared)
             m_publishPreparedCell(result.cell, std::move(result.prepared));
+        if (m_onCellResident) m_onCellResident(result.cell, result.scene, result.navMeshes);
+        if (m_onAmbientEmittersResident) m_onAmbientEmittersResident(result.cell, result.soundEmitters);
+        m_stats.lastCallbacksMs += callbackTimer.elapsedMs();
+        m_planner.markLoadFinished(result.cell);
+        if (result.chunkIndex != render::Renderer::kInvalidImportedChunkIndex) {
+            m_residentChunks.emplace(result.cell, result.chunkIndex);
+            ++m_stats.scenesLoaded;
+            m_stats.effectMeshesSkipped += result.effectMeshesSkipped;
+            m_stats.nodeParseFailures += result.nodeParseFailures;
+            m_stats.droppedTerrainLayers += result.droppedTerrainLayers;
+            m_stats.waterPatchesLoaded += result.waterPatches;
+            m_stats.blendedPartsLoaded += result.blendedParts;
+            m_stats.alphaTestedPartsLoaded += result.presentation.alphaTestedParts;
+            m_stats.bannerInstancesLoaded += result.presentation.bannerInstances;
+            m_stats.vegetationInstancesLoaded += result.presentation.vegetationInstances;
+            m_stats.flowingBowlSignInstancesLoaded +=
+                result.presentation.flowingBowlSignInstances;
+            m_stats.shipInstancesLoaded += result.presentation.shipInstances;
+            m_stats.fireEmittersLoaded += result.presentation.fireEmitters;
+            m_stats.localLightsLoaded += result.presentation.localLights;
+            m_stats.geometryInstancesLoaded += result.presentation.geometryInstances;
         }
-        m_residentChunks.emplace(result.cell, chunkIndex);
-        ++m_stats.scenesLoaded;
-        m_stats.effectMeshesSkipped += result.effectMeshesSkipped;
-        m_stats.nodeParseFailures += result.nodeParseFailures;
-        m_stats.droppedTerrainLayers += result.droppedTerrainLayers;
-        m_stats.waterPatchesLoaded += result.waterPatches;
-        m_stats.blendedPartsLoaded += result.blendedParts;
-        m_stats.alphaTestedPartsLoaded += result.presentation.alphaTestedParts;
-        m_stats.bannerInstancesLoaded += result.presentation.bannerInstances;
-        m_stats.vegetationInstancesLoaded += result.presentation.vegetationInstances;
-        m_stats.flowingBowlSignInstancesLoaded +=
-            result.presentation.flowingBowlSignInstances;
-        m_stats.shipInstancesLoaded += result.presentation.shipInstances;
-        m_stats.fireEmittersLoaded += result.presentation.fireEmitters;
-        m_stats.localLightsLoaded += result.presentation.localLights;
-        m_stats.geometryInstancesLoaded += result.presentation.geometryInstances;
-        if (m_onCellResident) {
-            const core::Stopwatch callbackTimer;
-            // Before result.scene is destroyed at the end of this loop.
-            m_onCellResident(result.cell, result.scene, result.navMeshes);
-            m_stats.lastCallbacksMs += callbackTimer.elapsedMs();
-        }
-        if (m_onAmbientEmittersResident) {
-            m_onAmbientEmittersResident(result.cell, result.soundEmitters);
-        }
+        retire();
+        if (++activated >= std::max<std::size_t>(1u, m_planner.config().maxChunkAppliesPerFrame)) break;
     }
-
     m_stats.lastApplyMs = applyTimer.elapsedMs();
     m_stats.worstApplyMs = std::max(m_stats.worstApplyMs, m_stats.lastApplyMs);
 }
@@ -1523,7 +1506,7 @@ bool CellStreamer::isStreamingIdle() const {
         return true;
     }
     std::lock_guard<std::mutex> lock(m_pending->mutex);
-    return m_pending->inFlight == 0u && m_pending->completed.empty();
+    return m_pending->inFlight == 0u && m_pending->completed.empty() && !m_pending->active;
 }
 
 bool CellStreamer::buildWaterGuardScene(

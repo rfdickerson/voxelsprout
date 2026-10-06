@@ -1,6 +1,10 @@
+#include "core/publication_budget.h"
+#include "render/imported_scene_upload.h"
+#include "render/imported_scene_preparation.h"
 #include "render/imported_gi.h"
 #include "render/imported_gi_occupancy.h"
 #include "render/present_completion_queue.h"
+#include "render/swapchain_policy.h"
 #include "render/weather_wind_policy.h"
 #include <cmath>
 #include <cstdlib>
@@ -10,6 +14,7 @@
 #include "render/backend/vulkan/frame_math.h"
 #include "render/renderer_types.h"
 #include "render/water_depth_policy.h"
+#include "render/quality_presets.h"
 #include "render/image_space_contrast.h"
 
 namespace {
@@ -23,8 +28,121 @@ void expect(bool value, const char* message) {
 
 }  // namespace
 
+struct UploadTestClock {
+    using duration = std::chrono::nanoseconds;
+    using time_point = std::chrono::time_point<UploadTestClock>;
+    static inline time_point time{};
+    static time_point now() { return time; }
+};
+
+odai::render::ImportedSceneUpload syntheticUpload(unsigned& committed, unsigned& live) {
+    struct Guard { unsigned& live; Guard(unsigned& n) : live(n) { ++live; } ~Guard() { --live; } } guard(live);
+    for (unsigned part = 0; part < 13; ++part) {
+        UploadTestClock::time += std::chrono::microseconds(200);
+        co_yield odai::render::ImportedUploadStage::Geometry;
+    }
+    ++committed;
+    co_return true;
+}
+
+void testSharedUploadContinuations() {
+    using namespace std::chrono_literals;
+    using Budget = odai::core::BasicPublicationBudget<UploadTestClock>;
+    using Stage = odai::core::PublicationStage;
+    unsigned committed = 0, live = 0;
+    Budget budget;
+    auto cell = syntheticUpload(committed, live);
+    unsigned actorParts = 0, retirements = 0, frames = 0;
+    while ((!cell.done() || actorParts < 13) && frames < 30) {
+        ++frames;
+        budget.beginFrame();
+        { Budget::Slice retirement(&budget, Stage::Retirement); ++retirements; UploadTestClock::time += 200us; }
+        { Budget::Slice actor(&budget, Stage::ActorTextures); if (actorParts < 13) { ++actorParts; UploadTestClock::time += 200us; } }
+        while (!cell.done()) {
+            Budget::Slice slice(&budget, Stage::Cell);
+            if (!slice) break;
+            cell.advance();
+        }
+        expect(budget.stats().consumedMs <= 1.0, "cell/actor/retirement share one clock allowance");
+        budget.endFrame();
+    }
+    expect(frames > 1 && frames < 30 && committed == 1 && live == 0 && actorParts == 13 && retirements == frames,
+        "oversized concurrent work terminates across frames with reserved retirement progress");
+    for (unsigned cancel = 1; cancel <= 13; ++cancel) {
+        auto upload = syntheticUpload(committed, live);
+        for (unsigned part = 0; part < cancel; ++part) upload.advance();
+        auto moved = std::move(upload);
+        expect(upload.done() && live == 1, "moving continuation transfers guards without releasing them");
+        moved.reset();
+        expect(committed == 1 && live == 0, "cancellation at every cursor releases private resources without commit");
+    }
+}
+
 int main() {
+    testSharedUploadContinuations();
+    {
+        odai::importer::ImportedScene scene;
+        scene.sourceLandscapeCellCount = 1;
+        scene.packedVertices.resize(6);
+        for (unsigned i = 0; i < 6; ++i) scene.packedVertices[i].position[0] = float(i);
+        scene.packedIndices = {0, 1, 2, 3, 4, 5, 99, 1, 2};
+        scene.packedDraws.resize(3);
+        for (unsigned i = 0; i < 3; ++i) {
+            scene.packedDraws[i].firstIndex = i * 3;
+            scene.packedDraws[i].indexCount = 3;
+        }
+        scene.packedVertices[3].flags = odai::importer::kImportedSceneMaterialFlagAlphaBlend;
+        auto prepared = odai::render::prepareImportedSceneGeometry(scene, false);
+        expect(prepared.vertices.size() == 6 && prepared.shadowVertices.size() == 6,
+            "worker allocates both GPU vertex streams");
+        expect(prepared.vertices[2].position[0] == 2 && prepared.shadowVertices[2].position[0] == 2,
+            "prepared main/shadow positions agree");
+        expect(prepared.vertices[3].flags == scene.packedVertices[3].flags &&
+            prepared.shadowVertices[3].flags == scene.packedVertices[3].flags,
+            "prepared alpha-test/material flags preserved");
+        expect(prepared.vertices[0].textureIndex == 0xffffffffu &&
+            prepared.shadowVertices[0].textureIndex == 0xffffffffu &&
+            prepared.vertices[0].lightingMaterialIndex == 0xffffffffu,
+            "worker leaves device residency slots unassigned");
+        expect(prepared.vertices[0].packedNormal == odai::importer::packImportedVertexNormal(scene.packedVertices[0].normal),
+            "prepared packed normals match synchronous encoding");
+        expect(prepared.terrainBounds.valid && prepared.terrainBounds.max[0] == 2, "prepared terrain bounds");
+        expect(prepared.staticBounds.valid && prepared.staticBounds.max[0] == 5, "prepared static bounds ignore invalid indices");
+        expect(prepared.drawBounds.size() == 3 && prepared.drawBounds[0].valid &&
+            prepared.drawBounds[0].min[0] == 0 && prepared.drawBounds[0].max[0] == 2 &&
+            prepared.drawBounds[1].min[0] == 3 && prepared.drawBounds[1].max[0] == 5,
+            "worker preserves separate shape bounds within a scene page");
+        expect(!prepared.drawBounds[2].valid,
+            "invalid vertex index disables rejection of the entire shape");
+        auto invalidScene = scene;
+        invalidScene.packedVertices[1].position[0] = std::numeric_limits<float>::quiet_NaN();
+        expect(!odai::render::computeImportedShapeBounds(invalidScene, invalidScene.packedDraws[0]).valid,
+            "non-finite shape position disables fine rejection");
+        for (const auto flag : {odai::importer::kImportedSceneMaterialFlagFoliageWind,
+                               odai::importer::kImportedSceneMaterialFlagGrass}) {
+            auto movingScene = scene;
+            movingScene.packedVertices[1].flags |= flag;
+            expect(!odai::render::computeImportedShapeBounds(movingScene, movingScene.packedDraws[0]).valid,
+                "shader-deformed foliage retains conservative page visibility");
+        }
+        expect(prepared.triangles.size() == 1 && prepared.triangles[0].p2[0] == 2, "GI extraction excludes transparent and invalid triangles");
+        scene.packedDraws.back().firstIndex = 100;
+        expect(!odai::render::computeImportedShapeBounds(scene, scene.packedDraws.back()).valid,
+            "out-of-range shape index range disables fine rejection");
+        expect(odai::render::prepareImportedSceneGeometry(scene, false).triangles.size() == 1, "GI extraction rejects invalid draw ranges");
+    }
+
     using namespace odai::render;
+    expect(chooseSwapchainImageCount(3, 0, 3, true) == 5,
+           "mailbox reserves displayed and pending images beyond GPU slots");
+    expect(chooseSwapchainImageCount(3, 0, 3, false) == 3,
+           "FIFO image count remains at surface minimum and GPU slot count");
+    expect(chooseSwapchainImageCount(3, 4, 3, true) == 4,
+           "mailbox respects finite surface maximum");
+    expect(chooseSwapchainImageCount(6, 0, 3, true) == 6,
+           "surface minimum above mailbox target is retained");
+    expect(chooseSwapchainImageCount(2, 2, 3, true) == 2,
+           "limited surfaces can expose fewer images than GPU slots");
     {
         auto triangles = std::make_shared<ImportedGiGeometry>();
         auto block = std::make_shared<std::vector<ImportedGiTriangle>>();
@@ -250,6 +368,7 @@ int main() {
     auto projection = odai::math::Matrix4::identity();
     projection(2, 2) = 0; projection(2, 3) = 1;
     projection(3, 2) = -1; projection(3, 3) = 0;
+    const auto perspectiveView = projection;
     const auto visible = [&](float x0, float y0, float z0,
                              float x1, float y1, float z1) {
         const float low[] = {x0, y0, z0}, high[] = {x1, y1, z1};
@@ -266,6 +385,77 @@ int main() {
     projection = odai::math::Matrix4::identity();
     expect(visible(-0.5f, -0.5f, 0.1f, 0.5f, 0.5f, 0.9f), "orthographic box retained");
     expect(!visible(-0.5f, -0.5f, 2, 0.5f, 0.5f, 3), "orthographic far box rejected");
+    const float pageLow[] = {-0.5f, -0.5f, 0.1f}, pageHigh[] = {30, 5, 3};
+    const float offscreenLow[] = {20, 3, 2}, offscreenHigh[] = {30, 5, 3};
+    expect(importedBoundsIntersectClip(pageLow, pageHigh, projection, 0) &&
+        !importedBoundsIntersectClip(offscreenLow, offscreenHigh, projection, 0),
+        "visible page does not make each contained shape visible");
+    const float reflectedLow[] = {-0.5f, 3, 0.1f}, reflectedHigh[] = {0.5f, 5, 0.9f};
+    auto reflectedView = projection;
+    reflectedView(1, 1) = -1; reflectedView(1, 3) = 4;
+    expect(!importedBoundsIntersectClip(reflectedLow, reflectedHigh, projection, 0) &&
+        importedBoundsIntersectClip(reflectedLow, reflectedHigh, reflectedView, 0),
+        "reflection-only shape uses mirrored view bounds independently");
+    auto shadowView = projection;
+    shadowView(1, 1) = 0.1f;
+    expect(importedBoundsIntersectClip(reflectedLow, reflectedHigh, shadowView, 0),
+        "main-hidden shadow caster survives its own cascade view");
+    for (const auto& view : {perspectiveView, projection, reflectedView, shadowView}) {
+        for (float margin : {0.0f, 0.04f, 0.25f}) {
+            const ImportedShapeClipTest fast(view, margin);
+            for (int sample = 0; sample < 500; ++sample) {
+                const float low[] = {float(sample % 31 - 15), float(sample % 23 - 11), float(sample % 41 - 20)};
+                const float high[] = {low[0] + 2.3f, low[1] + 3.7f, low[2] + 4.1f};
+                expect(fast.intersects(low, high) == fast.intersectsAllPlanes(low, high),
+                    "early plane rejection preserves full-plane decisions");
+                expect(fast.intersects(low, high) == importedBoundsIntersectClip(low, high, view, margin),
+                    "prepared shape planes agree with homogeneous corner clipping across views/margins");
+            }
+            const float invalidLow[] = {std::numeric_limits<float>::quiet_NaN(), 0, 0};
+            expect(fast.intersects(invalidLow, pageHigh), "prepared planes retain invalid bounds");
+            for (float scale : {1e-20f, 1e20f, 1e38f}) {
+                const float low[] = {-scale, -scale, -scale};
+                const float high[] = {scale, scale, scale};
+                expect(fast.intersects(low, high) == fast.intersectsAllPlanes(low, high),
+                    "early rejection preserves overflow and extreme-coordinate fallback");
+            }
+            auto invalidView = view;
+            invalidView(2, 0) = std::numeric_limits<float>::infinity();
+            const ImportedShapeClipTest invalidPlanes(invalidView, margin);
+            expect(invalidPlanes.intersects(pageLow, pageHigh) ==
+                invalidPlanes.intersectsAllPlanes(pageLow, pageHigh),
+                "invalid view retains full-plane conservative fallback");
+        }
+    }
+
+    // Arbitrary rotated/skewed views exercise the vector lanes beyond the
+    // canonical main/reflection/shadow matrices above.
+    std::uint32_t clipSeed = 97;
+    const auto clipRandom = [&] {
+        clipSeed = clipSeed * 1664525u + 1013904223u;
+        return float(int(clipSeed >> 16) - 32768) / 10000.f;
+    };
+    for (unsigned sample = 0; sample < 10000; ++sample) {
+        auto view = odai::math::Matrix4::identity();
+        for (unsigned row = 0; row < 4; ++row)
+            for (unsigned column = 0; column < 4; ++column) view(row, column) = clipRandom();
+        const ImportedShapeClipTest prepared(view, float(sample % 4) * .08f);
+        float low[3], high[3];
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            low[axis] = clipRandom() * 1000;
+            high[axis] = low[axis] + std::abs(clipRandom()) * 1000;
+        }
+        expect(prepared.intersects(low, high) == prepared.intersectsAllPlanes(low, high),
+            "vector/scalar clip decisions match the original across arbitrary views");
+    }
+
+    expect(findQualityPreset("unknown") == nullptr, "unknown quality presets are rejected");
+    for (const auto& preset : qualityPresets) {
+        expect(findQualityPreset(preset.name) == &preset, "quality preset lookup is stable");
+        expect(std::string_view(preset.values[0]) == "1" &&
+               std::string_view(preset.values[2]) == "1",
+               "quality presets retain native scene pixels and temporal AA");
+    }
 
     ImportedInteriorLighting exterior{};
     expect(shouldRenderImportedDirectionalShadows(exterior), "exterior uses directional shadows");

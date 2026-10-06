@@ -1,3 +1,5 @@
+#include "render/imported_scene_preparation.h"
+#include "import/imported_texture_key.h"
 #include "tes3_texture_fixture.h"
 #include "import/bethesda/cell_builder.h"
 #include "import/imported_scene.h"
@@ -403,7 +405,7 @@ bool verifyTes3TextureMapping(odai::render::Renderer& renderer) {
 // The mirrored view must preserve front-facing single-sided geometry while
 // retaining a reversed-winding DRAW_BOTH surface. Inspect reflected pixels,
 // below the water horizon, independently of the main-view panels.
-bool runReflectionSidednessFixture(odai::render::Renderer& renderer) {
+bool runReflectionSidednessFixture(odai::render::Renderer& renderer, bool localLighting = false) {
     using namespace odai::importer;
     ImportedScene scene;
     scene.sourceTag = "reflection_sidedness";
@@ -418,7 +420,7 @@ bool runReflectionSidednessFixture(odai::render::Renderer& renderer) {
         material.valid = 1;
         material.shaderType = 0xffffffffu;
         material.emissiveMultiplier = 1;
-        material.emissive[panel] = 4;
+        material.emissive[panel] = localLighting ? 0 : 4;
         scene.lightingMaterials.push_back(material);
         const float left = panel == 0 ? -6.0f : 1.0f;
         const float right = panel == 0 ? -1.0f : 6.0f;
@@ -440,7 +442,24 @@ bool runReflectionSidednessFixture(odai::render::Renderer& renderer) {
         }
         scene.packedDraws.push_back({unsigned(panel*6),6});
     }
-    scene.waterPatches.push_back({-30,-30,60,60,0});
+    if (localLighting) {
+        // Exercise both mask words, including a small light whose mirrored
+        // location differs from its main-view location. Filler lights stay in
+        // the camera frustum but cannot reach the panels; scoring places the
+        // two panel lights after the fillers, exercising the upper mask word.
+        for (unsigned i = 0; i < 64; ++i) {
+            ImportedSceneLight light;
+            light.sourceId = "reflection-light-" + std::to_string(i);
+            const bool panelLight = i == 0 || i == 63;
+            light.position[0] = i == 0 ? -3.5f : i == 63 ? 3.5f : 0.0f;
+            light.position[1] = panelLight ? 4.0f : 2.0f;
+            light.position[2] = panelLight ? 3.0f : 18.0f;
+            light.radius = panelLight ? 9.0f : 3.0f;
+            light.intensity = panelLight ? 8.0f : 0.00001f;
+            scene.lights.push_back(light);
+        }
+    }
+    scene.waterPatches.push_back({-30,-30,60,60,localLighting ? 1.0f : 0.0f});
     scene.boundsMin[0] = -30; scene.boundsMin[1] = 0; scene.boundsMin[2] = -30;
     scene.boundsMax[0] = 30; scene.boundsMax[1] = 6; scene.boundsMax[2] = 30;
     odai::render::CameraPose camera;
@@ -449,6 +468,18 @@ bool runReflectionSidednessFixture(odai::render::Renderer& renderer) {
     renderer.setAutoExposureEnabled(false);
     renderer.setVisualTimeSeconds(0);
     std::array<unsigned,2> counts{};
+    std::vector<std::uint8_t> unlitPixels;
+    if (localLighting) {
+        for (auto& light : scene.lights) light.intensity = 0;
+        if (!renderer.uploadImportedScene(scene) || !renderer.waitForImportedSceneUploads()) return false;
+        for (int frame = 0; frame < 24; ++frame) renderer.renderFrame(camera);
+        if (!renderer.prepareFrameCapture()) return false;
+        renderer.renderFrame(camera);
+        unsigned width = 0, height = 0;
+        if (!renderer.captureFrameRgb(unlitPixels, width, height)) return false;
+        for (unsigned i = 0; i < scene.lights.size(); ++i)
+            scene.lights[i].intensity = i == 0 || i == 63 ? 8.0f : 0.00001f;
+    }
     scene.rigidAnimations.emplace_back(); // identity pose exercises direct replay
     for (int direct = 0; direct < 2; ++direct) {
       scene.packedDraws[1].rigidAnimationIndex = direct ? 0u : 0xffffffffu;
@@ -462,9 +493,13 @@ bool runReflectionSidednessFixture(odai::render::Renderer& renderer) {
         std::vector<std::uint8_t> pixels; unsigned width=0,height=0;
         if (!renderer.captureFrameRgb(pixels,width,height)) return false;
         counts = {};
+        unsigned locallyLitPixels = 0;
         for (unsigned y = height/2; y < height; ++y) {
             for (unsigned x = 0; x < width; ++x) {
                 const auto i = (std::size_t(y)*width+x)*3;
+                if (localLighting && pixels[i] > pixels[i+1]+25 &&
+                    pixels[i] > pixels[i+2]+25 && pixels[i] > unlitPixels[i]+10)
+                    ++locallyLitPixels;
                 counts[0] += pixels[i] > pixels[i+1]+25 && pixels[i] > pixels[i+2]+25;
                 counts[1] += pixels[i+1] > pixels[i]+25 && pixels[i+1] > pixels[i+2]+25;
             }
@@ -472,8 +507,12 @@ bool runReflectionSidednessFixture(odai::render::Renderer& renderer) {
         std::cerr << "reflection sidedness direct=" << direct << " twoSided=" << twoSided << ": red=" << counts[0]
                   << " green=" << counts[1] << '\n';
         if (const char* path = std::getenv("ODAI_REFLECTION_SMOKE_CAPTURE"))
-            renderer.captureFrameToFile(std::string(path) + (twoSided ? ".both.ppm" : ".single.ppm"));
+            renderer.captureFrameToFile(std::string(path) + (localLighting ? ".lit" : "") + (twoSided ? ".both.ppm" : ".single.ppm"));
         if (counts[0] < 30 || (twoSided && counts[1] < 30)) return false;
+        if (localLighting && locallyLitPixels < 30) {
+            std::cerr << "local lights failed to illuminate mirrored panel: " << locallyLitPixels << '\n';
+            return false;
+        }
         const char* control = std::getenv("ODAI_REFLECTION_MATERIAL_CULLING");
         if (!twoSided && !std::getenv("ODAI_DEBUG_NO_CULL") &&
             (!control || control[0] != '0') && counts[1] > 5) return false;
@@ -481,6 +520,82 @@ bool runReflectionSidednessFixture(odai::render::Renderer& renderer) {
     }
     renderer.setAutoExposureEnabled(true);
     return true;
+}
+
+// Exercise suspension with live frames in between, and cancellation before
+// each private stage commits. All source tags use the same renderer path.
+bool verifyChunkContinuations(odai::render::Renderer& renderer) {
+    using namespace odai::render;
+    const auto baseline = renderer.liveImportedSceneChunkCount();
+    CameraPose camera{};
+    camera.z = 4; camera.yawDegrees = -90;
+    for (const auto* tag : {"morrowind", "oblivion", "fallout3", "newvegas", "skyrim"}) {
+        auto scene = makeSyntheticScene();
+        scene.sourceTag = tag;
+        // Force several vertex and transfer steps even for this small fixture.
+        scene.packedVertices.resize(8192, scene.packedVertices.front());
+        const auto keys = odai::importer::prepareImportedTextureKeys(scene.textures);
+        for (const auto cancelAt : {ImportedUploadStage::Textures, ImportedUploadStage::Vertices,
+                                  ImportedUploadStage::Draws, ImportedUploadStage::Geometry,
+                                  ImportedUploadStage::Publish}) {
+            auto geometry = prepareImportedSceneGeometry(scene, false);
+            auto upload = renderer.beginImportedSceneChunk(scene, keys, &geometry);
+            bool reached = false;
+            for (unsigned step = 0; step < 300; ++step) {
+                const auto progress = renderer.advanceImportedSceneChunk(upload);
+                if (progress.status != ImportedUploadStatus::Pending) return false;
+                if (renderer.liveImportedSceneChunkCount() != baseline) return false;
+                if (progress.stage == cancelAt) { reached = true; break; }
+                if (progress.stage == ImportedUploadStage::AwaitGpu) {
+                    glfwPollEvents(); renderer.renderFrame(camera);
+                }
+            }
+            if (!reached) return false;
+            upload.reset();
+            if (renderer.liveImportedSceneChunkCount() != baseline) return false;
+        }
+        auto geometry = prepareImportedSceneGeometry(scene, false);
+        auto upload = renderer.beginImportedSceneChunk(scene, keys, &geometry);
+        bool complete = false;
+        unsigned steps = 0;
+        for (; steps < 300; ++steps) {
+            const auto progress = renderer.advanceImportedSceneChunk(upload);
+            if (progress.status == ImportedUploadStatus::Failed) return false;
+            if (progress.status == ImportedUploadStatus::Complete) {
+                if (progress.chunkIndex == Renderer::kInvalidImportedChunkIndex ||
+                    !renderer.isImportedSceneChunkReady(progress.chunkIndex)) return false;
+                // Polling a completed continuation must retain its own result,
+                // even after another upload changes the backend's last index.
+                const auto other = renderer.addImportedSceneChunk(scene, keys);
+                if (other == Renderer::kInvalidImportedChunkIndex) return false;
+                const auto repeated = renderer.advanceImportedSceneChunk(upload);
+                if (repeated.status != ImportedUploadStatus::Complete ||
+                    repeated.chunkIndex != progress.chunkIndex) return false;
+                renderer.removeImportedSceneChunk(other);
+                renderer.removeImportedSceneChunk(progress.chunkIndex);
+                complete = true;
+                break;
+            }
+            if (renderer.liveImportedSceneChunkCount() != baseline) return false;
+            glfwPollEvents(); renderer.renderFrame(camera);
+        }
+        if (!complete || steps < 10 || renderer.liveImportedSceneChunkCount() != baseline) return false;
+    }
+    // A whole-scene replacement invalidates even already allocated private
+    // ranges. Old guards must not release the replacement scene's recycled slots.
+    auto scene = makeSyntheticScene();
+    auto geometry = prepareImportedSceneGeometry(scene, false);
+    auto upload = renderer.beginImportedSceneChunk(scene, {}, &geometry);
+    for (unsigned step = 0; step < 300; ++step) {
+        const auto progress = renderer.advanceImportedSceneChunk(upload);
+        if (progress.status != ImportedUploadStatus::Pending) return false;
+        if (progress.stage == ImportedUploadStage::Geometry) break;
+        if (step == 299) return false;
+    }
+    if (!renderer.uploadImportedScene(scene)) return false;
+    if (renderer.advanceImportedSceneChunk(upload).status != ImportedUploadStatus::Failed ||
+        renderer.liveImportedSceneChunkCount() != 1) return false;
+    return renderer.waitForImportedSceneUploads() && renderer.isImportedSceneChunkReady(0);
 }
 
 int main() {
@@ -513,6 +628,70 @@ int main() {
         } else if (!renderer.uploadImportedScene(makeSyntheticScene())) {
             std::cerr << "synthetic ImportedScene upload failed\n";
         } else {
+            // Prepared keys preserve content identity and reference counting;
+            // malformed key counts must leave the previously bound set intact.
+            bool textureKeysValid = true;
+            const unsigned textureInstance = odai::render::kMaxSkinnedInstances - 1u;
+            std::vector<odai::importer::ImportedSceneTexture> textures{makeSyntheticScene().textures.front()};
+            auto keys = odai::importer::prepareImportedTextureKeys(textures);
+            const auto firstSlots = renderer.uploadSkinnedActorTextures(textureInstance, textures, keys);
+            const auto reusedSlots = renderer.uploadSkinnedActorTextures(textureInstance, textures, keys);
+            if (firstSlots.empty() || firstSlots[0] == 0xffffffffu || firstSlots != reusedSlots) textureKeysValid = false;
+            auto malformed = keys; malformed.push_back("extra");
+            const auto rejected = renderer.uploadSkinnedActorTextures(textureInstance, textures, malformed);
+            if (rejected.size() != 1 || rejected[0] != 0xffffffffu) textureKeysValid = false;
+            textures[0].rgba8[0] ^= 0xff;
+            keys = odai::importer::prepareImportedTextureKeys(textures);
+            const auto changedSlots = renderer.uploadSkinnedActorTextures(textureInstance, textures, keys);
+            if (changedSlots.empty() || changedSlots[0] == 0xffffffffu || changedSlots[0] == firstSlots[0]) textureKeysValid = false;
+            // A batch retains references across calls, caches cost no bytes,
+            // and an oversized texture progresses alone. Restarting a partial
+            // set must safely replace its references before slot reuse.
+            auto batchTexture = textures.front();
+            batchTexture.sourcePath = "synthetic/actor-budget-a";
+            batchTexture.rgba8[0] ^= 0x35;
+            auto secondTexture = batchTexture;
+            secondTexture.sourcePath = "synthetic/actor-budget-b";
+            auto thirdTexture = batchTexture;
+            thirdTexture.sourcePath = "synthetic/actor-budget-c";
+            std::vector<odai::importer::ImportedSceneTexture> batchTextures{
+                batchTexture, batchTexture, secondTexture, thirdTexture};
+            auto batchKeys = odai::importer::prepareImportedTextureKeys(batchTextures);
+            std::size_t cursor = 0;
+            const std::size_t budget = batchTexture.rgba8.size();
+            const auto batch0 = renderer.uploadSkinnedActorTextures(
+                textureInstance, batchTextures, batchKeys, budget, &cursor);
+            textureKeysValid = textureKeysValid && cursor == 2 &&
+                batch0[0] != 0xffffffffu && batch0[0] == batch0[1] && batch0[2] == 0xffffffffu;
+            const auto batch1 = renderer.uploadSkinnedActorTextures(
+                textureInstance, batchTextures, batchKeys, budget, &cursor);
+            textureKeysValid = textureKeysValid && cursor == 3 && batch1[2] != 0xffffffffu;
+            const auto batch2 = renderer.uploadSkinnedActorTextures(
+                textureInstance, batchTextures, batchKeys, 1, &cursor);
+            textureKeysValid = textureKeysValid && cursor == 4 && batch2[3] != 0xffffffffu;
+            cursor = 0;
+            const auto restarted = renderer.uploadSkinnedActorTextures(
+                textureInstance, batchTextures, batchKeys, 1, &cursor);
+            textureKeysValid = textureKeysValid && cursor == 4 && restarted[0] == batch0[0] &&
+                restarted[2] == batch1[2] && restarted[3] == batch2[3];
+            // Time-slice work count applies even when every image is cached.
+            cursor = 0;
+            const auto limited = renderer.uploadSkinnedActorTextures(
+                textureInstance, batchTextures, batchKeys, budget, &cursor, 1);
+            textureKeysValid = textureKeysValid && cursor == 1 && limited[0] == restarted[0];
+            const auto continued = renderer.uploadSkinnedActorTextures(
+                textureInstance, batchTextures, batchKeys, budget, &cursor, 1);
+            textureKeysValid = textureKeysValid && cursor == 2 && continued[1] == limited[0];
+            // Interrupt after one new image and replace the entire pending set.
+            batchTextures[0].sourcePath = "synthetic/actor-budget-interrupted";
+            batchTextures[1].sourcePath = "synthetic/actor-budget-interrupted-next";
+            batchKeys = odai::importer::prepareImportedTextureKeys(batchTextures);
+            cursor = 0;
+            renderer.uploadSkinnedActorTextures(textureInstance, batchTextures, batchKeys, 1, &cursor);
+            textureKeysValid = textureKeysValid && cursor == 1;
+            const auto replaced = renderer.uploadSkinnedActorTextures(textureInstance, textures, keys);
+            textureKeysValid = textureKeysValid && replaced[0] != 0xffffffffu &&
+                renderer.uploadSkinnedActorTextures(textureInstance, textures, keys) == replaced;
             odai::render::CameraPose camera{};
             camera.z = 4.0f;
             camera.yawDegrees = -90.0f;
@@ -532,7 +711,12 @@ int main() {
                     streamingValid = streamingValid && !renderer.isImportedSceneChunkReady(0);
                     renderer.setImportedSceneChunkLodTransition(0, 0.5f, 1.0f, 42.0f);
                 }
-                if(frame==4 && renderer.addImportedSceneChunk(makeSyntheticScene())==odai::render::Renderer::kInvalidImportedChunkIndex) {
+                if(frame==4 && [&] {
+                    const auto scene = makeSyntheticScene();
+                    const auto keys = odai::importer::prepareImportedTextureKeys(scene.textures);
+                    auto geometry = odai::render::prepareImportedSceneGeometry(scene, odai::importer::importedSceneSourceTagIsInterior(scene.sourceTag));
+                    return renderer.addImportedSceneChunk(scene, keys, &geometry);
+                }()==odai::render::Renderer::kInvalidImportedChunkIndex) {
                     std::cerr<<"animated material/mist streaming reload failed\n";break;
                 }
                 if(frame==7 && !renderer.prepareFrameCapture())break;
@@ -556,11 +740,15 @@ int main() {
             std::vector<std::uint8_t> rgb;
             std::uint32_t width = 0;
             std::uint32_t height = 0;
-            passed = timingValid && streamingValid && renderer.captureFrameRgb(rgb, width, height) && width > 0 && height > 0 &&
+            passed = textureKeysValid && timingValid && streamingValid && renderer.captureFrameRgb(rgb, width, height) && width > 0 && height > 0 &&
                 rgb.size() == static_cast<std::size_t>(width) * height * 3u &&
                 std::any_of(rgb.begin(), rgb.end(), [](std::uint8_t value) { return value != 0; });
             if (!passed) {
                 std::cerr << "rendered frame capture was empty or invalid\n";
+            }
+            if (passed) {
+                passed = verifyChunkContinuations(renderer);
+                if (!passed) std::cerr << "chunk continuation/cancellation failed\n";
             }
             if (passed) passed = verifyFrameCommandBufferReuse(renderer, camera);
             if (passed) passed = verifyTes3TextureMapping(renderer);
@@ -708,6 +896,7 @@ int main() {
             }
         }
         if (passed) passed = runReflectionSidednessFixture(renderer);
+        if (passed) passed = runReflectionSidednessFixture(renderer, true);
         if (passed) passed = runImportedGiFixture(renderer);
     }
 

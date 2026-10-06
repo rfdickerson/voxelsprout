@@ -1,10 +1,13 @@
 #include "bethesda/gameplay_catalog.h"
+#include "core/frame_profiler.h"
+#include <cstdlib>
 #include "bethesda/record_resolver.h"
 #include "bethesda/tes3_content.h"
 #include "import/bethesda/actor_records.h"
 #include "import/bethesda/cell_builder.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <fstream>
@@ -816,8 +819,30 @@ bool compilePostTes3GameplayCell(
     return true;
 }
 
+bool scheduleIntervalsOverlap(std::uint16_t aStart, std::uint16_t aEnd,
+                              std::uint16_t bStart, std::uint16_t bEnd) {
+    struct Range { unsigned begin, end; };
+    const auto ranges = [](unsigned start, unsigned end) {
+        if (start == end) return std::array<Range, 2>{{{0, 1440}, {0, 0}}};
+        if (start < end) return std::array<Range, 2>{{
+            {std::min(start, 1440u), std::min(end, 1440u)}, {0, 0}}};
+        return std::array<Range, 2>{{{std::min(start, 1440u), 1440},
+                                    {0, std::min(end, 1440u)}}};
+    };
+    for (const auto a : ranges(aStart, aEnd))
+        for (const auto b : ranges(bStart, bEnd))
+            if (std::max(a.begin, b.begin) < std::min(a.end, b.end)) return true;
+    return false;
+}
+
 ScheduleCompileResult SystemicScheduleCompiler::compile(
-    const std::vector<GameplayCellPayload>& cells) const {
+    const std::vector<GameplayCellPayload>& cells, ScheduleCompileStats* stats) const {
+    if (stats) *stats = {};
+    const core::Stopwatch compileTimer;
+    const bool minuteScan = [] {
+        const char* value = std::getenv("ODAI_DEBUG_SCHEDULE_MINUTE_SCAN");
+        return value != nullptr && std::string_view(value) == "1";
+    }();
     ScheduleCompileResult result;
     std::vector<ActivityAnchor> anchors;
     std::vector<ActorArchetype> actors;
@@ -838,23 +863,37 @@ ScheduleCompileResult SystemicScheduleCompiler::compile(
         return left.actor == right.actor;
     }), actors.end());
 
+    if (stats) stats->gatherMs = compileTimer.elapsedMs();
+    const core::Stopwatch resolveTimer;
     struct Reservation { std::uint16_t start; std::uint16_t end; };
     std::map<ObjectId, std::vector<Reservation>> reservations;
+    struct AnchorCandidate {
+        const ActivityAnchor* anchor;
+        std::vector<Reservation>* reservations;
+    };
+    // Candidate pointers retain sorted anchor order. Multiple anchor kinds for
+    // one object share the same reservation vector; std::map keeps it stable.
+    // This replaces a RecordKey tree lookup for every actor/package/candidate.
+    std::map<ActivityAnchorKind, std::vector<AnchorCandidate>> anchorsByKind;
+    for (const auto& anchor : anchors) {
+        if (anchor.reachable && anchor.object.valid())
+            anchorsByKind[anchor.kind].push_back({&anchor, &reservations[anchor.object]});
+    }
     const auto chooseAnchor = [&](const ActorArchetype& actor, ActivityAnchorKind kind,
                                   std::uint16_t start, std::uint16_t end) -> ObjectId {
         const ActivityAnchor* best = nullptr;
+        std::vector<Reservation>* bestReservations = nullptr;
         double bestScore = -std::numeric_limits<double>::infinity();
-        for (const ActivityAnchor& anchor : anchors) {
-            if (!anchor.reachable || anchor.kind != kind || !anchor.object.valid()) continue;
-            std::size_t concurrent = 0u;
-            const auto foundReservations = reservations.find(anchor.object);
-            if (foundReservations != reservations.end()) {
-                concurrent = static_cast<std::size_t>(std::count_if(
-                    foundReservations->second.begin(), foundReservations->second.end(),
-                    [&](const Reservation& value) {
-                        return overlaps(start, end, value.start, value.end);
-                    }));
-            }
+        const auto matching = anchorsByKind.find(kind);
+        if (matching == anchorsByKind.end()) return {};
+        for (const AnchorCandidate& candidate : matching->second) {
+            if (stats) ++stats->candidateChecks;
+            const ActivityAnchor& anchor = *candidate.anchor;
+            const std::size_t concurrent = static_cast<std::size_t>(std::count_if(
+                candidate.reservations->begin(), candidate.reservations->end(),
+                [&](const Reservation& value) { if (stats) ++stats->reservationChecks;
+                    return minuteScan ? overlaps(start, end, value.start, value.end)
+                                      : scheduleIntervalsOverlap(start, end, value.start, value.end); }));
             if (concurrent >= anchor.capacity) continue;
             double score = sameSpace(actor.homeSpace, anchor.space) ? 500.0 : 0.0;
             if (anchor.owner == actor.actor ||
@@ -867,11 +906,12 @@ ScheduleCompileResult SystemicScheduleCompiler::compile(
             if (best == nullptr || score > bestScore ||
                 (score == bestScore && anchor.object < best->object)) {
                 best = &anchor;
+                bestReservations = candidate.reservations;
                 bestScore = score;
             }
         }
         if (best == nullptr) return {};
-        reservations[best->object].push_back({start, end});
+        bestReservations->push_back({start, end});
         return best->object;
     };
 
@@ -929,6 +969,7 @@ ScheduleCompileResult SystemicScheduleCompiler::compile(
             schedule.diagnostics.begin(), schedule.diagnostics.end());
         result.actors.emplace(schedule.actor, std::move(schedule));
     }
+    if (stats) stats->resolveMs = resolveTimer.elapsedMs();
     return result;
 }
 

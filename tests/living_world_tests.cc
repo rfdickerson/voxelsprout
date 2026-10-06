@@ -129,6 +129,31 @@ void addFixtureObjects(BethesdaWorld& world) {
 }  // namespace
 
 int main() {
+    // Independent minute-scan oracle covers half-open edges, all-day intervals,
+    // midnight wrapping and the complete uint16 input domain of the old helper.
+    const auto active = [](unsigned start, unsigned end, unsigned minute) {
+        return start == end || (start < end ? minute >= start && minute < end
+                                           : minute >= start || minute < end);
+    };
+    const auto checkOverlap = [&](std::uint16_t a, std::uint16_t b,
+                                  std::uint16_t c, std::uint16_t d) {
+        bool expected = false;
+        for (unsigned minute = 0; minute < 1440; ++minute)
+            expected |= active(a, b, minute) && active(c, d, minute);
+        assert(odai::bethesda::scheduleIntervalsOverlap(a, b, c, d) == expected);
+    };
+    for (auto a : {0, 1, 719, 720, 1439, 1440, 1441, 65535})
+        for (auto b : {0, 1, 719, 720, 1439, 1440, 1441, 65535})
+            for (auto c : {0, 1, 719, 720, 1439, 1440, 1441, 65535})
+                for (auto d : {0, 1, 719, 720, 1439, 1440, 1441, 65535})
+                    checkOverlap(a, b, c, d);
+    std::uint32_t seed = 41;
+    for (unsigned pair = 0; pair < 4096; ++pair) {
+        const auto next = [&] { seed = seed * 1664525u + 1013904223u; return std::uint16_t(seed >> 16); };
+        const auto a = next(), b = next(), c = next(), d = next();
+        checkOverlap(a, b, c, d);
+    }
+
     using namespace odai::bethesda;
     std::string error;
     GameplayCellPayload payload = balmoraPayload();
@@ -145,6 +170,51 @@ int main() {
     const ScheduleCompileResult compiled =
         SystemicScheduleCompiler{}.compile({payload});
     assert(compiled.actors.size() == 3u);
+    {
+        LivingWorldSimulation incremental;
+        incremental.installCells({payload});
+        incremental.upsertCell(payload);
+        assert(incremental.cells().size() == 1);
+        assert(incremental.schedules().actors == compiled.actors);
+        auto changed = payload;
+        changed.anchors.front().capacity = 0;
+        incremental.upsertCell(changed);
+        assert(incremental.cells().front() == changed);
+        assert(incremental.schedules().actors == SystemicScheduleCompiler{}.compile({changed}).actors);
+        auto appended = changed;
+        appended.space.gridX += 1;
+        appended.anchors.front().capacity = 2;
+        incremental.upsertCell(appended);
+        assert(incremental.cells().size() == 2);
+        assert(incremental.schedules().actors == SystemicScheduleCompiler{}.compile({changed, appended}).actors);
+        // Replacing an earlier cell must still preserve later-cell duplicate
+        // precedence, and removing records must expose prior entries correctly.
+        changed.anchors.clear();
+        incremental.upsertCell(changed);
+        assert(incremental.schedules().actors == SystemicScheduleCompiler{}.compile({changed, appended}).actors);
+        auto unreachable = payload;
+        auto ignored = unreachable.anchors.front();
+        ignored.object = reference(999);
+        ignored.reachable = false;
+        unreachable.anchors.push_back(ignored);
+        assert(SystemicScheduleCompiler{}.compile({unreachable}).actors == compiled.actors);
+    }
+    {
+        GameplayCellPayload shared = payload;
+        shared.actors.resize(2);
+        shared.actors[0].roles = ActorRole::Citizen;
+        shared.actors[1].roles = ActorRole::Guard;
+        for (auto& actor : shared.actors) actor.authoredPackages.clear();
+        shared.anchors = {anchor(reference(777), ActivityAnchorKind::Bed, {0, 0, 0}),
+                          anchor(reference(777), ActivityAnchorKind::Patrol, {0, 0, 0})};
+        const auto schedules = SystemicScheduleCompiler{}.compile({shared});
+        const auto& guard = schedules.actors.at(shared.actors[1].actor);
+        const auto* midnight = SystemicScheduleCompiler::entryAt(guard, 0);
+        const auto* daytime = SystemicScheduleCompiler::entryAt(guard, 600);
+        assert(midnight && midnight->activity == RuntimeActivityKind::Idle);
+        assert(daytime && daytime->activity == RuntimeActivityKind::Patrol);
+        assert(daytime->anchor == reference(777));
+    }
     const ActorSchedule& merchantSchedule = compiled.actors.at(reference(1u));
     const ScheduleEntry* atNine =
         SystemicScheduleCompiler::entryAt(merchantSchedule, 9u * 60u);

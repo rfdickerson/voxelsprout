@@ -20,7 +20,8 @@ PERF-001 assumes MAILBOX presentation on the reference surface, with three GPU
 frames in flight. Acceptance runs must explicitly request mailbox and verify
 that the runtime selected MAILBOX; a fallback mode is not mailbox acceptance
 evidence. Record the actual swapchain image count separately from the GPU frame
-slot count (the local driver currently supplies four images).
+slot count (the current MAILBOX policy requests five images with three GPU
+slots; the local driver supplies five).
 
 FIFO remains a diagnostic comparison and a runtime fallback on surfaces without
 MAILBOX support. Keep the frame-time and stutter thresholds below unchanged.
@@ -32,6 +33,45 @@ Preloaded-route profiling may isolate steady rendering after resources settle,
 but must be labeled separately from streaming traversal acceptance. Initial
 loading and rehearsal are outside the measured window; later stalls inside that
 window remain in the distributions.
+
+## Current stall fixes and verification
+
+The recent work addressed two distinct sources of stalls. Full-route preload
+first isolated steady rendering from cell loading; per-pass timings and opt-in
+CPU probes then separated command recording from image-acquisition waits.
+MAILBOX presentation and three GPU frame slots remain the reference settings.
+
+| Issue | Cause established by the investigation | Implemented change | Verification |
+| --- | --- | --- | --- |
+| Recurring 12–24 ms CPU recording spikes | A new primary command buffer was allocated every frame. Pool reset retained the old handles, causing unbounded buffer accumulation and recurring Intel driver command-batch slab growth. | Allocate one primary buffer per GPU frame slot during initialization; reset and re-record it only after that slot's timeline retires. Check reset failures and release the buffer through pool destruction. | Three optimized runs keep maximum residual render work below 1.93 ms. Vulkan regression counts zero new loader allocation calls across 64 submitted steady frames. |
+| Long swapchain acquisition waits | Mesa Wayland explicit synchronization waits for the compositor to submit an image's release fence when no suitable image is available. The previous MAILBOX configuration supplied four images for three GPU slots. | Request GPU slots plus two presentation images: five images for three slots, clamped to surface limits. Keep the GPU submission limit at three and preserve FIFO policy. | Isolated four/five-image controls reduce acquisition p99 from 0.774–0.977 ms to 0.088–0.107 ms. Three uninstrumented runs of the completed benchmark path show acquisition p99 0.083–0.091 ms and zero intervals over 16.67 ms. |
+| Unused capture work during profiling | The scheduled endpoint screenshot prepared capture and recorded a GPU copy on every warmup and measured frame. This also implicitly selected the capture wait budget. | Prepare benchmark still capture only when the endpoint is due. Explicitly retain the one-second bounded benchmark wait policy, independently of capture; retain ordinary screenshot warmup and video behavior. | Each measured run retains all 1200 GPU-attributed frames with zero skipped attempts or rejected presents. Endpoint RGB capture remains valid at 768x432. |
+
+Command-buffer ownership lives in
+[`FrameResources`](../../../src/render/backend/vulkan/renderer_backend.h), with
+allocation/destruction in [`frame.cc`](../../../src/render/backend/vulkan/frame.cc)
+and reuse in [`frame_run.cc`](../../../src/render/backend/vulkan/frame_run.cc).
+The surface-bounded image policy lives in
+[`swapchain_policy.h`](../../../src/render/swapchain_policy.h) and is applied by
+[`createSwapchain`](../../../src/render/backend/vulkan/init.cc).
+Benchmark still preparation is gated in
+[`BethesdaApp::onRender`](../../../src/games/bethesda/bethesda_app.cc).
+
+These changes reduce the observed stalls without filtering measured frames or
+relaxing the acceptance thresholds. Optimized CTest passes 66/66, reporter tests
+pass 22/22, and standalone Vulkan smoke passes with Khronos validation. Detailed
+measurements, controls and local evidence paths are recorded in
+[command-buffer reuse](#command-buffer-reuse-fixes-recurring-recording-stalls) and
+[Wayland acquisition](#wayland-acquisition-release-fence-investigation) below.
+
+PERF-001 remains **Partial**. The user-approved p99-minus-median limit is now
+**3 ms**. The latest three preloaded repetitions, with spreads of 2.343, 2.368
+and 2.256 ms, satisfy that limit and all other strict timing/submission checks.
+One acquisition still took 9.972 ms, although its full frame interval remained
+below 16.67 ms. Remaining acceptance work is streaming traversal and native
+1080p verification, reference-hardware regression enforcement, and displayed
+120 Hz cadence evidence. A specific compositor scheduling cause for rare
+release-fence delays has not been established.
 
 ## Required Behavior
 
@@ -65,7 +105,7 @@ For the reference benchmark, the initial target is:
 - p95 frame time <= 8.33 ms
 - p99 frame time <= 10 ms
 - no routine frame > 16.67 ms
-- p99 - median frame time <= 2 ms
+- p99 - median frame time <= 3 ms
 
 Exceptional events such as initial application startup may be measured separately.
 
@@ -761,10 +801,12 @@ The periodic command-recording spikes no longer appear. The remaining long
 intervals are explicitly attributed to image acquisition: run 1 frame 2522 has
 17.062 ms acquire wait, 4.433 ms slot wait and 1.254 ms render work; run 2 frame
 2225 has 10.409 ms acquire wait, 5.428 ms slot wait and 0.991 ms render work.
-These are separate WSI waits, not continued command-buffer growth. Their platform
-cause still needs verification. Every repetition also exceeds the 2 ms
-p99-minus-median jitter limit (2.633, 2.339 and 2.385 ms respectively), so the
-strict gate still fails. Streaming/1080p and displayed cadence acceptance remain.
+These were separate WSI waits after the command-buffer fix. The subsequent
+Wayland investigation below identifies release-fence backpressure; the exact
+compositor scheduling cause of rare delays remains unverified. These historical
+runs failed the then-current 2 ms jitter limit (spreads 2.633, 2.339 and 2.385 ms).
+They satisfy the revised 3 ms jitter limit, but runs 1 and 2 still fail the
+maximum-frame and long-frame checks. Streaming/1080p and displayed cadence acceptance remain.
 
 Verification: optimized 66/66 registered CTest tests and 22 reporter tests pass.
 The standalone Vulkan smoke passes with Khronos validation and directly counts
@@ -775,3 +817,1098 @@ Local measurement evidence and fingerprints: `/tmp/perf001-command-reuse-trial/`
 diagnostic evidence: `/tmp/perf001-command-reuse-diagnostic/`; verification logs:
 `/tmp/perf001-command-reuse-{ctest,vulkan,reporter-tests}.log`.
 PERF-001 remains Partial.
+
+
+### Wayland acquisition release-fence investigation
+
+An acquisition-only loader probe captures `drmSyncobjTimelineWait` nested inside
+`wsi_drm_wait_for_explicit_sync_release` →
+`wsi_wl_swapchain_acquire_next_image_explicit` → `vkAcquireNextImageKHR` on
+Fedora Mesa 26.2.3 / Intel LNL / GNOME Wayland. The matching source uses
+`DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE`: this CPU wait requires the compositor to
+materialize an image's release fence, rather than finish its GPU work. The release
+signal is forwarded to the Vulkan acquisition semaphore. This establishes WSI
+image-release backpressure; it does not establish which compositor scheduling
+condition delayed an individual release.
+
+With three GPU frame slots, the previous request of three swapchain images was
+bumped by Mesa to four actual images. An isolated loader override requests five
+images without changing frame slots, capture work, extent, route, completion policy
+or acquisition timeout. Three four-image controls have acquire p99
+0.774/0.926/0.977 ms and maxima 7.046/9.526/13.442 ms; two intervals exceed
+16.67 ms. Three five-image controls have acquire p99 0.107/0.088/0.103 ms and
+maxima 6.792/3.012/0.932 ms; no interval exceeds 16.67 ms. These are instrumented
+diagnostics, not strict acceptance measurements.
+
+MAILBOX now requests GPU frame slots plus two presentation images (five for the
+reference's three slots), respecting the surface's minimum and finite maximum.
+This adds headroom for the displayed and pending images; it does not increase
+the allowed GPU submissions in flight. FIFO's count policy is unchanged. The
+pure image-count policy is tested for unlimited and limited surfaces, larger
+surface minima, and surfaces exposing fewer images than GPU slots.
+
+The benchmark endpoint screenshot previously called `prepareFrameCapture` on
+every warmup/measured frame, adding a GPU readback copy and implicitly choosing
+the one-second capture wait budget. Benchmark still capture now prepares only
+when the endpoint may be saved. Benchmarks explicitly retain the same one-second
+bounded wait policy, independently of capture, so unavailable images are not
+hidden by 2 ms timeouts or skipped rendered frames. Ordinary screenshot warmup
+and video/sequence recording retain their existing capture behavior.
+
+Three uninstrumented optimized runs of the five-image, endpoint-only benchmark
+capture path retain 1200 GPU-attributed frames each, zero skipped attempts and
+zero rejected presents. MAILBOX is selected and actual image count is five.
+
+| Run | Interval median | p95 | p99 | Maximum | Acquire p99 | Acquire maximum | >16.67 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 6.154 ms | 7.909 ms | 8.498 ms | 9.009 ms | 0.086 ms | 0.123 ms | 0 |
+| 1 | 6.202 ms | 7.942 ms | 8.571 ms | 9.069 ms | 0.091 ms | 0.123 ms | 0 |
+| 2 | 6.205 ms | 7.823 ms | 8.461 ms | 13.840 ms | 0.083 ms | 9.972 ms | 0 |
+
+The isolated 9.972 ms acquisition wait remains visible: additional image headroom
+reduces release-fence backpressure but cannot guarantee compositor scheduling.
+All repetitions satisfy the revised 3 ms p99-minus-median jitter limit (spreads
+2.343, 2.368 and 2.256 ms) and the remaining strict timing/submission checks.
+Streaming/1080p and displayed 120 Hz acceptance remain;
+PERF-001 stays Partial. The endpoint capture is valid 768x432 RGB data.
+
+Optimized CTest 66/66, reporter tests 22/22 and standalone Khronos-validation
+Vulkan smoke pass. The allocation regression remains 64 submitted steady frames
+with zero new command-buffer allocations. Local source/stack controls:
+`/tmp/perf001-acquire-probe-{default,5}/`; uninstrumented evidence/fingerprints:
+`/tmp/perf001-acquisition-final/`; verification:
+`/tmp/perf001-acquisition-{ctest,reporter-tests,vulkan}.log`.
+
+
+A final application check after restricting deferred still preparation to
+benchmarks also preserves all 1200 GPU-attributed submissions and a valid
+768x432 endpoint: acquire p99 0.109 ms, maximum 0.145 ms, interval maximum
+8.974 ms and zero intervals >16.67 ms. Its exact final binary fingerprint and
+logs are under `/tmp/perf001-acquisition-guard-check/`. Ordinary screenshot
+warmup therefore retains its original capture behavior while the benchmark path
+remains verified without unused measured-frame copies.
+
+
+### Jitter limit revision
+
+The user explicitly approved raising only the p99-minus-median limit from 2 ms
+to 3 ms. `validate_120hz` now enforces 3 ms; median/p95 (8.33 ms), p99 (10 ms),
+maximum (16.67 ms), long-frame and submission checks retain their previous limits.
+The reporter regression accepts exactly 3 ms and rejects values above it.
+Re-evaluating the saved three-run `/tmp/perf001-acquisition-final/` measurements
+against this gate yields no timing/submission failures in any repetition.
+This closes the measured preloaded 768x432 jitter blocker, not streaming/1080p,
+reference-hardware enforcement or displayed-cadence acceptance. Status remains
+Partial.
+
+
+### Streaming traversal at native 1080p verification
+
+Three optimized, uninstrumented Balmora route repetitions used a verified
+1920x1080 framebuffer and swapchain, selected MAILBOX, three GPU slots and five
+swapchain images. Route preload and presentation-completion waits were disabled.
+Each run measured 1200 frames after 240 warmup frames, with complete GPU
+attribution, zero skipped render attempts and zero rejected presents. The frames
+at the warmup boundary had no streamer publication work. The first run retained
+a valid 1920x1080 RGB endpoint. Binary/route fingerprints, configuration, logs,
+CSV attribution and verdicts remain local in
+`/tmp/perf001-streaming-1080-verification/`.
+
+| Run | Median ms | p95 ms | p99 ms | Maximum ms | p99 minus median ms | Frames >16.67 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 11.466 | 14.385 | 18.274 | 75.783 | 6.807 | 21 |
+| 1 | 11.477 | 14.423 | 20.430 | 73.628 | 8.953 | 21 |
+| 2 | 11.487 | 14.355 | 19.557 | 73.291 | 8.071 | 21 |
+
+All three fail the revised strict timing gate, including the 3 ms jitter limit.
+GPU medians are 11.342–11.373 ms and GPU p95 is 13.900–13.980 ms: ordinary
+1080p rendering already exceeds the 8.33 ms budget. In run 0, main shading,
+reflection and post-processing medians are 3.824, 2.043 and 1.312 ms respectively;
+these are profiling priorities, not independently established optimization fixes.
+
+The worst interval repeats at route frame 949–950. Streaming tick work accounts
+for 70.549–73.385 ms there, while measured streamer application accounts for only
+11.096–11.277 ms. Across the runs, application maxima are 25.045–27.948 ms.
+Additional 40–44 ms spikes around frames 965–969 occur in the application tick
+but are not explained by the measured session, actor or streaming subphases.
+The remaining streaming-stage and tick-stage gaps require finer attribution
+before assigning a specific cause or fix. GI occupancy publication is zero on
+these worst frames. Acquisition p99 is only 0.077–0.088 ms, with maxima below
+0.186 ms; acquisition is not the current limiting stage in these repetitions.
+
+PERF-001 remains Partial. Next work must reduce native-1080p GPU cost and identify
+and bound the traversal publication/tick stalls, then repeat this protocol.
+This timing verification does not establish displayed 120 Hz cadence on the
+local 60 Hz Wayland monitor or replace reference-hardware regression enforcement.
+
+
+### Native-1080p GPU reduction investigation
+
+The streaming verification GPU median of 11.35 ms needs about 3.02 ms (27%)
+removed to reach 8.33 ms, with additional headroom for traversal and p95.
+Run 0 pass medians prioritize main shading (3.824 ms), planar reflection
+(2.043 ms), post (1.312 ms), shadows (1.232 ms), TAA (0.762 ms) and the
+normal/depth prepass (0.655 ms). Pass medians must not be summed as an exact
+frame median; conditional GI work and inter-pass costs also contribute.
+
+A single optimized streaming 1080p trial explicitly injected
+`ODAI_REFLECTION_PREWRITE=1` into the reporter's sanitized child environment.
+Local evidence is `/tmp/perf001-gpu1080-reflection-prewrite-enabled/`.
+GPU median/p95 were 11.141/13.169 ms; reflection median/p95/p99 were
+2.018/2.953/3.252 ms, compared with baseline run 0's 2.043/3.357/3.910 ms.
+This suggests improved reflection tails, not a sufficient median improvement
+or a repeatably validated default change. The prewrite comparison also uses
+two-sided pipelines, so a fair implementation comparison should preserve the
+current material-sidedness policy in both prewrite and shading replay.
+
+Next experiments, in order:
+
+1. Add material-correct reflection prewrite replay and repeat matched controls.
+   Preserve alpha-test/animation/LOD depth identity and mirrored winding;
+   validate reflected pixels and Vulkan synchronization before considering a
+   default switch.
+2. Cull local lights for the reflected view. The main shader uses clustered
+   masks, while `evaluateImportedLocalLights` deliberately falls back to all
+   lights when `cascadeData.x` marks reflection. A reflected-camera mask needs
+   its own projection and coordinates; reusing main-camera clusters is invalid.
+   Measure the lighting contribution first, then preserve all intersecting
+   light volumes in the replacement and test reflected lighting.
+3. Attribute main-pass texture/lighting cost with diagnostic shader variants.
+   Main already suppresses depth writes under the merged prepass, and default
+   directional shadow PCF already uses the four-bilinear-tap tent evaluation;
+   neither is a missing straightforward optimization. Separate opaque and
+   alpha-tested shader variants are candidates for reducing shader branching
+   and improving early depth rejection, subject to pixel equivalence.
+4. Split post diagnostics into fog, bloom and grading. Tonemap currently does
+   full-resolution fog integration, geometry-coverage depth gathers and six
+   bloom mip samples per pixel. First seek equivalent algebra/sample reuse;
+   a lower-resolution fog or bloom intermediate is a quality tradeoff requiring
+   moving-view/edge validation, not an established equivalent optimization.
+5. Revisit shadow caster submission/cache invalidation after those measurements.
+   Preserve moving actors, light changes and streaming invalidation; avoid
+   simply reducing shadow distance or update frequency to pass the benchmark.
+
+Keep native 1080p and the same scene settings for acceptance. Lower reflection
+resolution, disabled effects or temporal upscaling can be labeled comparisons,
+but do not substitute for this native-resolution workload. No rendering default
+was changed by this investigation; the trial is not sufficient to close PERF-001.
+
+
+### Reflected-view local-light culling
+
+Reflections now use a separate 64-bit light mask per cluster, stored after the
+main-view masks in the same bounded buffer. The explicit cull pass mirrors light
+centres across the selected water plane before transforming to camera space;
+reflection fragments use mirrored world position and depth to select that
+region. Lighting itself remains in authored world space, and the existing
+sphere-versus-cluster AABB test conservatively retains intersecting light
+volumes. The reflection lookup uses projected coordinates at the main grid's
+extent, so the half-resolution reflection target does not index main-camera
+pixel coordinates or require a different tile layout. Barriers order mask reuse
+across queued frames and compute writes before compute/fragment consumers.
+
+The path is enabled by default; `ODAI_REFLECTION_LIGHT_CLUSTERS=0` retains the
+all-selected-lights diagnostic. Missing/inactive cluster resources still use
+that fallback. The mask allocation is doubled (about 191 KB total at 1080p).
+Existing CPU light selection and the 64-light cap are unchanged.
+
+The strengthened Vulkan fixture uses a nonzero water plane, indirect and direct
+replay, single-sided and two-sided panels, and 64 candidate lights. Filler lights
+remain in the main frustum but cannot reach the panels; panel lights are sorted
+into the upper mask word. A dark-versus-lit assertion verifies that local lights
+actually brighten reflected pixels. This exposed the reference fallback's
+undefined 32-bit shift at exactly 64 lights; it now explicitly fills the upper
+word at capacity. Without that correction the new fixture fails even with
+reflection clustering disabled. Final enabled/disabled captures are byte-identical
+for all four emissive/local-light and sidedness cases. Both paths pass Khronos
+validation with zero VUIDs. Full optimized CTest passes 66/66 and reporter tests
+pass 23/23. Local fixture evidence is
+`/tmp/perf001-reflection-light-validation-final/`.
+
+Three matched optimized 1080p streaming pairs against the corrected fallback
+retain MAILBOX, three GPU slots, five swapchain images and the existing
+half-resolution reflection target. Each run has 1200 GPU-attributed frames,
+zero skipped render attempts and zero rejected presents. Neither scene quality
+nor resolution was reduced. Reflection prewrite remains disabled.
+
+| Pair | GPU median off/on ms | Reflection median off/on ms | Reflection p95 off/on ms |
+| --- | ---: | ---: | ---: |
+| 0 | 11.125 / 10.737 | 1.961 / 1.439 | 3.071 / 1.956 |
+| 1 | 11.229 / 10.740 | 1.956 / 1.436 | 3.066 / 1.940 |
+| 2 | 11.217 / 10.727 | 1.954 / 1.443 | 3.074 / 1.978 |
+
+Paired GPU median savings are 0.388–0.490 ms (3.5–4.4%). Reflection median falls
+about 26%, and reflection p95 falls about 36%. Total GPU median is now
+10.727–10.740 ms, still about 2.4 ms above the 8.33 ms target. Streaming intervals
+still have 20–23 frames over 16.67 ms and 72.7–91.9 ms maxima; this GPU change
+cannot remove those CPU traversal stalls. PERF-001 stays Partial. Current matched
+evidence, binary/shader/route fingerprints, logs and raw CSVs are local under
+`/tmp/perf001-reflected-light-ab-corrected/`. Earlier comparisons under
+`/tmp/perf001-reflected-light-ab/` predate the 64-light fallback correction and
+are superseded by these matched results.
+
+
+### CPU streaming preparation (2026-10-05)
+
+Attribution identified a 47.2 ms main-thread guard-template copy and repeated
+35.6–38.7 ms guard texture identity hashing. These occurred even when identical
+textures were already GPU-resident. TES3 geometry and animation preparation also
+ran synchronously during traversal.
+
+Guard cloning, TES3 actor geometry/clip preparation, and content-sensitive texture
+keys now run on the existing streaming workers. Main-thread publication polls
+ready futures without waiting, then moves prepared data into the current actor
+proxy. Preparation is bounded; departed actor requests are retired and cannot
+publish into a different proxy. Startup preparation remains outside the measured
+route. GPU resource creation and runtime/controller binding remain on their
+owning thread. Equipment changes invalidate prepared keys. Streamed cell workers
+also prepare texture keys; presentation overrides invalidate these keys when they
+may change source textures. No serialized scene or save layout changes.
+
+Three optimized native-1080p streaming runs use MAILBOX, three GPU slots and five
+swapchain images, with no route preload or reduced render resolution:
+
+| Run | Interval median ms | Interval p99 ms | Maximum ms | Intervals >16.67 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 10.786 | 13.830 | 28.473 | 9 |
+| 1 | 10.778 | 14.845 | 28.266 | 10 |
+| 2 | 10.780 | 14.211 | 27.890 | 11 |
+
+GPU medians remain 10.72–10.76 ms. Compared with the earlier streaming evidence,
+the roughly 73 ms worst stall falls to about 28 ms. Diagnostic guard publication
+copies take about 0.003 ms; resident guard texture reuse takes about 0.1–0.2 ms.
+The actor residency preservation probe passes. Local raw timings, configuration
+and logs are under `/tmp/perf001-streaming-cpu-final/`; detailed attribution is
+under `/tmp/perf001-streaming-cpu-publication-diagnostic/`.
+
+The strict pacing gate still fails: p99-minus-median is 3.04–4.07 ms and long
+intervals remain. Remaining worst frames include 20–26 ms cell publication and a
+16.8 ms session update. Chunk diagnostics show 4–6 ms CPU bounds/GI source
+extraction tails, despite negligible ray-tracing preparation. Next work must
+prepare those immutable geometry products on workers and attribute the session
+update before changing simulation scheduling. PERF-001 remains Partial.
+
+Verification: optimized build succeeds, CTest passes 66/66, reporter tests pass
+23/23, and the standalone Vulkan fixture passes with Khronos validation enabled
+and zero VUIDs. Coverage includes prepared texture identity/reuse, malformed key
+counts, changed texture content, streamed chunk publication, and existing GI and
+reflection fixtures. Logs: `/tmp/perf001-streaming-verification-*.log`.
+
+
+### GPU budget with explicit quality compromise (2026-10-05)
+
+The user authorized image-quality tradeoffs. A streaming 1080p sweep retained
+MAILBOX, three GPU slots, five swapchain images, shadows, GI and planar water
+reflections. Output stays 1920x1080; lower scene resolutions use the existing
+temporal reconstruction. No renderer default or native-quality gate was changed.
+
+| Scene scale | Reflection divisor | GPU median ms | GPU p95 ms |
+| --- | ---: | ---: | ---: |
+| 1.00 | 4 | 9.859 | 11.364 |
+| 0.90 | 2 | 9.574 | 11.177 |
+| 0.85 | 2 | 8.952 | 10.664 |
+| 0.80 | 2 | 8.544 | 10.206 |
+| 0.80 | 4 | 8.020 | 9.628 |
+| 0.75 | 4 | 7.647 | 9.262 |
+| 0.70 | 4 | 7.289 | 8.744 |
+| 0.65 | 4 | 6.935 | 8.323 |
+| 0.60 | 4 | 6.612 | 7.949 |
+
+80% scale meets the median GPU target with a milder compromise. 65% has almost
+no p95 margin; 60% provides repeatable headroom. The latter renders the scene at
+1152x648 and reflections at 288x162. Three 1200-frame runs produce GPU
+median/p95 pairs of 6.612/7.949, 6.667/7.950 and 6.630/7.889 ms. All frames have
+GPU attribution, with zero skipped attempts and zero rejected presents. Frame
+interval p95 also falls below 8.33 ms (8.096–8.240), but p99 remains
+13.32–14.01 ms and maxima 24.24–28.65 ms, with 9–10 long intervals: remaining
+CPU publication/session stalls still fail the complete pacing gate.
+
+Reproduce this quality setting with:
+
+```bash
+./iridius-bench balmora --resource-mode streaming --extent 1920x1080 \
+  --present-mode mailbox --render-scale 0.6 --reflection-divisor 4
+```
+
+These new benchmark controls explicitly record requested quality and actual
+render-target log metadata. Regression budgets require the same quality settings;
+changing quality requires its own calibration. Historical reports without quality
+metadata are treated as native scale with divisor 2. Do not recalibrate the native
+budget to substitute reduced-quality evidence for native rendering.
+
+Matched mid-route captures show softer terrain/building detail and loss of some
+thin distant foliage at 60% scale. Static captures do not establish moving-view
+reconstruction quality or reflection stability. Captures remain local under
+`/tmp/perf001-gpu-quality-visual/`. Sweep evidence is under
+`/tmp/perf001-gpu-quality-sweep/`, with two additional 60% repetitions and binary/
+route fingerprints under `/tmp/perf001-gpu-120hz-quality/`.
+
+All 25 reporter tests pass, including quality validation and calibration mismatch
+rejection. The reduced-resolution synthetic Vulkan fixture passes Khronos
+validation with zero VUIDs (`/tmp/perf001-gpu-quality-vulkan.log`). GPU budget is
+achieved for this explicit reduced-quality configuration; PERF-001 stays Partial
+because CPU tails, reference-hardware enforcement and displayed cadence remain.
+
+
+### Remaining CPU stall fixes (2026-10-05)
+
+Follow-up attribution separated two causes. Cell upload still traversed packed
+indices for draw bounds and extracted GI triangles/texture albedo on the frame
+thread, taking 4–6 ms. The apparent session spike was actor wandering: a
+controller stage took 15–20 ms while runtime intents/synchronization each took
+less than 0.2 ms. Opt-in `ODAI_STREAMING_DIAGNOSTICS` now separates controller
+stages and session living/combat/animation/physics/script work.
+
+Cell workers now prepare bounds and GI source geometry alongside vertex encodings
+and texture keys. Publication consumes triangle storage, assigns the live chunk
+identity and retains immutable blocks for the existing occupancy worker. GI
+blocker/albedo policy, eviction and re-entry are preserved. Scene overrides discard
+prepared products; unpacked scene uploads rebuild their preparation after packing.
+This reduces the measured bounds/GI/RT publication tail to about 0.14–0.16 ms.
+
+Generated navigation local nearest-point and wandering queries previously scanned
+all resident nodes. They now use the worker-prepared sorted node order to select
+only the requested X range, retaining exact distances, multi-storey scoring,
+capacity/collision rules, node order and stable tie-breaking. The diagnostic
+navigation run has no controller stages over 3 ms. No simulation ticks are skipped
+and no actors are removed to achieve this. Schedule anchor candidates are indexed
+by kind without changing global reservations, and identical gameplay-cell upserts
+avoid a redundant rebuild. Temporary owned streamed-cell CPU payloads are retired
+on workers after callbacks finish; GPU resource ownership stays with the renderer.
+
+Three final uninstrumented streaming runs at the previously measured explicit
+60% temporal scene scale / reflection divisor 4 retain 1080p output:
+
+| Run | Interval median ms | p95 ms | p99 ms | Maximum ms | >16.67 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 6.693 | 8.102 | 9.407 | 19.951 | 3 |
+| 1 | 6.669 | 8.120 | 9.640 | 19.322 | 2 |
+| 2 | 6.699 | 8.080 | 9.599 | 18.742 | 3 |
+
+GPU median remains 6.616–6.649 ms and p95 7.904–7.918 ms. All 1200 frames per
+run have GPU attribution, with zero skipped attempts and rejected presents.
+Interval median, p95, p99 and the 3 ms jitter limit now pass in all three runs;
+maximum and zero-long-interval requirements still fail. Compared with the same
+quality configuration before this follow-up, p99 drops from 13.32–14.01 ms to
+9.41–9.64 ms, and long intervals drop from 9–10 to 2–3. A single native-1080p
+control has median 10.848, p99 13.845, maximum 17.965 ms and two long intervals:
+CPU improvements do not rely on the image-quality reduction.
+
+Remaining long frames are large cell uploads and gameplay publication: measured
+upload calls can take 6–8 ms and callbacks 6–8 ms, including roughly 4 ms gameplay
+schedule upserts. Worker retirement alone does not eliminate these tails. Next
+work must subdivide GPU upload/publication while keeping render, collision and
+runtime residency coherent, or prepare/version the complete schedule update ahead
+of publication. PERF-001 remains Partial; this is not evidence of zero stalls.
+
+Verification: optimized build succeeds; 66/66 CTest and 25/25 reporter tests pass.
+Projection tests compare bounded queries with a full scan over negative coordinates,
+multi-storey nodes, missing ranges and eviction. Gameplay upsert tests preserve
+schedules for identical input and match fresh compilation for changed input.
+The Vulkan GI fixture now exercises prepared streamed geometry through added,
+moved, evicted and re-entered GI fields; it passes Khronos validation with zero
+VUIDs. Logs are `/tmp/perf001-cpu-complete-*.log`. Final timing data and binary/
+route fingerprints are `/tmp/perf001-cpu-retirement-final/`; diagnostic attribution
+is under `/tmp/perf001-cpu-{geometry,controller,navigation}-diagnostic/`.
+
+
+### Large-cell upload and gameplay publication (2026-10-05)
+
+Follow-up attribution separated static vertex allocation/conversion from gameplay
+publication. Large cells spent about 1–3 ms resizing and filling GPU main/shadow
+streams. Complete gameplay installs spent approximately 2.4–3.7 ms compiling
+schedules and 0.8–2.1 ms rebuilding resident lookup maps. Sidecar JSON I/O also
+ran in the publication callback. This work can be prepared or indexed without
+splitting collision/runtime/render residency across different frames.
+
+Cell workers now allocate and fill the GPU main/shadow vertex streams using
+unchanged 76/36-byte layouts. Publication moves those buffers, remaps texture and
+material slots on the device-owning thread, then stages the upload through the
+existing upload path. The synchronous fallback remains for unprepared/modified
+scenes. Shader layouts, imported-scene serialization and geometry are unchanged.
+Workers never allocate GPU residency slots.
+
+After TES3 content is configured, future cell workers capture its immutable owner
+and content fingerprint and prepare gameplay sidecars alongside collision and
+navigation. Cache reads, compilation and cache writes happen on workers. The
+publication callback adopts a payload only when its fingerprint and exterior
+coordinates match the current session/cell. Startup, interiors and invalidated
+payloads retain the existing fallback. Runtime anchor binding, complete schedule
+selection and residency publication remain on their owning thread.
+
+New gameplay cells incrementally update archetype, anchor and physics-policy
+maps instead of clearing and reconstructing all resident entries. Appending a
+cell preserves the original last-cell duplicate-key precedence. Replacement
+still rebuilds the maps because it may remove keys or expose earlier duplicates;
+identical upserts do nothing. Schedule selection still compiles against the full
+resident catalogue, preserving global capacities and deterministic actor order.
+Candidate anchors now retain stable references to reservation vectors rather
+than repeatedly searching the RecordKey tree. Anchor kinds sharing one object
+still share capacity reservations.
+
+Three final uninstrumented streaming runs at 1080p output, 60% temporal scene
+scale and reflection divisor 4 retain MAILBOX, three GPU slots and five swapchain
+images, with 1200 attributed frames, zero skipped attempts and rejected presents:
+
+| Run | Interval median ms | p95 ms | p99 ms | Maximum ms | >16.67 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 6.748 | 8.300 | 9.677 | 15.017 | 0 |
+| 1 | 6.707 | 8.206 | 8.875 | 17.553 | 1 |
+| 2 | 6.740 | 8.152 | 8.837 | 17.017 | 1 |
+
+GPU medians are 6.643–6.669 ms; p95 is 7.931–8.055 ms. Measured gameplay sidecar
+I/O on the frame thread is zero throughout these runs. Maximum chunk upload
+calls are 6.28–7.05 ms and maximum residency callbacks are 5.64–6.50 ms, reduced
+from earlier roughly 8 ms uploads and 7–8 ms callbacks. These remain atomic
+publication calls, not a claim that arbitrarily large cells have a hard time cap.
+
+Run 0 passes all local pacing limits. Runs 1 and 2 fail only maximum/long-interval
+requirements. Their remaining long intervals occur on the following actor-upload
+frame, with no chunk upload or gameplay upsert in that frame (run 1 frame 959).
+Thus PERF-001 remains Partial; zero routine stalls across every repetition,
+reference-hardware enforcement and displayed-cadence evidence are still required.
+Earlier experimental trials with occasional larger tails are retained locally
+under `/tmp/perf001-large-publication-{trial,final}/` and are superseded by final
+reservation-index measurements under `/tmp/perf001-large-publication-accepted/`.
+
+Verification: optimized build succeeds; 66/66 CTest and 25/25 reporter tests pass.
+New coverage checks worker vertex/shadow positions, material flags, packed normals
+and unassigned device slots; append/replacement schedules match complete fresh
+compilation; a same-object Bed/Patrol test verifies shared reservations across
+anchor kinds. Prepared-stream/GI fixtures pass native and reduced-extent Khronos
+Vulkan validation with zero VUIDs. Logs are
+`/tmp/perf001-large-publication-{accepted-ctest,accepted-reporter,native-vulkan,scaled-vulkan}.log`.
+Final raw CSVs, configurations and binary/route fingerprints remain local under
+`/tmp/perf001-large-publication-accepted/`.
+
+
+### Actor-upload attribution (2026-10-05)
+
+`ODAI_STREAMING_DIAGNOSTICS=1` now separates actor texture acquisition,
+material-slot remapping, mesh-template view construction, mesh upload and
+scope cleanup. Slow ticks report actor realization alongside session, actor
+pose and streaming costs, with a residual for all other work. Texture upload
+reports command setup, acquisition, previous-slot release, submission,
+retirement, cache hits and newly staged bytes. New textures of at least 1 MiB
+also report staging allocation/data copy, image creation, image view/debug
+naming, barrier/copy recording and residency publication/logging. The staging
+zone combines allocation, mapping and initial-data copy; it does not distinguish
+those individual operations. Diagnostic logs are attribution evidence, not
+uninstrumented acceptance measurements.
+
+Four optimized streaming probes retain 1080p output, scene scale 0.6,
+reflection divisor 4, MAILBOX and three GPU frame slots. The first
+`GuardWhiterunSonsJail` upload brings twelve previously nonresident textures,
+38,491,568 source bytes, into one tick. Later guards reuse those same textures.
+Detailed probes 2 and 3 show:
+
+| Zone | Probe 2 ms | Probe 3 ms |
+| --- | ---: | ---: |
+| Entire tick | 9.513 | 19.864 |
+| Actor realization, including diagnostic logging | 6.998 | 11.329 |
+| Actor texture call | 6.581 | 10.447 |
+| Texture acquisition within that call | 6.527 | 10.276 |
+| Staging allocation/data copy, ten textures >=1 MiB | 5.851 | 8.136 |
+| GPU image creation, same ten textures | 0.023 | 0.194 |
+| Image views/debug naming, same ten textures | 0.009 | 0.080 |
+| Barrier/copy command recording, same ten textures | 0.450 | 1.097 |
+| Residency publication/logging, same ten textures | 0.017 | 0.139 |
+| Mesh upload | 0.391 | 0.825 |
+| Material-slot remapping | 0.020 | 0.031 |
+| Temporary cleanup | 0.000181 | 0.000310 |
+| Session | 0.281 | 3.291 |
+| Streaming | 2.036 | 5.096 |
+| Actor pose | 0.179 | 0.093 |
+| Other tick work | 0.019 | 0.054 |
+
+Rows are nested, not additive. The ten detailed textures contain 37,748,816
+bytes; two smaller textures and key lookup/validation account for the remaining
+acquisition work. Texture command submission takes 0.021–0.053 ms. Earlier
+probes likewise identify 6.99–8.96 ms texture calls and 0.31–0.70 ms mesh
+uploads. Mesh-template assignment constructs views rather than deep copies and
+measures below 0.001 ms. Cleanup is not the missing multi-millisecond work.
+
+The next fix should limit newly staged texture bytes per visible frame and
+retain pending actor upload progress across frames. Keep the actor unpublished
+until its textures and mesh are ready, preserve shared-texture references and
+transfer-timeline retirement, and handle a texture larger than the budget via
+bounded staging slices or earlier preparation. Reusing staging storage can
+address allocation overhead, but these measurements do not yet prove whether
+allocation or the data copy dominates the combined staging zone. Counting one
+actor per frame alone cannot bound this 38.5 MB burst. Session and streaming
+work can coincide with that burst and still require pacing attention.
+
+Verification: optimized build and 66/66 CTest pass; four diagnostic GPU route
+runs complete. Evidence remains local under
+`/tmp/perf001-actor-upload-attribution/{0,1,2,3}/`, with build/test logs at
+`/tmp/perf001-actor-attribution-{build,ctest}.log`. PERF-001 remains Partial;
+this change measures the stall and does not claim to eliminate it.
+
+
+### Incremental actor texture uploads (2026-10-05)
+
+Visible traversal now schedules 2 MiB of newly staged actor textures per call,
+retaining the texture cursor and resolved device slots on the actor. The
+renderer retains ownership of partial texture references across calls; cached
+textures advance without spending the byte budget. Mesh remapping/upload waits
+until the complete texture set is acquired. Reused renderer slots are hidden
+before replacement begins, preventing old geometry from sampling released
+texture slots. Equipment changes reset progress. Startup prewarming retains
+its unbounded synchronous path. Staging buffers and command pools still retire
+against the existing transfer timeline, without a frame-thread queue wait.
+
+An individual texture larger than 2 MiB progresses alone, followed only by
+cached acquisitions. This is a scheduling target, not a strict bound for an
+arbitrarily large texture: mip/region staging slices remain a possible follow-up
+if such assets cause measurable single-texture stalls. No texture resolution or
+asset layout changed. Actor rendering may begin later while its upload batches
+finish; runtime activation identity remains available.
+
+In the diagnostic route, the first guard's 38,491,568-byte set spans twelve
+batches at frames 957–973. Texture calls range from 0.165 to 0.997 ms; the final
+texture batch plus remapping and mesh upload totals 1.043 ms. This replaces the
+previous single 6.58–10.45 ms texture call. Later guards reuse the completed set
+in 0.066–0.081 ms texture calls. Raw evidence is
+`/tmp/perf001-actor-budget-diagnostic/0/`.
+
+Three uninstrumented optimized 1080p-output streaming runs retain scene scale
+0.6, reflection divisor 4, MAILBOX and three GPU slots:
+
+| Run | Interval median ms | p95 ms | p99 ms | Maximum ms | >16.67 ms | GPU median ms | GPU p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 7.578 | 10.102 | 11.872 | 16.511 | 0 | 7.269 | 9.424 |
+| 1 | 7.807 | 10.045 | 11.305 | 16.726 | 1 | 7.395 | 9.518 |
+| 2 | 10.985 | 16.675 | 20.001 | 52.380 | 61 | 10.484 | 15.429 |
+
+These runs do not pass the full pacing gate. GPU timings are higher than the
+previous attribution runs, including before the first large actor upload;
+this measurement does not establish the cause of that variation. The targeted
+actor burst is reduced, while total frame pacing still requires repeatable GPU
+budget compliance and remaining streaming tails to be resolved. Evidence is
+`/tmp/perf001-actor-budget-accepted/{0,1,2}/`. PERF-001 stays Partial.
+
+Verification: optimized build and 66/66 CTest pass. The Vulkan smoke covers
+continuation, free cached acquisitions, oversized-texture progress, restarting
+a completed set, interrupting a partial set and replacing its references. Native
+Khronos validation passes with zero VUIDs. Bindless tests verify that residency
+queries do not acquire references and reflect final release. Logs are
+`/tmp/perf001-actor-budget-{build,ctest,vulkan}.log`.
+
+
+### Matched GPU clocks and power-limit investigation (2026-10-05)
+
+Eleven optimized route controls reproduce a large timing change without changing
+renderer code or rebuilding. All use the same RelWithDebInfo `-O2` binary,
+Balmora route, 1920x1080 output, scene scale 0.6, reflection divisor 4, MAILBOX,
+three GPU slots and five swapchain images. Existing asset and pipeline caches
+remain in place; no cache deletion, quality change or power-policy write occurs.
+AC remains online and the platform profile remains `balanced` throughout.
+The binary SHA-256 is
+`edb2df876923b5e1b9e86582b93fa486c400a43afd4a70a837fe9e26e4f83d61`;
+the route hash remains
+`5343c42723490c66ef824b149efca5a75688af442211a6bd6feddbf4db2ee526`.
+Packaged shader hashes recorded during the controls remain unchanged at the end.
+
+The first eight controls alternate streaming and preloaded routes, with automatic
+present-completion pacing selected **enabled**. They are diagnostic controls,
+not matches for the earlier acceptance runs that explicitly disabled completion.
+Preloading retains more geometry (71 median draws / 3,529,696 triangles versus
+36 draws / approximately 2.52 million streaming triangles), so absolute times
+between resource modes do not isolate streaming overhead. Repeated preloaded
+runs have identical median draw/triangle counts, while GPU median increases
+from 9.013 ms to 13.183 ms as sampled median graphics clock falls from 1950 to
+1300 MHz. Later preloaded medians remain 13.102–13.171 ms. Streaming medians
+likewise rise from 7.428 ms to 10.693–10.826 ms.
+
+Three subsequent streaming controls explicitly disable present completion,
+matching the prior actor-budget configuration:
+
+| Run | GPU median ms | GPU p95 ms | Active graphics clock median MHz | PL1 samples / active samples | Interval p99 ms | Interval max ms | >16.67 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 7.521 | 9.531 | 1950 | 1 / 45 | 12.363 | 17.605 | 1 |
+| 1 | 11.438 | 14.766 | 1300 | 60 / 62 | 17.404 | 20.547 | 23 |
+| 2 | 11.105 | 14.444 | 1300 | 59 / 63 | 17.366 | 25.303 | 19 |
+
+Each repetition retains 1200 measured frames, full GPU attribution, zero skipped
+attempts and zero rejected presents. Streaming median triangle counts vary by
+less than 0.25%, rather than the roughly 50% increase in GPU time. The slower
+runs show broad pass increases: main shading median rises from 2.035 ms to
+3.083–3.103 ms, TAA from 0.556 ms to about 0.822 ms, and post from 1.289 ms to
+1.893–1.923 ms. These changes approximately track the 1950/1300 clock ratio.
+
+A separate sampler reads sysfs every 250 ms during each entire process, including
+loading and warmup. Clock/throttle summaries select samples with nonzero graphics
+`act_freq`; they are not frame-aligned measurements of the acceptance window.
+No sampled graphics thermal-throttle flag is set. PL1 flags and reduced active
+clocks strongly support sustained power limiting as a contributor to the
+run-to-run slowdown; they do not identify the exact package power allocation,
+exclude unsampled transient throttling or prove the historical binary has no
+renderer regression. Historical runs lack this telemetry and use a different
+binary, so a remaining high-clock difference from the earlier 6.63–6.67 ms
+baseline is still unresolved. Automatic completion controls also include three
+streaming repetitions with one skipped attempt each; those remain failed evidence.
+
+Next: define and record the reference power policy and sustained operating state,
+then compare pass timings under that state. A 1200-frame run that begins at high
+clocks is insufficient evidence of sustained GPU headroom. Current `balanced`
+PL1-limited streaming cost is about 11.1–11.4 ms median even at the explicit
+reduced-quality setting, and high-clock p95 still exceeds 8.33 ms. Preserve the
+strict thresholds and native-quality gate; do not calibrate away the slowdown.
+All eleven controls fail the existing strict gate. PERF-001 remains Partial;
+this investigation changes no rendering or power defaults.
+
+Raw CSVs, logs, per-run reports, sampled telemetry, analysis with strict-gate
+failures and reproduction scripts remain local under
+`/tmp/perf001-gpu-matched-20261005/` and
+`/tmp/perf001-gpu-matched-completion-off-20261005/`. Binary identity is checked
+after every repetition; shader identity is checked at the end. No engine code
+changed, so this investigation does not claim a new CTest or Vulkan-validation
+result; prior incremental-upload verification remains recorded above.
+
+
+### Sustained balanced/performance controls (2026-10-05)
+
+A reversible system power-profile comparison isolates the large GPU downclock
+with the same binary, routes and reduced-quality settings as the controls above.
+Present completion is explicitly disabled. Three stationary controls each retain
+7200 measured frames after 240 warmup frames; their entire processes last
+61–78 seconds. The sequence is balanced, performance, three 1200-frame
+performance streaming repetitions, then balanced again. The performance process
+and following traversal repetitions provide about 100 seconds of consecutive
+GPU load. The system profile is restored to balanced and verified afterward.
+
+The stationary camera retains 54 median draws and 2,424,299 median triangles in
+every 1200-frame window. Comparing the final window of each long stationary run:
+
+| Profile/run | GPU median ms | GPU p95 ms | Sampled clock median MHz | PL1 samples / active samples | Interval p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Initial balanced | 11.133 | 14.554 | 1300 | 48 / 54 | 17.105 |
+| Performance | 7.450 | 8.984 | 1950 | 0 / 37 | 9.867 |
+| Return to balanced | 11.183 | 14.097 | 1350 | 55 / 55 | 16.006 |
+
+Initial balanced holds 1950 MHz through its first five windows, then reports PL1
+and lower clocks. Performance holds 1950 MHz in all six windows with no sampled
+PL1 flag. Returning to balanced reproduces PL1 and the downclock in its latter
+windows. This reversal supports the platform power policy as a cause of the
+large run-to-run slowdown, rather than a code change between those repetitions.
+No sampled graphics thermal-throttle flag is set. The powercap interface reports
+a 55.968-second package long-term averaging window, consistent with delayed
+limiting, but reports the same 30 W long-term constraint in both policies. Energy
+counters are unreadable by this user. Do not infer actual wattage or the firmware's
+internal policy from these reported constraints.
+
+The three performance streaming repetitions retain full GPU attribution and zero
+skipped attempts/rejected presents:
+
+| Run | GPU median ms | GPU p95 ms | Interval p95 ms | Interval p99 ms | Interval max ms | >16.67 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 7.470 | 9.288 | 9.964 | 11.345 | 16.107 | 0 |
+| 1 | 7.549 | 9.495 | 10.129 | 11.550 | 17.909 | 1 |
+| 2 | 7.532 | 9.493 | 10.102 | 11.540 | 17.006 | 1 |
+
+Each has sampled clock median 1950 MHz and zero sampled PL1 flags. These controls
+restore repeatability, not 120 Hz acceptance: all fail the strict gate. Native
+quality remains a separate unmet gate. Even the stationary performance control
+misses the 8.33 ms p95 threshold, so traversal publication is not the sole
+remaining cost. Under controlled performance policy, main shading median is
+2.024–2.052 ms versus 1.833 ms in the historical reduced-quality baseline;
+main/shadow/prepass/reflection/TAA tails also increase, while post median/p95
+remain close to that baseline. Historical power/clock metadata is unavailable,
+so those differences do not yet isolate a renderer regression or a specific
+GPU scheduling mechanism. Next attribution should retain this explicit AC /
+performance diagnostic policy, sustained conditioning, and per-pass evidence;
+do not compare a short boost-only run against a power-limited run or relax gates.
+
+The reporter now fingerprints platform profile, CPU governor/energy preference
+and mains online state. It rejects a differing end snapshot before publishing a
+run report; hardware-budget equality rejects comparisons across these policies.
+Missing sysfs support is explicit. Boundary snapshots cannot establish sustained
+clocks or catch a transient policy switch that returns before exit. Existing
+saved reports remain readable, while new reports require power-aware local
+budgets. No committed budget or runtime default changes.
+
+Verification: 29/29 reporter tests and the focused optimized CTest pass. Tests
+cover policy/AC fingerprinting, unavailable sysfs, mismatched-policy budget
+rejection and an in-run policy transition with raw-log retention. An additional
+real-data streaming check records performance governors/preferences and AC online
+in the new hardware identity, then restores balanced; GPU median/p95 are
+7.552/9.571 ms and its strict gate also fails. This is a reporter change, not a
+new renderer optimization or full-suite verification. All seven GPU controls
+fail the strict gate; PERF-001 remains Partial.
+
+Evidence, raw frame distributions, coarse latest-CSV-frame telemetry, powercap
+samples, service state/restoration and scripts remain local under
+`/tmp/perf001-sustained-policy-20261005/`. Sampler frame hints identify the latest
+flushed CSV record, not exact GPU execution timestamps. The package-constraint
+sampler starts partway through the performance stationary run. Binary/route and
+packaged shader hashes remain unchanged throughout; the reporter's source change
+occurs only before the final metadata check.
+
+
+### Finer static-shape visibility and native Balmora population (2026-10-05)
+
+Static source shapes now keep individual renderer bounds until visibility is
+resolved. Worker geometry preparation computes those transient bounds; cooked
+scene/chunk layouts do not change. Main, mirrored reflection and each updated
+shadow cascade test their own view, preserving the existing margins. Surviving
+adjacent ranges still merge into indirect commands with the existing alpha,
+sidedness and LOD state. This avoids merging unrelated shapes into one large
+bound before determining whether they are visible.
+
+Precomputed homogeneous clip planes reduce the CPU cost of checking every shape.
+Boxes crossing/behind the eye fall back to the existing corner test, with
+conservative numerical tolerance at plane edges. Terrain/tessellation, rigid
+animation, vegetation LOD and wind/grass-deformed shapes retain page visibility;
+malformed/non-finite shape geometry likewise disables fine rejection. The local
+`ODAI_DEBUG_NO_IMPORTED_FINE_CULL=1` control disables only the finer checks.
+
+At the user's request, automatic Skyrim guard injection into Balmora is removed,
+including template preparation, publication, retention and the unused bridge-guard
+loader. Native TES3 actor preparation/residency remains. Previous guard-populated
+runs are historical workloads and are not direct before/after evidence for the
+new population. Preliminary guard-populated culling controls were stopped and
+remain separately under `/tmp/perf001-fine-culling-matched-20261005/`.
+
+Final matched controls all use the guard-free scene, the same optimized binary
+`689ef29f4aaa3b43fa828b080ecd969607552b37f3ebbe67645d12d4d7cacc3e`,
+AC/performance policy, MAILBOX, three GPU slots, five images, disabled present
+completion, unchanged caches and the same route. An initial 7200-frame stationary
+control conditions the GPU before the short comparisons. Power profiles are
+restored to balanced after each experiment. No rendering quality setting changes
+between enabled/disabled controls.
+
+At 1920x1080 output, scale 0.6 and reflection divisor 4, the stationary pair drops
+median submitted triangles from 2,341,059 to 1,395,242 (40.4%), GPU median from
+6.522 to 5.916 ms, and GPU p95 from 7.181 to 6.642 ms. CPU render-work median
+rises from 1.306 to 1.507 ms, about 0.2 ms rather than the preliminary corner-test
+implementation's approximately 1 ms overhead. The guard-free streaming controls
+are interleaved disabled/enabled/enabled/disabled/disabled/enabled:
+
+| Fine culling/run | GPU median ms | GPU p95 ms | Interval p95 ms | Interval p99 ms | Interval max ms | >16.67 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Disabled 0 | 6.687 | 7.990 | 8.465 | 10.252 | 17.946 | 2 |
+| Enabled 0 | 6.023 | 7.307 | 7.816 | 10.965 | 14.632 | 0 |
+| Enabled 1 | 6.038 | 7.360 | 7.850 | 8.908 | 14.399 | 0 |
+| Disabled 1 | 6.681 | 7.985 | 8.411 | 10.523 | 18.487 | 1 |
+| Disabled 2 | 6.674 | 7.999 | 8.494 | 10.444 | 19.227 | 1 |
+| Enabled 2 | 6.066 | 7.469 | 7.780 | 10.923 | 14.730 | 0 |
+
+Streaming median submitted triangles fall from 2,523,086 to 1,655,124–1,655,512,
+about 34.4%. GPU median improves by about 9–10%. All enabled repetitions meet
+p95 and maximum limits, but two still fail interval p99 and p99-minus-median;
+only enabled run 1 passes the complete local strict gate. CPU streaming/session
+tails therefore remain. All runs retain complete GPU attribution, with no skipped
+attempts or rejected presents. These are reduced-quality results.
+
+A separate single native-1080p pair (scale 1, reflection divisor 2) reduces GPU
+median/p95 from 10.752/12.962 to 10.244/12.391 ms and submitted triangles from
+2,523,086 to 1,659,058. This confirms a native-quality benefit in this pair, not
+repeatable native 120 Hz acceptance; both runs fail the strict gate. Native GPU
+cost, reference-hardware enforcement and displayed cadence remain outstanding.
+
+Stationary city captures visually retain buildings, bridges and water; their
+native NPC positions/poses differ, so they are not pixel-identical goldens. Native
+traversal endpoint captures differ by at most one RGB code value, but that endpoint
+looks at ground and is only limited visual evidence. Synthetic reflection-sidedness,
+local-light and off-screen GI fixtures remain the view-correctness regressions.
+
+Verification: optimized build, 66/66 CTest and Khronos Vulkan smoke pass with zero
+VUIDs. New policy coverage verifies separate worker bounds, invalid index/range and
+non-finite fallback, conservative wind/grass handling, visible-page/hidden-shape
+rejection, independent reflection/shadow views, and 6000 prepared-plane/corner-test
+comparisons across view types and margins. Final diff passes whitespace checks.
+PERF-001 remains Partial; no threshold, committed budget or quality default changes.
+
+Raw frames, per-pass distributions, reports, screenshots, coarse frame-hinted
+clock/throttle telemetry, binary/route/shader fingerprints and scripts stay local
+under `/tmp/perf001-fine-culling-no-guards-20261005/` and
+`/tmp/perf001-fine-culling-native-no-guards-20261005/`. Validation logs are
+`/tmp/perf001-fine-culling-final-{build,ctest,vulkan}.log`. Final logs contain no
+Skyrim guard publication. The earlier approval-review timeout did not launch a
+validation process; a later successful launch uses normal installed layer discovery.
+
+
+### Streamed-cell upload continuation verification (2026-10-05)
+
+The renderer's existing upload routine now yields between texture, vertex, draw
+and geometry-transfer batches under the shared foreground allowance. Cancellation
+and scene-replacement guards preserve ownership across suspension. The optimized
+build, 66/66 CTest, 30/30 reporter tests and standalone Khronos validation pass,
+including synthetic continuation checks for all five games. See
+[PERF-003](PERF-003-budgeted-foreground-publication.md#streamed-renderer-continuation--2026-10-05)
+for the implementation limits and raw evidence.
+
+Three current-binary streaming diagnostics at 1920x1080 output, scene scale 0.6
+and reflection divisor 4 select MAILBOX with five images and three GPU slots.
+Interval median is 7.30–7.55 ms, p95 10.11–10.17 ms, p99 11.44–11.58 ms and
+maximum 15.42–28.42 ms; long-frame counts are 1/0/0. All runs fail the full gate.
+Publication p99 remains 3.53–4.07 ms, with cell activation slices reaching
+5.27–6.20 ms and one 22.71 ms geometry slice. GPU median/p95 are 6.77–6.90 /
+8.71–8.86 ms. Full GPU attribution and zero skipped/rejected presents are retained.
+Balanced power policy and lack of matched conditioning limit comparison with
+prior performance-policy controls. These reduced-quality integration diagnostics
+do not establish an improvement or native-quality acceptance. PERF-001 remains
+Partial; callback/mesh publication tails, native GPU cost, reference-host gates
+and displayed cadence remain open. Evidence: `/tmp/perf001-resume-streaming/`.
+
+
+### Animated actor removal control (2026-10-05)
+
+At the user's request, `ODAI_DEBUG_NO_TES3_ANIMATED_ACTORS=1` skips the TES3
+animated NPC/creature population before preparation, mesh/texture publication,
+controller registration and animation. Later residency refreshes obey the same
+control. Authored runtime CELL records and ordinary static/gameplay/collision
+publication remain, so this isolates the animated population rather than deleting
+NPC records from the world. The default population remains enabled.
+
+A first interleaved balanced-policy comparison had broad GPU slowdown during the
+actor-free runs (GPU median 9.39–10.04 ms versus the first actor-enabled run's
+6.60 ms). It therefore cannot attribute that slowdown to removal or establish an
+actor performance improvement. Its actor-free runs nevertheless retain 7.35–9.07 ms
+activation slices. Evidence stays separately in `/tmp/perf001-actor-control/`.
+
+The controlled repeat settles AC/performance settings, retains a 7200-frame route
+conditioning run separately, then measures on/off/off/on/on/off with 1200 frames
+per run. All use one optimized binary (SHA-256 in `runs.json`), unchanged caches,
+the same streaming route, 1920x1080 output, scale 0.6, reflection divisor 4,
+MAILBOX, five images, three GPU slots and disabled presentation completion.
+The reporter verifies no power-policy changes within each accepted run; balanced
+is restored afterward. A rejected earlier conditioning attempt experienced a
+policy transition and is excluded, with its raw evidence retained under
+`/tmp/perf001-actor-control-performance/`.
+
+| Animated actors/run | Interval median ms | p95 ms | p99 ms | Max ms | GPU median ms | Maximum cell activation slice ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| On 0 | 7.105 | 8.761 | 9.906 | 14.006 | 6.600 | 5.814 |
+| Off 0 | 6.960 | 8.743 | 9.797 | 11.625 | 6.592 | 5.731 |
+| Off 1 | 6.990 | 8.641 | 9.613 | 11.954 | 6.610 | 4.917 |
+| On 1 | 7.116 | 8.767 | 9.904 | 14.869 | 6.600 | 6.151 |
+| On 2 | 6.997 | 8.830 | 9.789 | 10.838 | 6.604 | 3.808 |
+| Off 2 | 6.955 | 8.739 | 9.960 | 12.904 | 6.626 | 5.192 |
+
+Every actor-free measured frame has zero actor tick time; actor upload stages and
+GPU skinning samples are absent, and no TES3 actor residency assembly is logged.
+All six runs retain full GPU attribution, zero skipped/rejected presents and
+zero intervals above 16.67 ms. All six still fail the 8.33 ms p95 limit.
+Animated population removal slightly reduces typical CPU/frame cost, but GPU
+medians overlap and cell activation slices remain about 5 ms without actors.
+This rules out animated actors as the sole source and does not support treating
+actor mesh publication as the dominant remaining stall. Gameplay/collision
+activation and final cell publication remain the next investigation targets;
+this experiment does not isolate the internal activation callback costs or prove
+displayed cadence/native-quality acceptance. PERF-001 remains Partial.
+
+Verification: optimized build, 66/66 CTest and 30/30 reporter tests pass; the
+real-data off controls verify successful removal. Full raw CSV, runtime logs,
+endpoint capture checks, fingerprints, accepted reports and per-stage comparison are
+local under `/tmp/perf001-actor-control-performance-stable/`. Build/test logs:
+`/tmp/perf001-actor-control-{build,ctest}.log`.
+
+
+### Cell activation telemetry and schedule overlap optimization (2026-10-05)
+
+The actor-removal traces already attribute large activation frames to gameplay
+upsert (about 3.2–3.6 ms) and lightweight collision (0.8–1.9 ms), while Jolt
+installation is only about 0.02–0.04 ms. The new optional activation extension
+separates schedule collection/sorting, reservation resolution, gameplay index
+updates, residency refresh and doors, with candidate/reservation/instance counts
+and callback outlier frames. See HARNESS-005 for its nested timing contract.
+
+Schedule reservation overlap formerly scanned up to 1440 minute samples for each
+check. It now intersects at most two half-open ranges per daily interval.
+Equal endpoints retain all-day meaning; midnight wrapping, touching endpoints
+and out-of-day inputs preserve the historical semantics. An independent scan
+oracle checks 8192 edge/random interval pairs. Full schedule behavior remains
+covered by living-world tests, including duplicate identities, capacity sharing,
+replacement and persistence. `ODAI_DEBUG_SCHEDULE_MINUTE_SCAN=1` is a diagnostic
+control for the previous overlap calculation; the default uses interval checks.
+Global schedule recompilation, actor sorting, anchor scoring and reservation
+precedence remain unchanged. No cache/save layouts or activation ordering change.
+
+Matched optimized streaming controls use one binary, AC/performance policy settled
+before a separate 7200-frame conditioning run, then fast/scan/scan/fast/fast/scan
+with 1200 measured frames each. Animated actors are enabled in every run.
+Output is 1920x1080, scene scale 0.6, reflection divisor 4, MAILBOX, five images,
+three GPU slots and disabled presentation completion. Balanced is restored.
+Each corresponding pair processes the same 15 activated cells, 1769 source
+instances and candidate/reservation counts: pairs 0/1 have 205153/18883 checks;
+pair 2 has 205150/18934. All retain complete GPU attribution, no skipped/rejected
+presents and no intervals above 16.67 ms.
+
+The activation statistics below use only frames with a recorded cell arrival;
+full pacing statistics retain all measured frames and raw outliers.
+
+| Overlap/run | Activation median ms | Activation max ms | Schedule resolve max ms | Interval p95 ms | Interval p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fast 0 | 2.792 | 4.230 | 0.488 | 8.779 | 10.244 |
+| Scan 0 | 4.557 | 6.006 | 2.381 | 8.942 | 10.102 |
+| Scan 1 | 4.127 | 5.809 | 2.255 | 8.870 | 9.898 |
+| Fast 1 | 2.272 | 4.405 | 0.483 | 8.983 | 10.219 |
+| Fast 2 | 2.202 | 4.328 | 0.537 | 8.715 | 9.762 |
+| Scan 2 | 3.530 | 5.234 | 2.225 | 8.974 | 10.104 |
+
+This reduces schedule resolution and activation cost in each matched pair but
+does not establish a consistent improvement in full frame pacing. Every run still
+fails interval p95. Optimized callback peaks remain 4.23–4.41 ms, above the shared
+publication allowance. Remaining optimized activation costs include lightweight
+collision peaks of 1.97–2.30 ms and schedule gather/sort peaks of 0.97–0.98 ms;
+index updates stay below 0.075 ms. Resumable/worker collision preparation and
+schedule collection are the next measured targets. Native-quality throughput,
+reference-host enforcement and displayed cadence remain outstanding; PERF-001
+and PERF-003 stay Partial.
+
+Verification: optimized build, 66/66 CTest, 31/31 reporter tests and standalone
+Khronos Vulkan validation pass with no VUIDs. The legacy-control living-world
+executable also passes. New tests cover overlap equivalence and optional activation
+telemetry validation, integer counters and frame attribution. Raw frames, runtime
+logs, binary/power/presentation identity, reports and activation-only comparisons
+remain local under `/tmp/perf001-activation-controls/`; endpoint capture is checked
+then discarded. Logs: `/tmp/perf001-activation-{build,final-build,ctest,vulkan}.log`.
+
+
+### Rendering headroom experiment: vectorized visibility
+
+The requested 1 ms rendering recovery is not established. Opt-in CPU checkpoints
+identify main, shadow and reflected-view visibility as avoidable CPU work. The
+renderer now reuses precomputed clip planes for page bounds and evaluates six
+shape/page planes together on AVX2 builds, with a scalar early-rejection fallback.
+Eye-crossing boxes retain the homogeneous corner test; invalid/overflow inputs
+retain conservative handling and borderline bounds retain the existing epsilon.
+No render scale, reflection resolution, shadow quality or serialization changes.
+`ODAI_DEBUG_FULL_CLIP_PLANES=1` selects the prior page-corner/shape-plane path.
+
+One optimized binary, settled AC/performance policy, separate 7200-frame
+conditioning and six alternating 1200-frame streaming runs use the same Balmora
+route, actors enabled, 1920x1080 output, 0.6 scene scale, reflection divisor 4,
+MAILBOX/five images/three GPU slots, presentation completion disabled. Balanced
+is restored afterward. CPU stage profiling is disabled in these runs.
+
+| Run | Residual render CPU median ms | Residual render CPU p95 ms | Interval p95 ms | GPU p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Prior 0 | 1.376 | 2.810 | 8.785 | 8.264 |
+| Vectorized 0 | 1.311 | 2.663 | 8.855 | 8.209 |
+| Vectorized 1 | 1.225 | 2.531 | 8.819 | 8.170 |
+| Prior 1 | 2.029 | 3.062 | 8.833 | 8.100 |
+| Prior 2 | 1.317 | 2.865 | 8.894 | 8.252 |
+| Vectorized 2 | 1.374 | 2.624 | 8.826 | 8.075 |
+
+Residual CPU p95 falls by 0.146–0.531 ms across corresponding pairs, but the
+median is not consistently lower and interval p95 has no consistent gain.
+Separate sampled CPU profiles show main visibility median 0.295 to 0.265 ms,
+shadow visibility 0.370 to 0.192 ms and reflection visibility 0.131 to 0.089 ms:
+roughly 0.25 ms less visibility work, not 1 ms of full-frame headroom. Runtime
+streaming is asynchronous, so draw/arrival counts are not an exact replay.
+PERF-001 remains Partial and every vectorized run still fails the 8.33 ms p95
+gate. GPU throughput remains the main target: main-pass p95 is about 3 ms,
+shadow about 2.1–2.2 ms, temporal resolve about 1.4 ms and post about 1.36 ms.
+These pass percentiles cannot be added to predict a frame percentile.
+
+`ODAI_RENDER_CPU_PROFILE=1` records fixed-storage CPU stage checkpoints and emits
+one `[render-cpu]` line every 16 attempts, tagged with attempt/submission IDs.
+Sampled logs are diagnostic, never acceptance evidence. A temporary diagnostic
+probe retained whole-frame timestamps while omitting pass queries. Earlier
+matched controls found no reliable gain from this; the probe is removed and all
+pass telemetry stays enabled. Scalar-only page/plane
+experiments likewise did not establish a pacing improvement.
+
+Verification: optimized build, 66/66 CTest and 31/31 reporter tests pass. Policy
+coverage includes 6000 view/margin cases, 10000 arbitrary-matrix cases, overflow
+scales and invalid matrices; standalone scalar and AVX2/FMA oracle comparisons
+also pass. Local evidence lives under `/tmp/perf001-simd-plane-controls/`, with
+prior experiments in `/tmp/perf001-{render-headroom,page-plane}-controls/`.
+Build/test logs: `/tmp/perf001-simd-final-{build,ctest}.log` and
+`/tmp/perf001-simd-reporter.log`. Standalone Khronos Vulkan validation passes
+with no VUIDs (`/tmp/perf001-simd-vulkan.log`). The temporary timestamp-suppression
+probe was incompatible with smoke assertions requiring pass samples and is not
+retained. Its removal preserves the timed runs' default behavior. The final cleanup build
+and Vulkan validation also pass (`/tmp/perf001-simd-cleanup-{build,vulkan}.log`).
+
+
+### Native-resolution lighting quality and disabled-GI preparation
+
+The user now permits lighting/shadow/AA quality trades while requesting native
+scene resolution to reduce aliasing. `--quality high|balanced|low` (or
+`ODAI_QUALITY`) supplies named startup defaults; explicit per-setting overrides
+win. All retain scale 1 and TAA, with no MSAA. High uses GI, XeGTAO, 2048 maps
+and half-resolution reflections. Balanced disables GI, keeps XeGTAO and the
+2048 near map, reduces far maps to 1024 and reflections to quarter resolution.
+Low additionally disables AO, reduces far maps to 512 and limits shadows to
+12000 world units. These quality trades do not establish equivalent-quality
+renderer optimization or relax the 120 Hz acceptance criteria.
+
+Initial native-1080p controls with reflection divisor 4 find GPU median
+10.015–10.129 ms at baseline, 8.677–8.728 ms with balanced lighting, and
+7.357–7.401 ms with low lighting. However, disabling GI exposes recurring CPU
+render-work stalls and raises interval p95 to 14.586–16.045 ms. Subsequent
+named-preset controls reproduce this. Sampled CPU profiling locates 4.59–8.68 ms
+spikes in camera/resource/GI preparation rather than pass recording.
+
+The cause is a missing request gate: GI occupancy preparation used scene
+eligibility alone, while publication/dispatch already required GI to be enabled.
+With GI disabled, no initial occupancy grid could publish, so camera movement
+repeatedly ran synchronous startup preparation. `voxelGiSceneEnabled` now also
+requires `m_voxelGiRequested`, preventing that work. A preparation counter makes
+synchronous builds and worker requests observable. The Vulkan regression moves
+the camera with GI disabled before first publication, requires zero new
+preparations, then re-enables GI and verifies normal preparation and the existing
+linear bounce/blocker/eviction fixtures. Serialized scene layouts are unchanged.
+
+The reporter stores runtime effective settings in
+`render_quality.preset_settings`; changing GI/AA/shadow settings invalidates a
+calibration even if scene/reflection resolution is unchanged. Tests cover preset
+identity/missing-runtime rejection and lighting-only calibration mismatches.
+
+Verification: optimized build, 66/66 CTest, 33/33 reporter tests, and standalone
+Khronos Vulkan validation pass with no VUIDs. Logs:
+`/tmp/perf001-native-gi-gate-{build,ctest,vulkan}.log`,
+`/tmp/perf001-native-final-reporter.log`. Initial raw evidence is local under
+`/tmp/perf001-native-{quality,presets}-controls/`. All power-profile changes are
+restored; instrumented CPU profiles remain separate from timing acceptance.
+
+
+Final post-fix controls use one optimized binary on the Intel LNL reference
+machine, AC/performance policy settled before a separate 7200-frame high-quality
+conditioning run, then high/balanced/low/low/balanced/high/high/balanced/low.
+Each has 1200 measured streaming frames, native 1920x1080 scene/output, TAA,
+MAILBOX, five images, three GPU slots and disabled presentation completion.
+All retain complete GPU attribution and zero skipped/rejected presents. Balanced
+power policy is restored. These are full-resolution quality comparisons, not
+comparisons against the previous 60% scene-scale runs.
+
+| Preset/run | GPU median ms | GPU p95 ms | Interval p95 ms | Residual render CPU p95 ms | Intervals >16.67 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| High 0 | 10.916 | 13.083 | 13.551 | 2.668 | 2 |
+| Balanced 0 | 8.676 | 9.954 | 10.835 | 2.482 | 0 |
+| Low 0 | 7.398 | 8.870 | 9.486 | 2.132 | 0 |
+| Low 1 | 7.385 | 8.918 | 9.537 | 2.172 | 0 |
+| Balanced 1 | 8.678 | 10.017 | 10.821 | 2.411 | 0 |
+| High 1 | 10.903 | 13.048 | 13.719 | 2.701 | 0 |
+| High 2 | 10.877 | 13.114 | 13.619 | 2.720 | 0 |
+| Balanced 2 | 8.613 | 10.017 | 10.916 | 2.444 | 0 |
+| Low 2 | 7.317 | 8.786 | 9.523 | 2.344 | 0 |
+
+Balanced recovers GPU median 2.225–2.264 ms in corresponding pairs; low recovers
+3.518–3.560 ms. Thus the requested 1 ms GPU saving relative to native high quality
+is exceeded, while native pixel count and TAA are preserved. This does **not**
+establish 1 ms of margin below the 8.33 ms budget: even low GPU p95 is
+8.786–8.918 ms and interval p95 is 9.486–9.537 ms. Every run fails the complete
+120 Hz gate; PERF-001 remains Partial. Remaining native-resolution GPU throughput,
+activation publication limits, reference-host enforcement and displayed cadence
+still require work.
+
+A separate final balanced CPU profile has sampled camera/resource/GI median
+0.110 ms and max 1.188 ms, versus pre-fix sampled spikes up to 8.680 ms. It is
+excluded from acceptance distributions. Raw CSVs, logs, endpoint captures,
+effective settings, binary SHA-256 and power identity remain local under
+`/tmp/perf001-native-final-controls/`. The earlier endpoint screenshots occur at
+the tour's ground-facing endpoint and do not establish whole-scene visual quality;
+separate pinned stationary images are retained under
+`/tmp/perf001-native-preset-images/` for visual inspection.
+
+
+Pinned native-resolution high/balanced/low city captures were visually inspected:
+geometry and fine scene detail remain intact, with lighting/contact-shadow changes
+in the cheaper presets. Static images do not prove temporal shimmer/ghosting
+acceptance. Reduced 1024 and 512 far-shadow configurations also pass the standalone
+Khronos Vulkan smoke, including the GI toggle regression, with no VUIDs:
+`/tmp/perf001-native-shadow{1024,512}-vulkan.log`.

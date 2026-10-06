@@ -943,10 +943,27 @@ float3 evaluateImportedLocalLights(
     {
         mask = clusterLightMask[lightClusterIndexForFragment(screenPosition, viewDepth)];
     }
+    else if (lightClustersActive() && camera.lightClusterConfig1.z > 0.5)
+    {
+        // Use the mirrored position for cluster lookup only. Lighting continues
+        // in authored world space; main-view masks cannot describe this view.
+        float3 reflectedPosition = worldPosition;
+        reflectedPosition.y = 2.0 * camera.lightClusterConfig1.w - reflectedPosition.y;
+        const float4 reflectedView = mul(camera.view, float4(reflectedPosition, 1.0));
+        const float4 clip = mul(camera.proj, reflectedView);
+        const float2 uv = saturate(clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5);
+        const uint clusterCount = uint(camera.lightClusterConfig0.x + 0.5) *
+            uint(camera.lightClusterConfig0.y + 0.5) * uint(camera.lightClusterConfig0.z + 0.5);
+        mask = clusterLightMask[clusterCount + lightClusterIndexForFragment(
+            uv * camera.contactShadowConfig.xy, max(-reflectedView.z, 0.0))];
+    }
     else
     {
         const uint low = (lightCount >= 32) ? 0xffffffffu : ((1u << uint(lightCount)) - 1u);
-        const uint high = (lightCount > 32) ? ((1u << uint(lightCount - 32)) - 1u) : 0u;
+        // Shifting a 32-bit word by 32 is undefined. Keep all upper bits
+        // when the uploaded array is at its 64-light capacity.
+        const uint high = lightCount >= 64 ? 0xffffffffu :
+            (lightCount > 32 ? ((1u << uint(lightCount - 32)) - 1u) : 0u);
         mask = uint2(low, high);
     }
 

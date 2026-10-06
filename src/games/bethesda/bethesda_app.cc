@@ -1,6 +1,7 @@
 #include "bethesda/route_checkpoint.h"
 #include "import/dds.h"
 #include "games/bethesda/bethesda_app.h"
+#include "import/imported_texture_key.h"
 #include "import/bethesda/fuz.h"
 
 #include "import/bethesda/strings_table.h"
@@ -3054,10 +3055,13 @@ void BethesdaApp::queueActorUploads() {
 }
 
 void BethesdaApp::realizePendingActorUploads(std::size_t maxActorUploads) {
+    auto* publicationBudget = m_publicationBudget.active() ? &m_publicationBudget : nullptr;
     // Textures first, because their bindless slots are baked into the template
     // vertices. The backend now seeds skinned output buffers with the rest pose,
     // so this is safe during startup before the first skinning dispatch.
     if (m_skyrimPlayerAvatarUploadPending && m_skyrimPlayerAvatar.has_value()) {
+        core::PublicationBudget::Slice avatarSlice(publicationBudget, core::PublicationStage::ActorAvatar);
+        if (!avatarSlice) return;
         SkinnedActor& avatar = *m_skyrimPlayerAvatar;
         const std::vector<std::uint32_t> slots =
             m_renderer.uploadSkinnedActorTextures(avatar.instanceSlot, avatar.textures);
@@ -3083,35 +3087,80 @@ void BethesdaApp::realizePendingActorUploads(std::size_t maxActorUploads) {
     if (!m_actorsUploadPending || maxActorUploads == 0u) {
         return;
     }
+    static const bool uploadDiagnostics = std::getenv("ODAI_STREAMING_DIAGNOSTICS") != nullptr;
     std::size_t submittedActors = 0u;
     while (m_nextActorUploadIndex < m_actors.size() &&
            submittedActors < maxActorUploads) {
-        SkinnedActor& actor = m_actors[m_nextActorUploadIndex++];
+        SkinnedActor& actor = m_actors[m_nextActorUploadIndex];
         // TES3 keeps activation proxies even when an optional creature or
         // modded body mesh cannot be assembled. Those proxies must not upload
         // an empty template into renderer slot zero.
         if (actor.uploaded || actor.character.vertices.empty() || actor.draws.empty() ||
             actor.instanceSlot == 0u) {
+            ++m_nextActorUploadIndex;
             continue;
         }
         ++submittedActors;
-        const std::vector<std::uint32_t> slots =
-            m_renderer.uploadSkinnedActorTextures(actor.instanceSlot, actor.textures);
-        remapActorTextureSlots(actor, slots);
-        for (const std::uint32_t slot : slots) {
-            m_actorUploadedTextureCount += (slot != 0xffffffffu) ? 1u : 0u;
-        }
-        m_actorTotalTextureCount += slots.size();
+        const core::Stopwatch actorUploadTimer;
+        core::Stopwatch phaseTimer;
+        float textureUploadMs = 0, remapMs = 0, templateCopyMs = 0, meshMs = 0, cleanupMs = 0;
+        {
+            if (actor.nextUploadTexture < actor.textures.size()) {
+                core::PublicationBudget::Slice textureSlice(publicationBudget, core::PublicationStage::ActorTextures);
+                if (!textureSlice) return;
+                const std::size_t firstTexture = actor.nextUploadTexture;
+                if (firstTexture == 0) m_renderer.setSkinnedActorVisible(actor.instanceSlot, false);
+                // Startup is unbounded. Traversal performs at most one texture
+                // continuation per frame, preserving the existing byte cap.
+                const std::size_t byteBudget = maxActorUploads == std::numeric_limits<std::size_t>::max()
+                    ? 0 : 2u * 1024u * 1024u;
+                const auto batchSlots = m_renderer.uploadSkinnedActorTextures(
+                    actor.instanceSlot, actor.textures, actor.textureKeys,
+                    byteBudget, &actor.nextUploadTexture, publicationBudget ? 1u : 0u);
+                if (actor.uploadedTextureSlots.size() != actor.textures.size())
+                    actor.uploadedTextureSlots.assign(actor.textures.size(), 0xffffffffu);
+                for (std::size_t i = firstTexture; i < actor.nextUploadTexture; ++i)
+                    actor.uploadedTextureSlots[i] = batchSlots[i];
+                textureUploadMs = phaseTimer.lapMs();
+                if (actor.nextUploadTexture < actor.textures.size()) {
+                    if (uploadDiagnostics) VOX_LOGI("performance") << "actor texture batch frame="
+                        << m_framesRendered << " actor=" << actor.name
+                        << " texturesMs=" << textureUploadMs
+                        << " nextTexture=" << actor.nextUploadTexture
+                        << " totalTextures=" << actor.textures.size();
+                    return;
+                }
+            } // Texture publication is charged before admitting mesh publication.
+            core::PublicationBudget::Slice meshSlice(publicationBudget, core::PublicationStage::ActorMesh);
+            if (!meshSlice) return;
+            ++m_nextActorUploadIndex;
+            const auto& slots = actor.uploadedTextureSlots;
+            remapActorTextureSlots(actor, slots);
+            for (const std::uint32_t slot : slots) {
+                m_actorUploadedTextureCount += (slot != 0xffffffffu) ? 1u : 0u;
+            }
+            m_actorTotalTextureCount += slots.size();
+            remapMs = phaseTimer.lapMs();
 
-        render::ImportedSkinnedMeshTemplate meshTemplate{};
-        meshTemplate.vertices = actor.character.vertices;
-        meshTemplate.indices = actor.character.indices;
-        meshTemplate.draws = actor.draws;
-        meshTemplate.boneCount =
-            static_cast<std::uint32_t>(actor.character.skeleton.bones.size());
-        actor.uploaded = m_renderer.uploadSkinnedMeshTemplate(
-            actor.instanceSlot, meshTemplate);
-        m_actorUploadSuccessCount += actor.uploaded ? 1u : 0u;
+            render::ImportedSkinnedMeshTemplate meshTemplate{};
+            meshTemplate.vertices = actor.character.vertices;
+            meshTemplate.indices = actor.character.indices;
+            meshTemplate.draws = actor.draws;
+            meshTemplate.boneCount =
+                static_cast<std::uint32_t>(actor.character.skeleton.bones.size());
+            templateCopyMs = phaseTimer.lapMs();
+            actor.uploaded = m_renderer.uploadSkinnedMeshTemplate(
+                actor.instanceSlot, meshTemplate);
+            meshMs = phaseTimer.lapMs();
+            m_actorUploadSuccessCount += actor.uploaded ? 1u : 0u;
+            phaseTimer.restart();
+        }
+        cleanupMs = phaseTimer.elapsedMs();
+        if (uploadDiagnostics) VOX_LOGI("performance") << "actor upload frame=" << m_framesRendered
+            << " actor=" << actor.name << " texturesMs=" << textureUploadMs
+            << " remapMs=" << remapMs << " templateCopyMs=" << templateCopyMs
+            << " meshMs=" << meshMs << " cleanupMs=" << cleanupMs
+            << " totalMs=" << actorUploadTimer.elapsedMs();
     }
     if (m_nextActorUploadIndex >= m_actors.size()) {
         m_actorsUploadPending = false;
@@ -8110,8 +8159,11 @@ bool BethesdaApp::initStreaming() {
                     << " navigation=" << residencyTimer.elapsedMs() - physicsMs - collisionMs
                     << " ms";
             }
-            m_streamDoorsByCell[cell] = scene.doors;
-            rebuildStreamDoors();
+            {
+                const core::ScopedTimerMs timer(m_tickTiming.cellDoorsMs);
+                m_streamDoorsByCell[cell] = scene.doors;
+                rebuildStreamDoors();
+            }
             if (m_streamIsSkyrim) m_skyrimActorResidencyDirty = true;
             if (m_streamIsMorrowind) m_tes3ActorResidencyDirty = true;
             if (m_whiterunReferenceShowcase) {
@@ -9692,7 +9744,8 @@ void BethesdaApp::updateStreaming(float deltaSeconds) {
     float falloutVelocity[3] = {0.0f, 0.0f, 0.0f};
     importer::bethesda::CellStreamer::engineToFallout(enginePosition, falloutPosition);
     importer::bethesda::CellStreamer::engineToFallout(velocity, falloutVelocity);
-    m_streamer->update(m_renderer, falloutPosition, falloutVelocity);
+    m_streamer->update(m_renderer, falloutPosition, falloutVelocity,
+        m_publicationBudget.active() ? &m_publicationBudget : nullptr);
     {
         const auto stats = m_streamer->stats();
         m_tickTiming.streamerUpdateMs += stats.lastUpdateMs;
@@ -9773,6 +9826,9 @@ void BethesdaApp::updateStreaming(float deltaSeconds) {
 
 void BethesdaApp::onTick(float deltaSeconds) {
     m_tickTiming = {};
+    static const bool tickDiagnostics = std::getenv("ODAI_STREAMING_DIAGNOSTICS") != nullptr;
+    const core::Stopwatch tickDiagnosticTimer;
+    float actorRealizationMs = 0;
     // A recording runs on its own clock. Everything downstream of here -- the
     // tour, the wander, the animation, the day cycle -- takes this dt, so the
     // world advances one authored frame per rendered frame however long the
@@ -9827,8 +9883,11 @@ void BethesdaApp::onTick(float deltaSeconds) {
                 (m_playerInventoryOpen || m_tes3CharacterMenu != 0 || m_scenarioSpawnPending)
                     ? 0.0 : static_cast<double>(deltaSeconds),
                 [this](std::uint64_t, double fixedStepSeconds) {
-                    stepBethesdaActorControllers(
-                        static_cast<float>(fixedStepSeconds));
+                    core::Stopwatch controllerTimer;
+                    stepBethesdaActorControllers(static_cast<float>(fixedStepSeconds));
+                    if (std::getenv("ODAI_STREAMING_DIAGNOSTICS") && controllerTimer.elapsedMs() > 3.0f)
+                        VOX_LOGI("performance") << "controller step frame=" << m_framesRendered
+                            << " ms=" << controllerTimer.elapsedMs();
                     if (m_meleeAttackPending && !m_firstPersonGuardHeld &&
                         (m_thirdPersonView || m_firstPersonAttackTime < 0)) {
                         const float yaw = m_yawDegrees * (kPi / 180.0f);
@@ -10056,7 +10115,10 @@ void BethesdaApp::onTick(float deltaSeconds) {
     // Normal traversal realizes one actor per visible frame so a newly entered
     // 40-person cell cannot starve event polling. The Whiterun cold-start path
     // calls the same helper with an unlimited budget before the frame loop.
-    realizePendingActorUploads(1u);
+    {
+        const core::ScopedTimerMs timer(actorRealizationMs);
+        realizePendingActorUploads(1u);
+    }
 
     updateSkyrimPlayerAvatar(deltaSeconds);
 
@@ -10542,6 +10604,15 @@ void BethesdaApp::onTick(float deltaSeconds) {
         m_timeOfDayHours = std::fmod(m_timeOfDayHours + (m_dayCycleHoursPerSecond * deltaSeconds), 24.0f);
     }
     applyTimeOfDay();
+    if (tickDiagnostics && tickDiagnosticTimer.elapsedMs() > 5.0f) {
+        const float totalMs = tickDiagnosticTimer.elapsedMs();
+        VOX_LOGI("performance") << "tick attribution frame=" << m_framesRendered
+            << " totalMs=" << totalMs << " actorRealizationMs=" << actorRealizationMs
+            << " sessionMs=" << m_tickTiming.sessionMs << " actorsMs=" << m_tickTiming.actorsMs
+            << " streamingMs=" << m_tickTiming.streamingMs
+            << " otherMs=" << totalMs - actorRealizationMs - m_tickTiming.sessionMs
+                - m_tickTiming.actorsMs - m_tickTiming.streamingMs;
+    }
 }
 
 
@@ -10632,6 +10703,8 @@ float deadzone(float value, float threshold) {
     }
     return value;
 }
+
+
 
 }  // namespace
 
@@ -11804,6 +11877,7 @@ void BethesdaApp::cacheBethesdaCollisionCell(
             }
         }
     }
+    m_tickTiming.activationInstances += static_cast<unsigned>(scene.instances.size());
     m_tickTiming.runtimeObjectsMs += runtimeObjectsTimer.elapsedMs();
     if (m_streamIsMorrowind &&
         m_bethesdaGameplayResidentCells.contains(cell)) {
@@ -11958,7 +12032,17 @@ void BethesdaApp::upsertMorrowindGameplayCell(
     std::string error;
     std::filesystem::path sidecar;
     bool loaded = false;
-    if (m_streamCacheEnabled && !m_streamCacheDirectory.empty()) {
+    const auto prepared = m_bethesdaCollisionByCell.find(cell);
+    if (prepared != m_bethesdaCollisionByCell.end() && prepared->second.preparedGameplay &&
+        prepared->second.preparedGameplay->contentFingerprint == fingerprint &&
+        prepared->second.preparedGameplay->space.kind == odai::bethesda::RuntimeSpaceKind::Exterior &&
+        prepared->second.preparedGameplay->space.gridX == cell.x &&
+        prepared->second.preparedGameplay->space.gridZ == cell.z) {
+        payload = std::move(*prepared->second.preparedGameplay);
+        prepared->second.preparedGameplay.reset();
+        loaded = true;
+    }
+    if (!loaded && m_streamCacheEnabled && !m_streamCacheDirectory.empty()) {
         sidecar = std::filesystem::path(m_streamCacheDirectory) / "gameplay" /
             ("tes3_" + std::to_string(cell.x) + "_" +
              std::to_string(cell.z) + ".json");
@@ -12023,10 +12107,18 @@ void BethesdaApp::upsertMorrowindGameplayCell(
     if (!m_bethesdaSession.upsertGameplayCell(std::move(payload), error)) {
         VOX_LOGW("tes3") << "could not install gameplay sidecar for "
                            << cell.x << "," << cell.z << ": " << error;
+        return;
     }
+    const auto& stats = m_bethesdaSession.livingWorld().publicationStats();
+    m_tickTiming.scheduleGatherMs += stats.gatherMs;
+    m_tickTiming.scheduleResolveMs += stats.resolveMs;
+    m_tickTiming.gameplayIndexMs += stats.indexMs;
+    m_tickTiming.scheduleCandidateChecks += stats.candidateChecks;
+    m_tickTiming.scheduleReservationChecks += stats.reservationChecks;
 }
 
 void BethesdaApp::refreshBethesdaGameplayResidency() {
+    const core::ScopedTimerMs timer(m_tickTiming.gameplayResidencyMs);
     if (!m_bethesdaSessionConfigured) return;
     std::vector<odai::bethesda::RuntimeSpaceState> spaces;
     spaces.reserve(m_bethesdaGameplayResidentCells.size());
@@ -12067,12 +12159,22 @@ bool BethesdaApp::loadScenarioQuestDefinitions(const odai::bethesda::ScenarioDef
     return true;
 }
 bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
+    // Diagnostic control: omit the animated population before preparation,
+    // GPU publication and controller registration, including later arrivals.
+    // Runtime CELL records and static collision still follow normal residency.
+    if (const char* disabled = std::getenv("ODAI_DEBUG_NO_TES3_ANIMATED_ACTORS");
+        disabled != nullptr && std::string_view(disabled) == "1") {
+        m_tes3ActorResidencyDirty = false;
+        VOX_LOGI("performance") << "TES3 animated actors disabled for diagnostic";
+        return true;
+    }
     const core::Stopwatch refreshTimer;
     std::size_t retainedActors = 0u;
     const auto content = m_bethesdaSession.tes3().content();
     if (content == nullptr || m_streamer == nullptr) return false;
     if (m_tes3ActorCatalogContent != content) {
         m_tes3ActorReferences.clear();
+        m_tes3ActorPreparations.clear();
         m_tes3ActorCatalogContent = content;
         for (const auto& [id, reference] : content->references()) {
             if (!reference.deleted && reference.hasTransform &&
@@ -12225,18 +12327,6 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
         const float rdz = right.position[2] - m_cameraZ;
         return (ldx * ldx) + (ldz * ldz) < (rdx * rdx) + (rdz * rdz);
     });
-    // Keep the optional bridge guards' assembled geometry and stable identities.
-    const float balmoraDx = m_cameraX + 20000.0f;
-    const float balmoraDz = m_cameraZ - 14000.0f;
-    bool retainedGuards = false;
-    if (!m_interiorStarted && !m_balmoraSkyrimPlayerShowcase &&
-        balmoraDx * balmoraDx + balmoraDz * balmoraDz <= 7000.0f * 7000.0f) {
-        for (auto& actor : previous) {
-            if (actor.baseFormId == 0u) continue;
-            m_actors.push_back(std::move(actor));
-            retainedGuards = true;
-        }
-    }
     std::unordered_set<std::uint32_t> occupiedSlots;
     for (const auto& actor : m_actors) {
         if (actor.instanceSlot != 0u) occupiedSlots.insert(actor.instanceSlot);
@@ -12251,6 +12341,19 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
     };
     std::unordered_map<std::string, CachedWalk> walkBySkeleton;
     std::unordered_set<std::string> unavailableWalkSkeletons;
+    // Drop requests for departed proxies. Packaged-task futures never join the
+    // worker; assets outlive requests (the app drains jobs before teardown).
+    for (auto it = m_tes3ActorPreparations.begin(); it != m_tes3ActorPreparations.end();) {
+        const bool wanted = std::any_of(m_actors.begin(), m_actors.end(), [&](const auto& actor) {
+            return actor.instanceSlot == 0u && !actor.tes3GeometryAttempted &&
+                actor.runtimeObjectId.toString() == it->first;
+        });
+        if (!wanted) {
+            auto retired = std::make_shared<std::future<PreparedTes3Actor>>(std::move(it->second));
+            m_streamJobs->enqueue([retired] {});
+            it = m_tes3ActorPreparations.erase(it);
+        } else ++it;
+    }
     std::size_t actorBuildCount = 0u;
     bool pendingAssembly = false;
     for (SkinnedActor& actor : m_actors) {
@@ -12270,7 +12373,6 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
             pendingAssembly = true;
             continue;
         }
-        actor.tes3GeometryAttempted = true;
         if ((actorBuildCount++ & 3u) == 0u) {
             glfwPollEvents();
             if (m_window != nullptr && glfwWindowShouldClose(m_window)) {
@@ -12282,11 +12384,71 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
             content->findActor("NPC_", actor.name);
         if (definition == nullptr) definition = content->findActor("CREA", actor.name);
         if (definition == nullptr) continue;
-        std::string skeleton;
+        std::optional<PreparedTes3Actor> prepared;
+        if (m_tes3ActorPopulationInitialized && m_streamJobs &&
+            std::getenv("ODAI_TES3_ACTOR_TRACE") == nullptr) {
+            const auto key = actor.runtimeObjectId.toString();
+            auto request = m_tes3ActorPreparations.find(key);
+            if (request == m_tes3ActorPreparations.end()) {
+                if (m_tes3ActorPreparations.size() < 2u && m_tes3ActorPreparationJobs->load() < 2u) {
+                    const auto* assets = &m_streamer->assets();
+                    const auto definitionCopy = *definition;
+                    auto task = std::make_shared<std::packaged_task<PreparedTes3Actor()>>(
+                        [content, assets, definitionCopy] {
+                            PreparedTes3Actor out;
+                            std::vector<std::string> parts, attachments;
+                            if (!tes3ActorGeometry(*content, definitionCopy, out.skeleton, parts,
+                                    attachments, out.error) ||
+                                !buildSkinnedActor(*assets, out.skeleton, parts, out.character,
+                                    out.textures, out.draws, out.error, &attachments)) return out;
+                            std::string ignored;
+                            (void)loadActorIdleClip(*assets, out.skeleton, out.character.skeleton,
+                                0u, out.idleClip, ignored);
+                            (void)loadActorWalkClip(*assets, out.skeleton, out.character.skeleton,
+                                false, out.walkClip, out.walkSpeed, ignored);
+                            out.textureKeys = importer::prepareImportedTextureKeys(out.textures);
+                            out.succeeded = true;
+                            return out;
+                        });
+                    m_tes3ActorPreparations.emplace(key, task->get_future());
+                    auto count = m_tes3ActorPreparationJobs;
+                    ++*count;
+                    m_streamJobs->enqueue([task, count] { (*task)(); --*count; });
+                }
+                pendingAssembly = true;
+                continue;
+            }
+            if (request->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                pendingAssembly = true;
+                continue;
+            }
+            try { prepared = request->second.get(); }
+            catch (const std::exception& error) {
+                VOX_LOGW("tes3") << "actor preparation failed: " << error.what();
+                actor.tes3GeometryAttempted = true;
+                m_tes3ActorPreparations.erase(request);
+                continue;
+            }
+            m_tes3ActorPreparations.erase(request);
+            actor.tes3GeometryAttempted = true;
+            if (!prepared->succeeded) {
+                VOX_LOGW("tes3") << "actor " << actor.name << " remains activation-only: " << prepared->error;
+                continue;
+            }
+            actor.character = std::move(prepared->character);
+            actor.textures = std::move(prepared->textures);
+            actor.textureKeys = std::move(prepared->textureKeys);
+            actor.draws = std::move(prepared->draws);
+            actor.idleClip = std::move(prepared->idleClip);
+            actor.walkClip = std::move(prepared->walkClip);
+            actor.walkSpeedUnitsPerSecond = prepared->walkSpeed;
+        }
+        actor.tes3GeometryAttempted = true;
+        std::string skeleton = prepared ? prepared->skeleton : std::string();
         std::vector<std::string> parts;
         std::vector<std::string> rigidAttachmentBones;
         std::string why;
-        if (!tes3ActorGeometry(
+        if (!prepared && !tes3ActorGeometry(
                 *content, *definition, skeleton, parts,
                 rigidAttachmentBones, why)) {
             VOX_LOGW("tes3") << "actor " << actor.name
@@ -12333,7 +12495,7 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
                                   << " matching part(s) for diagnostic capture";
             }
         }
-        if (!buildSkinnedActor(
+        if (!prepared && !buildSkinnedActor(
                 m_streamer->assets(), skeleton, parts, actor.character,
                 actor.textures, actor.draws, why, &rigidAttachmentBones)) {
             VOX_LOGW("tes3") << "actor " << actor.name
@@ -12407,34 +12569,37 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
             actor.character.skeleton, actor.character.inverseBindMatrices);
         std::string idleWhy;
         const std::string idleKey = toLowerAscii(skeleton);
-        if (const auto idle = idleBySkeleton.find(idleKey);
-            idle != idleBySkeleton.end()) {
-            actor.idleClip = idle->second;
-        } else if (!unavailableIdleSkeletons.contains(idleKey)) {
-            if (loadActorIdleClip(
-                    m_streamer->assets(), skeleton, actor.character.skeleton,
-                    builtActors, actor.idleClip, idleWhy)) {
-                idleBySkeleton.emplace(idleKey, actor.idleClip);
-            } else {
-                unavailableIdleSkeletons.insert(idleKey);
+        if (!prepared) {
+            if (const auto idle = idleBySkeleton.find(idleKey);
+                idle != idleBySkeleton.end()) {
+                actor.idleClip = idle->second;
+            } else if (!unavailableIdleSkeletons.contains(idleKey)) {
+                if (loadActorIdleClip(
+                        m_streamer->assets(), skeleton, actor.character.skeleton,
+                        builtActors, actor.idleClip, idleWhy)) {
+                    idleBySkeleton.emplace(idleKey, actor.idleClip);
+                } else {
+                    unavailableIdleSkeletons.insert(idleKey);
+                }
             }
-        }
-        if (const auto walk = walkBySkeleton.find(idleKey);
-            walk != walkBySkeleton.end()) {
-            actor.walkClip = walk->second.clip;
-            actor.walkSpeedUnitsPerSecond = walk->second.speedUnitsPerSecond;
-        } else if (!unavailableWalkSkeletons.contains(idleKey)) {
-            CachedWalk walk;
-            std::string walkWhy;
-            if (loadActorWalkClip(
-                    m_streamer->assets(), skeleton, actor.character.skeleton,
-                    false, walk.clip, walk.speedUnitsPerSecond, walkWhy)) {
-                actor.walkClip = walk.clip;
-                actor.walkSpeedUnitsPerSecond = walk.speedUnitsPerSecond;
-                walkBySkeleton.emplace(idleKey, std::move(walk));
-            } else {
-                unavailableWalkSkeletons.insert(idleKey);
+            if (const auto walk = walkBySkeleton.find(idleKey);
+                walk != walkBySkeleton.end()) {
+                actor.walkClip = walk->second.clip;
+                actor.walkSpeedUnitsPerSecond = walk->second.speedUnitsPerSecond;
+            } else if (!unavailableWalkSkeletons.contains(idleKey)) {
+                CachedWalk walk;
+                std::string walkWhy;
+                if (loadActorWalkClip(
+                        m_streamer->assets(), skeleton, actor.character.skeleton,
+                        false, walk.clip, walk.speedUnitsPerSecond, walkWhy)) {
+                    actor.walkClip = walk.clip;
+                    actor.walkSpeedUnitsPerSecond = walk.speedUnitsPerSecond;
+                    walkBySkeleton.emplace(idleKey, std::move(walk));
+                } else {
+                    unavailableWalkSkeletons.insert(idleKey);
+                }
             }
+            actor.textureKeys = importer::prepareImportedTextureKeys(actor.textures);
         }
         actor.wanders = !actor.walkClip.tracks.empty() &&
             actor.walkSpeedUnitsPerSecond > 1.0f;
@@ -12528,11 +12693,6 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
                           << actor.character.vertices.size() << " parts="
                           << actor.character.parts.size();
     }
-    // The guard loader assigns a contiguous range of four instance slots.
-    while (occupiedSlots.contains(nextSlot) || occupiedSlots.contains(nextSlot + 1u) ||
-           occupiedSlots.contains(nextSlot + 2u) || occupiedSlots.contains(nextSlot + 3u)) ++nextSlot;
-    if (!retainedGuards && !m_balmoraSkyrimPlayerShowcase &&
-        !addSkyrimGuardsToBalmora(nextSlot)) return false;
     for (auto& actor : m_actors) actor.runtime.rebindMovedOwner(actor.tree, actor.context);
     arrangeActorParadeIfRequested();
     queueActorUploads();
@@ -12551,8 +12711,8 @@ bool BethesdaApp::reloadMorrowindActorsForCurrentSpace() {
     }
     restoreBethesdaActorsFromSession();
     VOX_LOGI("performance") << "TES3 actor residency refresh: retained=" << retainedActors
-        << " built=" << builtActors << " guardsRetained=" << retainedGuards
-        << " time=" << refreshTimer.elapsedMs() << " ms";
+        << " built=" << builtActors
+        << " time=" << refreshTimer.elapsedMs() << " ms frame=" << m_framesRendered;
     m_tes3ActorPopulationInitialized = true;
     m_tes3ActorResidencyDirty = pendingAssembly;
     return true;
@@ -12601,6 +12761,39 @@ bool BethesdaApp::initBethesdaSession() {
             VOX_LOGE("tes3") << "content runtime failed: " << error;
             return false;
         }
+        // Content is now loaded and immutable. Replace startup's collision-only
+        // callback with a snapshot-owning worker callback for future cell loads.
+        const std::filesystem::path gameplayCache = m_streamCacheEnabled
+            ? std::filesystem::path(m_streamCacheDirectory) : std::filesystem::path();
+        m_streamer->setCellPreparation(
+            [content, fingerprint, gameplayCache](const importer::ImportedScene& scene,
+                const importer::bethesda::FalloutCellRecord& cell, std::string& error) {
+                auto result = prepareBethesdaCollision(scene, cell, error, true);
+                auto mesh = std::static_pointer_cast<BethesdaCollisionMesh>(result);
+                if (!mesh || cell.isInterior || !cell.hasGridCoords) return result;
+                odai::bethesda::GameplayCellPayload gameplay;
+                std::string gameplayError;
+                const auto sidecar = gameplayCache.empty() ? std::filesystem::path()
+                    : gameplayCache / "gameplay" / ("tes3_" + std::to_string(cell.gridX)
+                        + "_" + std::to_string(cell.gridZ) + ".json");
+                bool loaded = !sidecar.empty() && odai::bethesda::loadGameplayCellPayload(
+                    sidecar, fingerprint, gameplay, gameplayError);
+                if (!loaded) {
+                    loaded = odai::bethesda::compileTes3GameplayExteriorCell(
+                        *content, cell.gridX, cell.gridZ, fingerprint, gameplay, gameplayError);
+                    if (loaded && !sidecar.empty()) {
+                        std::string ignored;
+                        (void)odai::bethesda::saveGameplayCellPayloadAtomic(sidecar, gameplay, ignored);
+                    }
+                }
+                if (loaded) mesh->preparedGameplay = std::move(gameplay);
+                return result;
+            },
+            [this](const importer::CellCoord& cell,
+                std::shared_ptr<importer::bethesda::CellStreamer::PreparedCellData> payload) {
+                auto mesh = std::static_pointer_cast<BethesdaCollisionMesh>(std::move(payload));
+                m_bethesdaCollisionByCell.insert_or_assign(cell, std::move(*mesh));
+            });
         odai::bethesda::RuntimeObject player;
         player.id = m_bethesdaSession.playerObject();
         player.base = odai::bethesda::makeTes3RecordKey("NPC_", "player");
@@ -12814,139 +13007,6 @@ bool BethesdaApp::initBethesdaSession() {
     if (!registerBethesdaPlayerController()) return false;
     if (thirdPersonPlayerShowcase() && !initSkyrimPlayerAvatar()) return false;
     VOX_LOGI("scenario") << scenario->id << " active; F5 saves, F9 loads";
-    return true;
-}
-
-bool BethesdaApp::addSkyrimGuardsToBalmora(std::uint32_t firstInstanceSlot) {
-    if (!m_streamIsMorrowind || m_interiorStarted) return true;
-    // Keep the deliberately cross-game population scoped to Balmora rather
-    // than silently adding Skyrim guards to every Vvardenfell/TR exterior.
-    constexpr float kBalmoraCentreX = -20000.0f;
-    constexpr float kBalmoraCentreZ = 14000.0f;
-    constexpr float kBalmoraShowcaseRadius = 7000.0f;
-    const float balmoraDx = m_cameraX - kBalmoraCentreX;
-    const float balmoraDz = m_cameraZ - kBalmoraCentreZ;
-    // These are the authored approaches to Balmora's two low canal bridges,
-    // derived from the bridge/canal kit references in exterior cell (-3,-2).
-    // Fixed city anchors keep a camera launched inside a wall or over the water
-    // from dragging the whole showcase there. Each point sits just beyond a
-    // bridge end; navmesh projection below performs the final height settle.
-    constexpr std::array<std::array<float, 3>, 4> kGuardAnchors{{
-        {{-19920.0f, 300.0f, 12960.0f}},
-        {{-18672.0f, 300.0f, 12960.0f}},
-        {{-19920.0f, 300.0f, 14896.0f}},
-        {{-18672.0f, 300.0f, 14896.0f}},
-    }};
-    constexpr std::size_t kGuardCount = kGuardAnchors.size();
-    if (!m_balmoraGuardTemplatesPrepared) {
-        m_balmoraGuardTemplatesPrepared = true;
-        std::vector<std::filesystem::path> candidates;
-        if (const char* configured = std::getenv("ODAI_SKYRIM_DATA")) {
-            candidates.emplace_back(configured);
-        }
-        if (const char* home = std::getenv("HOME")) {
-            const std::filesystem::path homePath(home);
-            candidates.push_back(homePath /
-                ".local/share/Steam/steamapps/common/Skyrim Special Edition/Data");
-            candidates.push_back(homePath /
-                ".steam/steam/steamapps/common/Skyrim Special Edition/Data");
-        }
-        const auto available = std::find_if(candidates.begin(), candidates.end(),
-            [](const std::filesystem::path& candidate) {
-                return std::filesystem::is_regular_file(candidate / "Skyrim.esm");
-            });
-        if (available == candidates.end()) {
-            VOX_LOGW("tes3")
-                << "Balmora Skyrim guards skipped: set ODAI_SKYRIM_DATA to a Skyrim SE Data directory";
-            return true;
-        }
-        const float centre[3] = {
-            kBalmoraCentreX, kGuardAnchors.front()[1], kBalmoraCentreZ};
-        if (!loadSkyrimGuardShowcase(
-                *available, centre, kFirstCrowdSkinnedInstance, kGuardCount,
-                m_balmoraGuardTemplates, m_balmoraGuardTemplateDetail)) {
-            VOX_LOGW("tes3") << "Balmora Skyrim guards skipped: " << m_balmoraGuardTemplateDetail;
-            return true;
-        }
-    }
-    // Preparation happens on the startup exterior refresh, even on an approach
-    // outside the city. Publication remains scoped to the authored city radius.
-    if ((balmoraDx * balmoraDx) + (balmoraDz * balmoraDz) >
-        kBalmoraShowcaseRadius * kBalmoraShowcaseRadius) return true;
-    std::vector<SkinnedActor> guards = m_balmoraGuardTemplates;
-    const std::string& detail = m_balmoraGuardTemplateDetail;
-
-    std::size_t added = 0u;
-    for (std::size_t guardIndex = 0u; guardIndex < guards.size(); ++guardIndex) {
-        if (firstInstanceSlot + guardIndex >= render::kMaxSkinnedInstances) break;
-        SkinnedActor& guard = guards[guardIndex];
-        guard.instanceSlot = firstInstanceSlot + static_cast<std::uint32_t>(guardIndex);
-        guard.runtime.rebindMovedOwner(guard.tree, guard.context);
-        const auto& anchor = kGuardAnchors[guardIndex % kGuardAnchors.size()];
-        std::copy(anchor.begin(), anchor.end(), guard.position);
-        // Face inward across the bridge until the navmesh planner supplies the
-        // first walking target. actorYawForDirection uses asset-forward -Z.
-        guard.yawRadians = actorYawForDirection(
-            guardIndex % 2u == 0u ? 1.0f : -1.0f, 0.0f);
-        odai::math::Vector3 projected;
-        if (m_actorNavigation.projectPoint(
-                guard.position[0], guard.position[1], guard.position[2],
-                320.0f, 500.0f, projected)) {
-            guard.position[0] = projected.x;
-            guard.position[1] = projected.y;
-            guard.position[2] = projected.z;
-            guard.projectedToNavigation = true;
-        } else {
-            float ground = guard.position[1];
-            if (m_collision.groundHeight(
-                    guard.position[0], guard.position[2], guard.position[1], ground)) {
-                guard.position[1] = ground;
-            }
-        }
-        std::copy_n(guard.position, 3u, guard.wanderOrigin);
-        std::copy_n(guard.position, 3u, guard.wanderTarget);
-
-        odai::bethesda::RuntimeObject* existing =
-            m_bethesdaSession.world().find(guard.runtimeObjectId);
-        if (existing == nullptr) {
-            odai::bethesda::RuntimeObject object;
-            object.id = guard.runtimeObjectId;
-            object.base = odai::bethesda::makeRecordKey(
-                "Skyrim.esm", guard.baseFormId & 0x00ffffffu);
-            object.kind = odai::bethesda::RuntimeObjectKind::Actor;
-            object.transform.position = {
-                guard.position[0], guard.position[1], guard.position[2]};
-            object.transform.rotationRadians[1] = guard.yawRadians;
-            object.enabled = true;
-            object.persistent = true;
-            object.actorValues.emplace();
-            object.aiState = runtimeAiStateFor(guard, m_streamLoadOrder);
-            const float enginePosition[3] = {
-                guard.position[0], guard.position[1], guard.position[2]};
-            odai::bethesda::RuntimeSpaceState space;
-            if (runtimeSpaceForPosition(enginePosition, space)) {
-                object.originSpace = space;
-                object.currentSpace = std::move(space);
-            }
-            std::string error;
-            if (!m_bethesdaSession.world().addInitialObject(
-                    std::move(object), error)) {
-                VOX_LOGW("tes3") << "could not register " << guard.displayName()
-                                  << " in Balmora: " << error;
-                continue;
-            }
-        } else {
-            guard.position[0] = static_cast<float>(existing->transform.position[0]);
-            guard.position[1] = static_cast<float>(existing->transform.position[1]);
-            guard.position[2] = static_cast<float>(existing->transform.position[2]);
-            std::copy_n(guard.position, 3u, guard.wanderOrigin);
-            std::copy_n(guard.position, 3u, guard.wanderTarget);
-        }
-        m_actors.push_back(std::move(guard));
-        ++added;
-    }
-    VOX_LOGI("tes3") << "Balmora cross-game guard showcase: " << added
-                      << " registered; " << detail;
     return true;
 }
 
@@ -13668,6 +13728,7 @@ void BethesdaApp::pullBethesdaActorControllerStates() {
 
 void BethesdaApp::stepBethesdaActorControllers(float fixedDeltaSeconds) {
     if (!m_bethesdaSessionConfigured) return;
+    core::Stopwatch stageTimer;
     pullBethesdaActorControllerStates();
     if (m_npcDemoPhysicsReady) {
         for (auto& actor : m_actors) {
@@ -13813,6 +13874,7 @@ void BethesdaApp::stepBethesdaActorControllers(float fixedDeltaSeconds) {
             updateActorFollowTarget(actor, navigation, target, available, fixedDeltaSeconds, 100.0f, 140.0f);
         else updateActorFollowTarget(actor, navigation, target, available, fixedDeltaSeconds);
     }
+    const float beforeWanderMs = stageTimer.elapsedMs();
     updateActorWandering(
         m_actors, fixedDeltaSeconds, navigation,
         [this](float x, float z, float referenceY, float& outHeight) {
@@ -13827,8 +13889,14 @@ void BethesdaApp::stepBethesdaActorControllers(float fixedDeltaSeconds) {
             }
         },
         m_talkingActor);
+    const float wanderingMs = stageTimer.elapsedMs();
     submitBethesdaActorControllerIntents();
+    const float intentsMs = stageTimer.elapsedMs();
     syncBethesdaActors(false, false);
+    if (std::getenv("ODAI_STREAMING_DIAGNOSTICS") && stageTimer.elapsedMs() > 3.0f)
+        VOX_LOGI("performance") << "controller stages frame=" << m_framesRendered
+            << " before=" << beforeWanderMs << " wandering=" << wanderingMs - beforeWanderMs
+            << " intents=" << intentsMs - wanderingMs << " sync=" << stageTimer.elapsedMs() - intentsMs;
 }
 
 void BethesdaApp::syncSkyrimActorEquipment(SkinnedActor& actor, const odai::bethesda::ObjectId& id) {
@@ -14008,6 +14076,9 @@ void BethesdaApp::syncSkyrimActorEquipment(SkinnedActor& actor, const odai::beth
         }
     }
     actor.character = std::move(character); actor.textures = std::move(textures); actor.draws = std::move(draws);
+    actor.textureKeys.clear(); // equipment rebuilt the immutable texture set
+    actor.nextUploadTexture = 0;
+    actor.uploadedTextureSlots.clear();
     actor.sampler.bindSkeleton(actor.character.skeleton, actor.character.inverseBindMatrices);
     actor.uploaded = false;
     m_nextActorUploadIndex = 0; m_actorsUploadPending = true;
@@ -16957,7 +17028,12 @@ void BethesdaApp::onRender(float deltaSeconds) {
         {std::cos(yawRadians) * cosPitch, std::sin(pitchRadians),
          std::sin(yawRadians) * cosPitch},
         {0.0f, 1.0f, 0.0f}});
-    if (!m_screenshotPath.empty() || !m_captureVideoPath.empty() || !m_captureDirectory.empty()) {
+    // Benchmark stills need a copy only at the endpoint. Keep ordinary capture
+    // warmup's existing wait policy; benchmark waits are explicit in the backend.
+    const bool screenshotDue = !m_screenshotPath.empty() &&
+        (std::getenv("ODAI_BENCHMARK_CSV") == nullptr ||
+         m_framesRendered + 1 >= m_screenshotWarmupFrames);
+    if (screenshotDue || !m_captureVideoPath.empty() || !m_captureDirectory.empty()) {
         m_renderer.prepareFrameCapture();
     }
     submitFrame(camera);

@@ -128,13 +128,18 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     const auto cpuFrameStartTime = std::chrono::steady_clock::now();
     // Opt-in wall-clock checkpoints isolate residual CPU spikes without
     // adding clock reads to normal profiling runs.
+    static const bool cpuProfile = std::getenv("ODAI_RENDER_CPU_PROFILE") != nullptr;
+    std::array<std::pair<const char*, float>, 32> cpuStages{};
+    std::size_t cpuStageCount = 0;
     auto diagnosticCheckpoint = cpuFrameStartTime;
     const auto diagnosticStage = [&](const char* stage) {
-        if (!presentationDiagnostics) return;
+        if (!presentationDiagnostics && !cpuProfile) return;
         const auto now = std::chrono::steady_clock::now();
         const float ms = std::chrono::duration<float, std::milli>(now - diagnosticCheckpoint).count();
         diagnosticCheckpoint = now;
-        if (ms >= (std::strcmp(stage, "waits-and-setup") == 0 ? 25.0f : 4.0f)) {
+        if (cpuProfile && cpuStageCount < cpuStages.size())
+            cpuStages[cpuStageCount++] = {stage, ms};
+        if (presentationDiagnostics && ms >= (std::strcmp(stage, "waits-and-setup") == 0 ? 25.0f : 4.0f)) {
             VOX_LOGI("render-stage") << "renderAttempt=" << m_framePacingStats.renderAttempt
                 << " stage=" << stage << " ms=" << ms;
         }
@@ -284,10 +289,12 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     }
     CoreFrameGraphOrderValidator coreFramePassOrderValidator(*coreFrameGraphPlan);
 
-    // A capture must submit its requested frame before readback. Interactive
-    // pacing may yield after a short wait, but that would discard a video frame
-    // or fail a still under 4K/validation load. Keep waits bounded for WSI.
-    const uint64_t renderWaitBudget = m_captureRequested ? 1000000000ull : frameWaitBudgetNs();
+    // Captures and benchmarks must retain each requested frame. Benchmark wait
+    // policy is explicit rather than depending on a pending endpoint screenshot;
+    // acquisition stalls stay in the timing distributions, not skipped frames.
+    static const bool benchmarkFrames = std::getenv("ODAI_BENCHMARK_CSV") != nullptr;
+    const bool retainRequestedFrame = m_captureRequested || benchmarkFrames;
+    const uint64_t renderWaitBudget = retainRequestedFrame ? 1000000000ull : frameWaitBudgetNs();
     collectCompletedBufferReleases();
     uint64_t completedTimelineValueBeforeFrame = completedTimelineValue();
     m_framePacingStats.queuedFrames = countQueuedFrames(completedTimelineValueBeforeFrame);
@@ -404,7 +411,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     const VkResult acquireResult = vkAcquireNextImageKHR(
         m_device,
         m_swapchain,
-        m_captureRequested ? renderWaitBudget : kAcquireNextImageTimeoutNs,
+        retainRequestedFrame ? renderWaitBudget : kAcquireNextImageTimeoutNs,
         frame.imageAvailable,
         VK_NULL_HANDLE,
         &imageIndex
@@ -548,9 +555,11 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         (!useAuthoredImportedInteriorLighting(m_importedInteriorLighting) ||
          shouldUseImportedScreenSpaceGi(m_importedInteriorLighting)) &&
         !m_importedGiTriangles.empty();
-    const bool voxelGiSceneEnabled = importedInteriorGiEnabled ||
+    // Disabled GI must skip CPU occupancy preparation as well as dispatches.
+    // Otherwise an unpublished initial grid is rebuilt on every camera move.
+    const bool voxelGiSceneEnabled = m_voxelGiRequested && (importedInteriorGiEnabled ||
         (!m_importedSceneInteriorMode && m_importedExteriorLighting.worldSpaceGi &&
-         !m_importedGiTriangles.empty());
+         !m_importedGiTriangles.empty()));
     const float farPlane = (s_farPlaneOverride > 0.0f)
         ? s_farPlaneOverride
         : (renderingImportedScene ? 50000.0f : 500.0f);
@@ -2204,6 +2213,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         if (needsPreparation && (!m_importedGiOccupancyRequested ||
             m_importedGiOccupancyRequestedVersion != m_voxelGiWorldVersion ||
             m_importedGiOccupancyRequestedOrigin != requestedGiOrigin)) {
+            ++m_importedGiOccupancyPreparationCount;
             if (!m_importedGiOccupancyPublishedVersion) {
                 // Initial cell preparation is permitted during startup loading.
                 m_importedGiOccupancyReady = prepareImportedGiOccupancy(
@@ -2672,6 +2682,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
             s_loggedDisabledImportedPageCulling = true;
         }
     }
+    diagnosticStage("camera-resources-and-gi");
     if (importedPageCullingEnabled) {
         prepareImportedVisibility(eye, camera, projection(1, 1));
         constexpr float kImportedMainClipMargin = 0.04f;
@@ -2683,6 +2694,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         const float kImportedShadowClipMargin = s_legacyShadowMargin ? 0.08f : 0.25f;
         const VisibleImportedDrawCounts mainCounts = buildVisibleImportedDraws(
             mvp, kImportedMainClipMargin, m_visibleImportedMeshDraws);
+        diagnosticStage("main-visibility");
         m_visibleImportedTerrainDrawCount = mainCounts.terrain;
         m_visibleImportedNearTerrainDrawCount = mainCounts.nearTerrain;
         if (std::getenv("ODAI_DEBUG_IMPORTED_VIS") != nullptr) {
@@ -2765,6 +2777,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
                 m_visibleImportedShadowMeshDraws[cascadeIndex]).terrain;
         }
     }
+    diagnosticStage("shadow-visibility");
     // Reflections use the mirrored frustum, not the main-view draw list.
     // Main-view visibility both wastes work below the reflection and misses
     // objects visible only in the water.
@@ -2793,6 +2806,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     // own triangles overlap still composites in index order. That is the
     // standard limitation of a sorted-draw transparency pass and is not worth
     // an OIT scheme for the amount of glass Fallout places.
+    diagnosticStage("reflection-visibility");
     const odai::math::Vector3 blendSortEye = eye;
     auto buildBlendedDrawOrder = [&](std::span<const ImportedMeshDraw> draws,
                                      std::vector<std::uint32_t>& outOrder) {
@@ -2837,6 +2851,13 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     }
     m_waterReflectionPreviousAvailable = reflectionAvailable;
     mvpUniform.waterReflectionConfig[1] = reflectionAvailable ? 1.0f : 0.0f;
+    static const bool reflectionLightClusters = [] {
+        const char* value = std::getenv("ODAI_REFLECTION_LIGHT_CLUSTERS");
+        return value == nullptr || value[0] != '0';
+    }();
+    mvpUniform.lightClusterConfig1[2] = reflectionLightClusters &&
+        m_waterReflectionPlaneValid && m_waterRenderingEnabled ? 1.0f : 0.0f;
+    mvpUniform.lightClusterConfig1[3] = m_waterReflectionPlaneHeight;
     std::memcpy(mvpSliceOpt->mapped, &mvpUniform, sizeof(mvpUniform));
 
     auto countDrawCalls = [&](std::uint32_t& passCounter, std::uint32_t drawCount) {
@@ -4078,6 +4099,18 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     m_debugFrameArenaResidentImageCount = frameArenaResidentStats.imageCount;
     m_debugFrameArenaResidentAliasReuses = frameArenaResidentStats.imageAliasReuses;
     diagnosticStage("statistics");
+    // Fixed storage and one sampled line avoid synchronous logging between
+    // stages. Diagnostic runs are kept separate from acceptance measurements.
+    if (cpuProfile && (m_framePacingStats.renderAttempt % 16u) == 0u) {
+        core::LogLine line(core::LogLevel::Info, "render-cpu");
+        auto& out = line.stream();
+        out << "submission=" << m_framePacingStats.submissionId
+            << " attempt=" << m_framePacingStats.renderAttempt
+            << " workMs=" << m_debugCpuFrameWorkMs;
+        for (std::size_t i = 0; i < cpuStageCount; ++i)
+            out << " " << cpuStages[i].first << "=" << cpuStages[i].second;
+    }
+
     m_frameArena.collectAliasedImageDebugInfo(m_debugAliasedImages);
 
     m_currentFrame = (m_currentFrame + 1) % kMaxFramesInFlight;

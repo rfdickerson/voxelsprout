@@ -155,10 +155,18 @@ void testCsvAttribution() {
     tickStall.tick.streamingMs = 25;
     tickStall.tick.streamerUploadMs = 10;
     tickStall.tick.gameplayAnchorMs = 5;
+    tickStall.tick.scheduleResolveMs = 4;
+    tickStall.tick.scheduleReservationChecks = 12000;
+    tickStall.tick.activationInstances = 250;
     tickStall.tick.streamerRendererRemoveMs = 3;
     tickStall.tick.evictionCollisionMs = 2;
     tickStall.renderAttempted = tickStall.presentAccepted = true;
     tickStall.submissionId = 41;
+    tickStall.publication = odai::core::PublicationBudgetStats{};
+    tickStall.publication->consumedMs = 2.5;
+    tickStall.publication->largestSliceMs = 2.5;
+    tickStall.publication->largestStage = odai::core::PublicationStage::Cell;
+    tickStall.publication->sliceOverruns = 1;
     csv.endFrame(tickStall);
     csv.beginFrame(1.030); // includes 3 ms of work outside CPU timer
     FrameTimingSample waitStall;
@@ -231,6 +239,17 @@ void testCsvAttribution() {
     expectTrue(rows[2]["interval_ms"].empty() && rows[2]["gpu_ms"].empty(),
                "terminal interval and unavailable GPU timing remain missing");
     expectTrue(rows[0]["schema_version"] == "3", "CSV attribution is versioned");
+    expectTrue(rows[0]["publication_consumed_ms"] == "2.5" &&
+               rows[0]["publication_largest_stage"] == "cell" &&
+               rows[0]["publication_slice_overruns"] == "1", "publication overrun belongs to original CPU frame");
+    expectTrue(rows[1]["publication_version"].empty() && rows[1]["publication_consumed_ms"].empty(),
+               "unavailable publication telemetry is not repeated or zero-filled");
+    expectTrue(rows[0]["activation_version"] == "1" &&
+               rows[0]["schedule_resolve_ms"] == "4" &&
+               rows[0]["schedule_reservation_checks"] == "12000" &&
+               rows[0]["activation_instances"] == "250" &&
+               rows[1]["schedule_resolve_ms"] == "0",
+               "activation stages and counts retain originating-frame attribution");
     expectTrue(rows[1]["wait_present_completion_ms"] == "18", "CSV separates completion wait duration");
     expectTrue(rows[1]["present_completion_timeout"] == "1" && rows[1]["present_id"] == "0",
                "completion timeout is visible without inventing an accepted present");

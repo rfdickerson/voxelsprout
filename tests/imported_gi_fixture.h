@@ -1,3 +1,5 @@
+#include "render/imported_scene_preparation.h"
+#include "import/imported_texture_key.h"
 #pragma once
 
 // Synthetic GI verification uses the production scene upload and compute passes.
@@ -72,7 +74,21 @@ inline bool runImportedGiFixture(odai::render::Renderer& renderer) {
         return std::array<float,3>{c.rgb.at(index),c.rgb.at(index+1),c.rgb.at(index+2)};
     };
     VoxelGiCapture red, blue, dark, turned, stable;
-    if (!renderer.uploadImportedScene(scene(false,true)) || !renderer.waitForImportedSceneUploads() || !read(red)) return false;
+    renderer.setGlobalIlluminationEnabled(false);
+    if (!renderer.uploadImportedScene(scene(false,true)) || !renderer.waitForImportedSceneUploads()) return false;
+    const auto disabledBuilds = renderer.benchmarkGiOccupancyPreparationCount();
+    const float initialX = camera.x;
+    for (int frame = 0; frame < 4; ++frame) {
+        camera.x += 32;
+        renderer.renderFrame(camera);
+    }
+    if (renderer.benchmarkGiOccupancyPreparationCount() != disabledBuilds) {
+        std::cerr << "Disabled GI still prepares occupancy on camera movement\n";
+        return false;
+    }
+    camera.x = initialX;
+    renderer.setGlobalIlluminationEnabled(true);
+    if (!read(red) || renderer.benchmarkGiOccupancyPreparationCount() <= disabledBuilds) return false;
     const auto r = sample(red,48,16,-144), blocked = sample(red,48,16,176);
     const auto image = [&](std::vector<std::uint8_t>& pixels) {
         renderer.renderFrame(camera);
@@ -101,7 +117,11 @@ inline bool runImportedGiFixture(odai::render::Renderer& renderer) {
     if (!renderer.uploadImportedScene(scene(true,false)) || !renderer.waitForImportedSceneUploads() || !read(dark)) return false;
     const auto unlit = sample(dark,48,16,-144);
     // Residency, volume movement, and re-entry must replace the old field.
-    const auto chunk = renderer.addImportedSceneChunk(scene(false,true));
+    auto streamed = scene(false, true);
+    auto geometry = prepareImportedSceneGeometry(streamed,
+        odai::importer::importedSceneSourceTagIsInterior(streamed.sourceTag));
+    const auto keys = odai::importer::prepareImportedTextureKeys(streamed.textures);
+    const auto chunk = renderer.addImportedSceneChunk(streamed, keys, &geometry);
     VoxelGiCapture added, moved, removed, reentered;
     if (chunk == Renderer::kInvalidImportedChunkIndex || !renderer.waitForImportedSceneUploads() || !read(added)) return false;
     camera.x += 320;

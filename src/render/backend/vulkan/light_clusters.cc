@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 
 
 namespace odai::render {
@@ -135,13 +136,13 @@ bool RendererBackend::createLightClusterResources() {
 
 // Sized from the render extent, so it is rebuilt with the swapchain rather than
 // held at a worst case. A 4K render extent is 60x34x24 = 48960 clusters, i.e.
-// 392 KB of mask -- small enough that per-frame-in-flight regions are not worth
+// 392 KB per view -- small enough that per-frame-in-flight regions are not worth
 // the bookkeeping: the pass writes the whole buffer before anything reads it,
 // and the barrier below is what orders that.
 bool RendererBackend::createLightClusterBuffer(VkExtent2D renderExtent) {
     const uint32_t clusters = lightClusterCount(renderExtent);
     const VkDeviceSize requiredSize =
-        static_cast<VkDeviceSize>(clusters) * sizeof(uint32_t) * 2u;
+        static_cast<VkDeviceSize>(clusters) * sizeof(uint32_t) * 4u;
     if (m_lightClusterBufferHandle != kInvalidBufferHandle &&
         m_lightClusterBufferSize >= requiredSize) {
         m_lightClusterGridX = lightClusterGridX(renderExtent);
@@ -196,6 +197,22 @@ void RendererBackend::recordLightClusterPass(const FrameExecutionContext& contex
     VkCommandBuffer commandBuffer = context.commandBuffer;
     beginDebugLabel(commandBuffer, "Pass: Light clusters", 0.86f, 0.72f, 0.24f, 1.0f);
 
+    // The mask allocation is shared by frame slots. Retire prior consumers
+    // before overwriting either view's region in the next queued frame.
+    VkMemoryBarrier2 reuseBarrier{};
+    reuseBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    reuseBarrier.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    reuseBarrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    reuseBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    reuseBarrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    VkDependencyInfo reuseDependency{};
+    reuseDependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    reuseDependency.memoryBarrierCount = 1;
+    reuseDependency.pMemoryBarriers = &reuseBarrier;
+    vkCmdPipelineBarrier2(commandBuffer, &reuseDependency);
+
     LightClusterPushConstants push{};
     push.gridX = m_lightClusterGridX;
     push.gridY = m_lightClusterGridY;
@@ -217,6 +234,20 @@ void RendererBackend::recordLightClusterPass(const FrameExecutionContext& contex
     vkCmdDispatch(
         commandBuffer,
         (clusters + (kLightClusterWorkgroupSize - 1u)) / kLightClusterWorkgroupSize, 1u, 1u);
+
+    // Separate reflected-view masks occupy the second half. Reflecting light
+    // centres is an isometry, so their world-space radii remain valid.
+    static const bool reflectionClusters = [] {
+        const char* value = std::getenv("ODAI_REFLECTION_LIGHT_CLUSTERS");
+        return value == nullptr || value[0] != '0';
+    }();
+    if (reflectionClusters && m_waterReflectionPlaneValid && m_waterRenderingEnabled) {
+        push.reflected = 1u;
+        vkCmdPushConstants(commandBuffer, m_lightClusterPipelineLayout,
+            VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+        vkCmdDispatch(commandBuffer,
+            (clusters + kLightClusterWorkgroupSize - 1u) / kLightClusterWorkgroupSize, 1u, 1u);
+    }
 
     // Hand-written, like every barrier here: the main pass reads this buffer
     // from the fragment stage, and the prepass between them does not touch it,

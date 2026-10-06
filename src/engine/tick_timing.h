@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 
 namespace odai::engine {
 
@@ -30,6 +31,11 @@ struct TickTiming {
     float collisionWorldMs = 0.0f;
     float navigationMs = 0.0f;
     float broadPhaseMs = 0.0f;
+    // Optional activation_version=1 CSV extension; timings nest in activation.
+    float scheduleGatherMs = 0, scheduleResolveMs = 0, gameplayIndexMs = 0;
+    float gameplayResidencyMs = 0, cellDoorsMs = 0;
+    std::uint64_t scheduleCandidateChecks = 0, scheduleReservationChecks = 0;
+    unsigned activationInstances = 0;
     unsigned residentCells = 0;
 };
 

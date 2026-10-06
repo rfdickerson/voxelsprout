@@ -347,7 +347,6 @@ protected:
     bool initStreaming();
     bool resolveConfiguredContentProfile();
     bool initBethesdaSession();
-    bool addSkyrimGuardsToBalmora(std::uint32_t firstInstanceSlot);
     bool loadScenarioQuestDefinitions(const odai::bethesda::ScenarioDefinition& scenario);
     bool saveGameplayState();
     bool loadGameplayState();
@@ -834,11 +833,21 @@ private:
     std::shared_ptr<const odai::bethesda::Tes3ContentStore> m_tes3ActorCatalogContent;
     std::vector<std::pair<odai::bethesda::ObjectId,
         const odai::bethesda::Tes3ReferenceDefinition*>> m_tes3ActorReferences;
-    // Prepared at exterior startup, copied into residency without rescanning Skyrim.esm.
+    // Native TES3 actor templates prepare on workers and persist across residency.
+    struct PreparedTes3Actor {
+        importer::bethesda::FalloutCharacter character;
+        std::vector<importer::ImportedSceneTexture> textures;
+        std::vector<importer::ImportedScenePackedDraw> draws;
+        std::vector<std::string> textureKeys;
+        anim::AnimationClip idleClip, walkClip;
+        std::string skeleton, error;
+        float walkSpeed = 0;
+        bool succeeded = false;
+    };
+    std::unordered_map<std::string, std::future<PreparedTes3Actor>> m_tes3ActorPreparations;
+    std::shared_ptr<std::atomic<unsigned>> m_tes3ActorPreparationJobs =
+        std::make_shared<std::atomic<unsigned>>(0);
     bool m_tes3ActorPopulationInitialized = false;
-    bool m_balmoraGuardTemplatesPrepared = false;
-    std::vector<SkinnedActor> m_balmoraGuardTemplates;
-    std::string m_balmoraGuardTemplateDetail;
     // Deliberately outside m_actors: it cannot wander, reserve anchors, enter
     // dialogue, be activated, or inherit NPC residency. It is only a visual
     // view of the Morrowind-authoritative player controller.
@@ -1217,6 +1226,7 @@ private:
         odai::bethesda::PreparedStaticCollision prepared;
         odai::bethesda::PreparedStaticCollision terrainPrepared;
         std::optional<ActorNavigationWorld::GeneratedCell> preparedNavigation;
+        std::optional<odai::bethesda::GameplayCellPayload> preparedGameplay;
         bool awaitingPublication = false;
         std::unordered_set<std::uint32_t> preparedDisabledReferences;
     };

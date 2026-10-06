@@ -124,6 +124,10 @@ public:
     // Returns false if the cell has since left the unload radius, meaning the
     // result is wasted and the caller should discard rather than upload it.
     bool markLoadFinished(const CellCoord& cell);
+    // Non-mutating readiness check while a private continuation is in flight.
+    // Loading still consumes an in-flight slot until activation or discard.
+    [[nodiscard]] bool canPublish(const CellCoord& cell) const;
+    void discardLoad(const CellCoord& cell);
     void markUnavailable(const CellCoord& cell);
     void markEvicted(const CellCoord& cell);
 

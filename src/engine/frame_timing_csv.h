@@ -1,4 +1,5 @@
 #pragma once
+#include "core/publication_budget.h"
 #include "engine/tick_timing.h"
 #include "render/renderer_types.h"
 
@@ -25,6 +26,7 @@ struct FrameTimingSample {
     std::uint32_t queuedFrames = 0, drawCalls = 0;
     std::uint64_t triangles = 0;
     TickTiming tick{};
+    std::optional<core::PublicationBudgetStats> publication;
 };
 
 // Delay one row until the next frame starts: its interval includes all work
@@ -51,6 +53,12 @@ public:
         if (benchmark) {
             m_stream << ",gi_occupancy_publish_ms";
             for (auto name : render::kGpuPassTimingNames) m_stream << ',' << name;
+            m_stream << ",publication_version,publication_allowance_ms,publication_slice_limit_ms"
+                ",publication_consumed_ms,publication_largest_slice_ms,publication_largest_stage"
+                ",publication_slices,publication_deferred,publication_slice_overruns"
+                ",activation_version,schedule_gather_ms,schedule_resolve_ms,gameplay_index_ms"
+                ",gameplay_residency_ms,cell_doors_ms,schedule_candidate_checks"
+                ",schedule_reservation_checks,activation_instances";
         }
         m_stream << '\n';
     }
@@ -102,6 +110,19 @@ private:
                 m_stream << ',';
                 if (s.gpuSubmissionId && value) m_stream << *value;
             }
+            if (s.publication) {
+                const auto& p = *s.publication;
+                m_stream << ",1," << p.allowanceMs << ',' << p.sliceLimitMs
+                    << ',' << p.consumedMs << ',' << p.largestSliceMs
+                    << ',' << core::publicationStageName(p.largestStage)
+                    << ',' << p.slices << ',' << p.deferred << ',' << p.sliceOverruns;
+            } else {
+                m_stream << ",,,,,,,,,";
+            }
+            m_stream << ",1," << s.tick.scheduleGatherMs << ',' << s.tick.scheduleResolveMs
+                << ',' << s.tick.gameplayIndexMs << ',' << s.tick.gameplayResidencyMs
+                << ',' << s.tick.cellDoorsMs << ',' << s.tick.scheduleCandidateChecks
+                << ',' << s.tick.scheduleReservationChecks << ',' << s.tick.activationInstances;
         }
         m_stream << '\n';
         m_pending.reset();

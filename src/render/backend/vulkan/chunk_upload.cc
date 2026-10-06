@@ -1,3 +1,4 @@
+#include "render/imported_scene_preparation.h"
 #include "render/imported_gi.h"
 #include "render/backend/vulkan/renderer_backend.h"
 
@@ -41,32 +42,6 @@ namespace odai::render {
 
 namespace {
 
-struct ImportedDrawBounds {
-    float min[3] = {
-        std::numeric_limits<float>::max(),
-        std::numeric_limits<float>::max(),
-        std::numeric_limits<float>::max()
-    };
-    float max[3] = {
-        std::numeric_limits<float>::lowest(),
-        std::numeric_limits<float>::lowest(),
-        std::numeric_limits<float>::lowest()
-    };
-    bool valid = false;
-};
-
-void expandImportedBounds(
-    ImportedDrawBounds& bounds,
-    const odai::importer::ImportedScenePackedVertex& vertex
-) {
-    bounds.valid = true;
-    bounds.min[0] = std::min(bounds.min[0], vertex.position[0]);
-    bounds.min[1] = std::min(bounds.min[1], vertex.position[1]);
-    bounds.min[2] = std::min(bounds.min[2], vertex.position[2]);
-    bounds.max[0] = std::max(bounds.max[0], vertex.position[0]);
-    bounds.max[1] = std::max(bounds.max[1], vertex.position[1]);
-    bounds.max[2] = std::max(bounds.max[2], vertex.position[2]);
-}
 
 void expandImportedBounds(
     ImportedDrawBounds& bounds,
@@ -195,27 +170,6 @@ std::uint32_t inferImportedTextureMipLevelCount(
     }
 }
 
-ImportedDrawBounds computeImportedDrawBounds(
-    const std::vector<odai::importer::ImportedScenePackedVertex>& vertices,
-    const std::vector<std::uint32_t>& indices,
-    std::span<const odai::importer::ImportedScenePackedDraw> draws
-) {
-    ImportedDrawBounds bounds{};
-    for (const odai::importer::ImportedScenePackedDraw& draw : draws) {
-        const std::size_t indexEnd = static_cast<std::size_t>(draw.firstIndex) + static_cast<std::size_t>(draw.indexCount);
-        if (draw.indexCount == 0 || indexEnd > indices.size()) {
-            continue;
-        }
-        for (std::size_t i = draw.firstIndex; i < indexEnd; ++i) {
-            const std::uint32_t vertexIndex = indices[i];
-            if (vertexIndex >= vertices.size()) {
-                continue;
-            }
-            expandImportedBounds(bounds, vertices[vertexIndex]);
-        }
-    }
-    return bounds;
-}
 
 void destroyRtGeometryBuffers(BufferAllocator& allocator, RtGeometryBuffers& geometry) {
     if (geometry.indexBufferHandle != kInvalidBufferHandle) {
@@ -324,6 +278,7 @@ bool createImportedRtGeometryBuffers(
 
 
 void RendererBackend::clearGpuScene() {
+    ++m_importedSceneGeneration;
     if ((!m_importedTextureResources.empty() ||
          m_fogMapTextureResource.image != VK_NULL_HANDLE) && m_device != VK_NULL_HANDLE) {
         // This is the wholesale teardown path (scene swap / shutdown), so the
@@ -447,13 +402,14 @@ bool RendererBackend::uploadImportedScene(const odai::importer::ImportedScene& s
     return uploadImportedSceneInternal(scene, /*appendChunk=*/false);
 }
 
-std::size_t RendererBackend::addImportedSceneChunk(const odai::importer::ImportedScene& scene) {
+std::size_t RendererBackend::addImportedSceneChunk(const odai::importer::ImportedScene& scene,
+    std::span<const std::string> preparedTextureKeys, PreparedImportedSceneGeometry* preparedGeometry) {
     // Cleared first so a success that produced no chunk -- an empty scene, which
     // returns true -- is distinguishable. Comparing the vector's size before and
     // after used to serve for that, and stopped being able to once a chunk could
     // land in a recycled slot without the vector growing at all.
     m_lastImportedChunkIndex = kInvalidImportedChunkIndex;
-    if (!uploadImportedSceneInternal(scene, /*appendChunk=*/true)) {
+    if (!uploadImportedSceneInternal(scene, /*appendChunk=*/true, preparedTextureKeys, preparedGeometry)) {
         return kInvalidImportedChunkIndex;
     }
     if (m_lastImportedChunkIndex == kInvalidImportedChunkIndex) {
@@ -1569,6 +1525,8 @@ std::uint32_t RendererBackend::acquireImportedTexture(
         m_importedTextureResources.resize(slotIndex + 1u);
     }
 
+    static const bool acquisitionDiagnostics = std::getenv("ODAI_STREAMING_DIAGNOSTICS") != nullptr;
+    core::Stopwatch acquisitionPhaseTimer;
     BufferCreateDesc stagingCreateDesc{};
     stagingCreateDesc.size = static_cast<VkDeviceSize>(srcTexture.rgba8.size());
     stagingCreateDesc.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -1584,6 +1542,7 @@ std::uint32_t RendererBackend::acquireImportedTexture(
     }
     stagingBuffers.push_back(stagingHandle);
 
+    const float stagingMs = acquisitionPhaseTimer.lapMs();
     const VkFormat textureFormat = vkFormatForImportedTexture(srcTexture);
 
     VkImageCreateInfo imageCreateInfo{};
@@ -1631,6 +1590,7 @@ std::uint32_t RendererBackend::acquireImportedTexture(
         return kInvalidImportedTextureSlot;
     }
 
+    const float imageMs = acquisitionPhaseTimer.lapMs();
     VkImageViewCreateInfo viewCreateInfo{};
     viewCreateInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     viewCreateInfo.image = resource.image;
@@ -1658,6 +1618,7 @@ std::uint32_t RendererBackend::acquireImportedTexture(
         vkHandleToUint64(resource.imageView),
         ("imported.texture.view." + std::to_string(slotIndex)).c_str());
 
+    const float viewMs = acquisitionPhaseTimer.lapMs();
     transitionImageLayout(
         commandBuffer, resource.image,
         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -1701,12 +1662,23 @@ std::uint32_t RendererBackend::acquireImportedTexture(
         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
         VK_IMAGE_ASPECT_COLOR_BIT, 0, srcTexture.arrayLayers, 0, mipLevelCount);
 
-    VmaAllocationInfo textureAllocationInfo{};
-    vmaGetAllocationInfo(m_vmaAllocator, resource.allocation, &textureAllocationInfo);
-    VOX_LOGI("render") << "texture resident: " << srcTexture.sourcePath << " "
-        << srcTexture.width << "x" << srcTexture.height << " mips=" << mipLevelCount
-        << " format=" << unsigned(srcTexture.format) << " gpuBytes=" << textureAllocationInfo.size;
+    const float recordMs = acquisitionPhaseTimer.lapMs();
+    if (acquisitionDiagnostics) {
+        VmaAllocationInfo textureAllocationInfo{};
+        vmaGetAllocationInfo(m_vmaAllocator, resource.allocation, &textureAllocationInfo);
+        VOX_LOGI("render") << "texture resident: " << srcTexture.sourcePath << " "
+            << srcTexture.width << "x" << srcTexture.height << " mips=" << mipLevelCount
+            << " format=" << unsigned(srcTexture.format) << " gpuBytes=" << textureAllocationInfo.size;
+    }
     m_importedTextureResources[slotIndex] = resource;
+    const float publicationMs = acquisitionPhaseTimer.elapsedMs();
+    // Small textures would flood the diagnostic log and perturb the route.
+    if (acquisitionDiagnostics && srcTexture.rgba8.size() >= 1024u * 1024u) {
+        VOX_LOGI("performance") << "texture acquisition path=" << srcTexture.sourcePath
+            << " bytes=" << srcTexture.rgba8.size() << " stagingMs=" << stagingMs
+            << " imageMs=" << imageMs << " viewMs=" << viewMs
+            << " recordMs=" << recordMs << " publicationMs=" << publicationMs;
+    }
     return static_cast<std::uint32_t>(kBindlessTextureStaticCount + slotIndex);
 }
 
@@ -1732,11 +1704,42 @@ void RendererBackend::releaseImportedTexture(std::uint32_t slot) {
 }
 
 bool RendererBackend::uploadImportedSceneInternal(
+    const importer::ImportedScene& scene, bool appendChunk,
+    std::span<const std::string> keys, PreparedImportedSceneGeometry* geometry) {
+    auto upload = continueImportedSceneUpload(scene, appendChunk, keys, geometry, false);
+    while (!upload.done()) upload.advance();
+    return upload.succeeded();
+}
+
+ImportedSceneUpload RendererBackend::beginImportedSceneChunk(
+    const importer::ImportedScene& scene, std::span<const std::string> keys,
+    PreparedImportedSceneGeometry* geometry) {
+    auto upload = continueImportedSceneUpload(scene, true, keys, geometry, true);
+    upload.setGeneration(m_importedSceneGeneration);
+    return upload;
+}
+
+ImportedUploadProgress RendererBackend::advanceImportedSceneChunk(ImportedSceneUpload& upload) {
+    if (upload.generation() != m_importedSceneGeneration) {
+        upload.reset();
+        return {ImportedUploadStatus::Failed, ImportedUploadStage::Publish, kInvalidImportedChunkIndex};
+    }
+    if (!upload.done()) {
+        m_lastImportedChunkIndex = kInvalidImportedChunkIndex;
+        upload.advance();
+        if (upload.succeeded()) upload.setChunkIndex(m_lastImportedChunkIndex);
+    }
+    return {upload.done() ? (upload.succeeded() ? ImportedUploadStatus::Complete : ImportedUploadStatus::Failed)
+                          : ImportedUploadStatus::Pending,
+            upload.stage(), upload.chunkIndex()};
+}
+
+ImportedSceneUpload RendererBackend::continueImportedSceneUpload(
     const odai::importer::ImportedScene& scene,
-    bool appendChunk
+    bool appendChunk, std::span<const std::string> preparedTextureKeys, PreparedImportedSceneGeometry* preparedGeometry, bool incremental
 ) {
     if (m_device == VK_NULL_HANDLE) {
-        return false;
+        co_return false;
     }
 
     // Append mode keeps every resident chunk and adds one more -- this is the
@@ -1775,8 +1778,13 @@ bool RendererBackend::uploadImportedSceneInternal(
         VOX_LOGI("render") << "imported scene missing packed geometry cache; rebuilding render stream on load";
         rebuiltScene = scene;
         odai::importer::buildImportedScenePackedRenderData(rebuiltScene);
+        preparedGeometry = nullptr; // source packed geometry was rebuilt
     }
     const odai::importer::ImportedScene& uploadScene = havePackedScene ? scene : rebuiltScene;
+    if (!preparedTextureKeys.empty() && preparedTextureKeys.size() != uploadScene.textures.size()) {
+        VOX_LOGE("render") << "imported scene texture key count mismatch";
+        co_return false;
+    }
     if (havePackedScene) {
         VOX_LOGI("render") << "imported scene using packed geometry cache (vertices="
                            << uploadScene.packedVertices.size()
@@ -1784,6 +1792,7 @@ bool RendererBackend::uploadImportedSceneInternal(
                            << ", draws=" << uploadScene.packedDraws.size() << ")";
     }
 
+    std::uint64_t uploadReadyTimelineValue = 0;
     phaseTimer.restart();
     std::vector<std::uint32_t> importedTextureSlots(
         uploadScene.textures.size(),
@@ -1805,177 +1814,183 @@ bool RendererBackend::uploadImportedSceneInternal(
     struct TextureSlotAcquireGuard {
         RendererBackend* backend = nullptr;
         const std::vector<std::uint32_t>* slots = nullptr;
+        std::uint64_t generation = 0;
         bool committed = false;
         void commit() { committed = true; }
         ~TextureSlotAcquireGuard() {
-            if (committed || backend == nullptr || slots == nullptr) {
+            if (committed || backend == nullptr || slots == nullptr || generation != backend->m_importedSceneGeneration) {
                 return;
             }
             for (const std::uint32_t slot : *slots) {
                 backend->releaseImportedTexture(slot);
             }
         }
-    } textureSlotGuard{this, &importedTextureSlots, false};
+    } textureSlotGuard{this, &importedTextureSlots, m_importedSceneGeneration, false};
 
     if (m_supportsBindlessDescriptors &&
         m_bindlessBufferSet.valid() &&
         m_bindlessTextureCapacity > kBindlessTextureStaticCount &&
         !uploadScene.textures.empty()) {
         if (!ensureImportedTextureSampler()) {
-            return false;
+            co_return false;
         }
 
-        std::vector<BufferHandle> stagingBufferHandles;
-        stagingBufferHandles.reserve(uploadScene.textures.size());
-        bool textureUploadFailed = false;
-        std::size_t uploadedTextureCount = 0u;   // textures this call actually created
-        std::size_t acquiredTextureCount = 0u;   // slots resolved, shared or new
-        VkCommandPool commandPool = VK_NULL_HANDLE;
-        VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
-        if (!uploadScene.textures.empty()) {
-            VkCommandPoolCreateInfo commandPoolCreateInfo{};
-            commandPoolCreateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-            commandPoolCreateInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-            commandPoolCreateInfo.queueFamilyIndex = m_graphicsQueueFamilyIndex;
-            if (vkCreateCommandPool(m_device, &commandPoolCreateInfo, nullptr, &commandPool) != VK_SUCCESS) {
-                VOX_LOGE("render") << "imported texture upload command pool creation failed";
-                textureUploadFailed = true;
+        for (std::size_t textureBegin = 0; textureBegin < uploadScene.textures.size();) {
+            const std::size_t textureEnd = incremental ? textureBegin + 1 : uploadScene.textures.size();
+            std::vector<BufferHandle> stagingBufferHandles;
+            stagingBufferHandles.reserve(textureEnd - textureBegin);
+            bool textureUploadFailed = false;
+            std::size_t uploadedTextureCount = 0u;   // textures this call actually created
+            std::size_t acquiredTextureCount = 0u;   // slots resolved, shared or new
+            VkCommandPool commandPool = VK_NULL_HANDLE;
+            VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+            if (!uploadScene.textures.empty()) {
+                VkCommandPoolCreateInfo commandPoolCreateInfo{};
+                commandPoolCreateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+                commandPoolCreateInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+                commandPoolCreateInfo.queueFamilyIndex = m_graphicsQueueFamilyIndex;
+                if (vkCreateCommandPool(m_device, &commandPoolCreateInfo, nullptr, &commandPool) != VK_SUCCESS) {
+                    VOX_LOGE("render") << "imported texture upload command pool creation failed";
+                    textureUploadFailed = true;
+                }
+                if (!textureUploadFailed) {
+                    VkCommandBufferAllocateInfo allocateInfo{};
+                    allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+                    allocateInfo.commandPool = commandPool;
+                    allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+                    allocateInfo.commandBufferCount = 1;
+                    if (vkAllocateCommandBuffers(m_device, &allocateInfo, &commandBuffer) != VK_SUCCESS) {
+                        VOX_LOGE("render") << "imported texture upload command buffer allocation failed";
+                        textureUploadFailed = true;
+                    }
+                }
+                if (!textureUploadFailed) {
+                    VkCommandBufferBeginInfo beginInfo{};
+                    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+                    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+                    if (vkBeginCommandBuffer(commandBuffer, &beginInfo) != VK_SUCCESS) {
+                        VOX_LOGE("render") << "imported texture upload command buffer begin failed";
+                        textureUploadFailed = true;
+                    }
+                }
             }
-            if (!textureUploadFailed) {
-                VkCommandBufferAllocateInfo allocateInfo{};
-                allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-                allocateInfo.commandPool = commandPool;
-                allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-                allocateInfo.commandBufferCount = 1;
-                if (vkAllocateCommandBuffers(m_device, &allocateInfo, &commandBuffer) != VK_SUCCESS) {
-                    VOX_LOGE("render") << "imported texture upload command buffer allocation failed";
+
+            // Slot assignment, refcounting and the image upload itself now live in
+            // acquireImportedTexture. Keying by source path means a scene naming the
+            // same .dds from several materials uploads it once, and it is the same
+            // path streaming uses to share a texture across cells.
+            // Distinguish acquires from actual uploads. A streamed chunk normally
+            // shares most of its textures with chunks already resident, so counting
+            // acquires here would report a full upload every time and make working
+            // deduplication look broken.
+            const std::size_t residentBeforeUploads = m_importedTextureSlotTable.residentCount();
+            for (std::size_t textureIndex = textureBegin; textureIndex < textureEnd; ++textureIndex) {
+                const odai::importer::ImportedSceneTexture& srcTexture = uploadScene.textures[textureIndex];
+                const std::uint32_t slot = acquireImportedTexture(
+                    preparedTextureKeys.empty() ? normalizedImportedTextureKey(srcTexture) :
+                        preparedTextureKeys[textureIndex],
+                    srcTexture,
+                    commandBuffer,
+                    stagingBufferHandles);
+                if (slot == kInvalidImportedTextureSlot) {
+                    VOX_LOGE("render") << "required imported texture upload failed: " << srcTexture.sourcePath;
+                    textureUploadFailed = true;
+                    break;
+                }
+                importedTextureSlots[textureIndex] = slot;
+                ++acquiredTextureCount;
+            }
+            uploadedTextureCount =
+                m_importedTextureSlotTable.residentCount() - residentBeforeUploads;
+
+            if (!textureUploadFailed && commandBuffer != VK_NULL_HANDLE) {
+                if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS) {
+                    VOX_LOGE("render") << "imported texture upload command buffer end failed";
                     textureUploadFailed = true;
                 }
             }
-            if (!textureUploadFailed) {
-                VkCommandBufferBeginInfo beginInfo{};
-                beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-                beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-                if (vkBeginCommandBuffer(commandBuffer, &beginInfo) != VK_SUCCESS) {
-                    VOX_LOGE("render") << "imported texture upload command buffer begin failed";
+            // Submit WITHOUT blocking the CPU.
+            //
+            // This used to be submit + vkQueueWaitIdle(m_graphicsQueue), and the
+            // wait is what made a streamed cell cost hundreds of milliseconds:
+            // vkQueueWaitIdle drains the ENTIRE graphics queue, so uploading one
+            // cell's textures waited on every frame already in flight, not just on
+            // the copy that was actually issued.
+            //
+            // Instead signal a timeline value and record it in
+            // m_pendingTransferTimelineValue, which the next frame's graphics
+            // submit already waits on (frame_run.cc). The GPU still orders the copy
+            // before any sampling; the CPU simply stops standing there.
+            //
+            // Staying on the graphics queue is deliberate. The transfer ring would
+            // be the obvious home, but m_transferQueueFamilyIndex can be a DISTINCT
+            // family, and these uploads end with a barrier to SHADER_READ_ONLY at
+            // VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT -- not a legal stage on a
+            // transfer-only queue, and crossing families would additionally need
+            // ownership transfers on every image.
+            uint64_t textureUploadTimelineValue = 0;
+            if (!textureUploadFailed && commandBuffer != VK_NULL_HANDLE) {
+                textureUploadTimelineValue = m_nextTimelineValue++;
+
+                VkSemaphoreSubmitInfo signalInfo{};
+                signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+                signalInfo.semaphore = m_renderTimelineSemaphore;
+                signalInfo.value = textureUploadTimelineValue;
+                signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                VkCommandBufferSubmitInfo commandBufferInfo{};
+                commandBufferInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+                commandBufferInfo.commandBuffer = commandBuffer;
+                VkSubmitInfo2 submitInfo{};
+                submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+                submitInfo.commandBufferInfoCount = 1;
+                submitInfo.pCommandBufferInfos = &commandBufferInfo;
+                submitInfo.signalSemaphoreInfoCount = 1;
+                submitInfo.pSignalSemaphoreInfos = &signalInfo;
+
+                const VkResult submitResult =
+                    vkQueueSubmit2(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+                if (submitResult != VK_SUCCESS) {
+                    logVkFailure("vkQueueSubmit2(importedTextureUpload)", submitResult);
                     textureUploadFailed = true;
+                    textureUploadTimelineValue = 0;
+                } else {
+                    m_pendingTransferTimelineValue =
+                        std::max(m_pendingTransferTimelineValue, textureUploadTimelineValue);
                 }
             }
-        }
 
-        // Slot assignment, refcounting and the image upload itself now live in
-        // acquireImportedTexture. Keying by source path means a scene naming the
-        // same .dds from several materials uploads it once, and it is the same
-        // path streaming uses to share a texture across cells.
-        // Distinguish acquires from actual uploads. A streamed chunk normally
-        // shares most of its textures with chunks already resident, so counting
-        // acquires here would report a full upload every time and make working
-        // deduplication look broken.
-        const std::size_t residentBeforeUploads = m_importedTextureSlotTable.residentCount();
-        for (std::size_t textureIndex = 0; textureIndex < uploadScene.textures.size(); ++textureIndex) {
-            const odai::importer::ImportedSceneTexture& srcTexture = uploadScene.textures[textureIndex];
-            const std::uint32_t slot = acquireImportedTexture(
-                normalizedImportedTextureKey(srcTexture),
-                srcTexture,
-                commandBuffer,
-                stagingBufferHandles);
-            if (slot == kInvalidImportedTextureSlot) {
-                VOX_LOGE("render") << "required imported texture upload failed: " << srcTexture.sourcePath;
-                textureUploadFailed = true;
-                break;
+            // The staging buffers and the pool are still being read by that submit,
+            // so they retire on its timeline value rather than here. A zero value
+            // (nothing was submitted) frees them immediately.
+            for (const BufferHandle stagingHandle : stagingBufferHandles) {
+                if (stagingHandle != kInvalidBufferHandle) {
+                    scheduleBufferRelease(stagingHandle, textureUploadTimelineValue);
+                }
             }
-            importedTextureSlots[textureIndex] = slot;
-            ++acquiredTextureCount;
-        }
-        uploadedTextureCount =
-            m_importedTextureSlotTable.residentCount() - residentBeforeUploads;
-
-        if (!textureUploadFailed && commandBuffer != VK_NULL_HANDLE) {
-            if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS) {
-                VOX_LOGE("render") << "imported texture upload command buffer end failed";
-                textureUploadFailed = true;
+            scheduleCommandPoolRelease(commandPool, textureUploadTimelineValue);
+            commandPool = VK_NULL_HANDLE;
+            if (textureUploadFailed) {
+                // Unwind only this private upload; existing chunks retain their
+                // texture references and remain drawable after a failed arrival.
+                co_return false;
             }
-        }
-        // Submit WITHOUT blocking the CPU.
-        //
-        // This used to be submit + vkQueueWaitIdle(m_graphicsQueue), and the
-        // wait is what made a streamed cell cost hundreds of milliseconds:
-        // vkQueueWaitIdle drains the ENTIRE graphics queue, so uploading one
-        // cell's textures waited on every frame already in flight, not just on
-        // the copy that was actually issued.
-        //
-        // Instead signal a timeline value and record it in
-        // m_pendingTransferTimelineValue, which the next frame's graphics
-        // submit already waits on (frame_run.cc). The GPU still orders the copy
-        // before any sampling; the CPU simply stops standing there.
-        //
-        // Staying on the graphics queue is deliberate. The transfer ring would
-        // be the obvious home, but m_transferQueueFamilyIndex can be a DISTINCT
-        // family, and these uploads end with a barrier to SHADER_READ_ONLY at
-        // VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT -- not a legal stage on a
-        // transfer-only queue, and crossing families would additionally need
-        // ownership transfers on every image.
-        uint64_t textureUploadTimelineValue = 0;
-        if (!textureUploadFailed && commandBuffer != VK_NULL_HANDLE) {
-            textureUploadTimelineValue = m_nextTimelineValue++;
-
-            VkSemaphoreSubmitInfo signalInfo{};
-            signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-            signalInfo.semaphore = m_renderTimelineSemaphore;
-            signalInfo.value = textureUploadTimelineValue;
-            signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-            VkCommandBufferSubmitInfo commandBufferInfo{};
-            commandBufferInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
-            commandBufferInfo.commandBuffer = commandBuffer;
-            VkSubmitInfo2 submitInfo{};
-            submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
-            submitInfo.commandBufferInfoCount = 1;
-            submitInfo.pCommandBufferInfos = &commandBufferInfo;
-            submitInfo.signalSemaphoreInfoCount = 1;
-            submitInfo.pSignalSemaphoreInfos = &signalInfo;
-
-            const VkResult submitResult =
-                vkQueueSubmit2(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
-            if (submitResult != VK_SUCCESS) {
-                logVkFailure("vkQueueSubmit2(importedTextureUpload)", submitResult);
-                textureUploadFailed = true;
-                textureUploadTimelineValue = 0;
-            } else {
-                m_pendingTransferTimelineValue =
-                    std::max(m_pendingTransferTimelineValue, textureUploadTimelineValue);
+            // uploadedTextureCount counts distinct slots, so a scene that reuses one
+            // .dds across materials now legitimately reports fewer uploads than it
+            // has texture entries. Only warn when slots actually ran out.
+            const std::size_t uniqueTextureCount = m_importedTextureSlotTable.residentCount();
+            if (m_importedTextureSlotTable.slotCount() >= m_importedTextureSlotTable.capacity() &&
+                uploadedTextureCount < uploadScene.textures.size()) {
+                VOX_LOGW("render") << "imported texture set truncated by bindless capacity: uploaded "
+                                   << uploadedTextureCount << " of " << uploadScene.textures.size();
+            } else if (acquiredTextureCount > 0u && (!incremental || logChunkTiming)) {
+                VOX_LOGI("render") << "imported textures: uploaded " << uploadedTextureCount
+                                   << ", shared " << (acquiredTextureCount - uploadedTextureCount)
+                                   << " (resident=" << uniqueTextureCount
+                                   << ", entries=" << uploadScene.textures.size() << ")";
             }
-        }
-
-        // The staging buffers and the pool are still being read by that submit,
-        // so they retire on its timeline value rather than here. A zero value
-        // (nothing was submitted) frees them immediately.
-        for (const BufferHandle stagingHandle : stagingBufferHandles) {
-            if (stagingHandle != kInvalidBufferHandle) {
-                scheduleBufferRelease(stagingHandle, textureUploadTimelineValue);
-            }
-        }
-        scheduleCommandPoolRelease(commandPool, textureUploadTimelineValue);
-        commandPool = VK_NULL_HANDLE;
-        if (textureUploadFailed) {
-            // Full teardown clears the slot table itself, so the guard must not
-            // also release into it.
-            textureSlotGuard.commit();
-            clearImportedSceneMeshes();
-            return false;
-        }
-        // uploadedTextureCount counts distinct slots, so a scene that reuses one
-        // .dds across materials now legitimately reports fewer uploads than it
-        // has texture entries. Only warn when slots actually ran out.
-        const std::size_t uniqueTextureCount = m_importedTextureSlotTable.residentCount();
-        if (m_importedTextureSlotTable.slotCount() >= m_importedTextureSlotTable.capacity() &&
-            uploadedTextureCount < uploadScene.textures.size()) {
-            VOX_LOGW("render") << "imported texture set truncated by bindless capacity: uploaded "
-                               << uploadedTextureCount << " of " << uploadScene.textures.size();
-        } else if (acquiredTextureCount > 0u) {
-            VOX_LOGI("render") << "imported textures: uploaded " << uploadedTextureCount
-                               << ", shared " << (acquiredTextureCount - uploadedTextureCount)
-                               << " (resident=" << uniqueTextureCount
-                               << ", entries=" << uploadScene.textures.size() << ")";
+            uploadReadyTimelineValue = std::max(uploadReadyTimelineValue, textureUploadTimelineValue);
+            textureBegin = textureEnd;
+            if (incremental) co_yield ImportedUploadStage::Textures;
         }
     } else if (!uploadScene.textures.empty()) {
         VOX_LOGW("render") << "imported textures unavailable because bindless texture sampling is not ready";
@@ -2151,12 +2166,15 @@ bool RendererBackend::uploadImportedSceneInternal(
     phaseTimer.restart();
 
     std::vector<ImportedMeshVertex> vertices;
-    std::vector<std::uint32_t> indices;
+    const auto& indices = uploadScene.packedIndices;
     std::vector<ImportedMeshDraw> draws;
     std::vector<ImportedWaterVertex> waterVertices;
     std::vector<std::uint32_t> waterIndices;
-    vertices.reserve(uploadScene.packedVertices.size());
-    indices.reserve(uploadScene.packedIndices.size());
+    const bool preparedVertices = preparedGeometry &&
+        preparedGeometry->vertices.size() == uploadScene.packedVertices.size() &&
+        preparedGeometry->shadowVertices.size() == uploadScene.packedVertices.size();
+    if (preparedVertices) vertices = std::move(preparedGeometry->vertices);
+    else vertices.reserve(uploadScene.packedVertices.size());
     draws.reserve(uploadScene.packedDraws.size());
     waterVertices.reserve(uploadScene.waterPatches.size() * 4u);
     waterIndices.reserve(uploadScene.waterPatches.size() * 6u);
@@ -2181,30 +2199,24 @@ bool RendererBackend::uploadImportedSceneInternal(
         chunkLights.push_back(light);
     }
 
-    // Packed-source -> GPU-vertex conversion, in parallel. This is pure
-    // per-vertex work -- an octahedral normal encode, an sRGB colour encode
-    // (three pow() calls), and the bindless-slot remaps -- and it was the
-    // single largest cost of applying a streamed chunk: measured with
-    // ODAI_DEBUG_CHUNK_TIMING on Skyrim's persistent cell (2.06M vertices),
-    // 85 ms of a 119 ms apply was this loop, run single-threaded on the
-    // render thread while the frame stalled. Plain std::thread rather than a
-    // job system on purpose: src/render/ has no job-system dependency, the
-    // fan-out is once per streamed cell, and every worker writes a disjoint
-    // range of a pre-sized vector, so there is nothing to synchronize but
-    // join().
+    // Worker-prepared streams need only device-slot remapping here. Streaming
+    // processes bounded vertex ranges without joining workers; the synchronous
+    // startup fallback retains parallel conversion for large unpacked scenes.
     core::Stopwatch subTimer;
     std::vector<std::uint32_t> lightingSlots(uploadScene.lightingMaterials.size(), 0xffffffffu);
     struct LightingSlotGuard {
         importer::ImportedMaterialSlots& pool;
         std::vector<std::uint32_t>& slots;
         bool committed = false;
-        ~LightingSlotGuard() { if (!committed) for (auto slot : slots) pool.release(slot); }
-    } lightingGuard{m_importedLightingSlots,lightingSlots};
+        const std::uint64_t& currentGeneration;
+        std::uint64_t generation;
+        ~LightingSlotGuard() { if (!committed && generation == currentGeneration) for (auto slot : slots) pool.release(slot); }
+    } lightingGuard{m_importedLightingSlots, lightingSlots, false, m_importedSceneGeneration, m_importedSceneGeneration};
     for (std::size_t i = 0; i < uploadScene.lightingMaterials.size(); ++i) {
         const auto& source = uploadScene.lightingMaterials[i];
         if (!source.valid) continue;
         const auto slot = m_importedLightingSlots.acquire();
-        if (slot == 0xffffffffu) { VOX_LOGE("render") << "NIF material residency exhausted"; return false; }
+        if (slot == 0xffffffffu) { VOX_LOGE("render") << "NIF material residency exhausted"; co_return false; }
         lightingSlots[i] = slot;
         auto& gpu = m_importedMaterialTable[slot];
         gpu = importer::makeImportedNifGpuMaterial(source, importedTextureSlots);
@@ -2213,8 +2225,21 @@ bool RendererBackend::uploadImportedSceneInternal(
         else gpu.textures[2] = 0xffffffffu;
     }
     m_importedMaterialTableDirtyFrames = kMaxFramesInFlight;
-    vertices.resize(uploadScene.packedVertices.size());
-    std::vector<ImportedShadowVertex> shadowVertices(uploadScene.packedVertices.size());
+    if (!preparedVertices) vertices.resize(uploadScene.packedVertices.size());
+    std::vector<ImportedShadowVertex> shadowVertices;
+    if (preparedVertices) shadowVertices = std::move(preparedGeometry->shadowVertices);
+    else shadowVertices.resize(uploadScene.packedVertices.size());
+    struct PreparedStorageReturn {
+        PreparedImportedSceneGeometry* prepared;
+        std::vector<ImportedMeshVertex>& vertices;
+        std::vector<ImportedShadowVertex>& shadows;
+        ~PreparedStorageReturn() {
+            if (prepared) {
+                prepared->vertices = std::move(vertices);
+                prepared->shadowVertices = std::move(shadows);
+            }
+        }
+    } storageReturn{preparedGeometry, vertices, shadowVertices};
     const float subResizeMs = subTimer.elapsedMs();
     subTimer.restart();
     {
@@ -2223,19 +2248,21 @@ bool RendererBackend::uploadImportedSceneInternal(
             for (std::size_t v = begin; v < end; ++v) {
                 const odai::importer::ImportedScenePackedVertex& srcVertex =
                     uploadScene.packedVertices[v];
-                ImportedMeshVertex dstVertex{};
-                std::memcpy(dstVertex.position, srcVertex.position, sizeof(dstVertex.position));
-                if (uploadScene.vertexEncodings.size() == vertexCount) {
-                    dstVertex.packedNormal = uploadScene.vertexEncodings[v].normal;
-                    dstVertex.packedColor = uploadScene.vertexEncodings[v].color;
-                } else {
-                    dstVertex.packedNormal =
-                        odai::importer::packImportedVertexNormal(srcVertex.normal);
-                    dstVertex.packedColor = odai::importer::packImportedVertexColor(
-                        srcVertex.color, srcVertex.colorAlpha);
+                auto& dstVertex = vertices[v];
+                if (!preparedVertices) {
+                    std::memcpy(dstVertex.position, srcVertex.position, sizeof(dstVertex.position));
+                    if (uploadScene.vertexEncodings.size() == vertexCount) {
+                        dstVertex.packedNormal = uploadScene.vertexEncodings[v].normal;
+                        dstVertex.packedColor = uploadScene.vertexEncodings[v].color;
+                    } else {
+                        dstVertex.packedNormal =
+                            odai::importer::packImportedVertexNormal(srcVertex.normal);
+                        dstVertex.packedColor = odai::importer::packImportedVertexColor(
+                            srcVertex.color, srcVertex.colorAlpha);
+                    }
+                    std::memcpy(dstVertex.uv, srcVertex.uv, sizeof(dstVertex.uv));
+                    dstVertex.flags = srcVertex.flags;
                 }
-                std::memcpy(dstVertex.uv, srcVertex.uv, sizeof(dstVertex.uv));
-                dstVertex.flags = srcVertex.flags;
                 if (srcVertex.textureIndex < importedTextureSlots.size()) {
                     dstVertex.textureIndex = importedTextureSlots[srcVertex.textureIndex];
                 } else {
@@ -2275,7 +2302,7 @@ bool RendererBackend::uploadImportedSceneInternal(
                     const auto material = uploadScene.packedLightingMaterialIndices[v];
                     if (material < lightingSlots.size()) dstVertex.lightingMaterialIndex = lightingSlots[material];
                 }
-                vertices[v] = dstVertex;
+
                 // The compact shadow stream is derived in the same pass: it is
                 // a strict projection of the vertex just built, and deriving it
                 // in a second 2M-iteration loop afterwards was measured inside
@@ -2302,7 +2329,13 @@ bool RendererBackend::uploadImportedSceneInternal(
             {std::size_t{8},
              std::max<std::size_t>(std::thread::hardware_concurrency(), 2u) - 1u,
              vertexCount / (kParallelConvertThreshold / 2u)});
-        if (vertexCount >= kParallelConvertThreshold && workerCount >= 2u) {
+        if (incremental) {
+            constexpr std::size_t kVerticesPerSlice = 2048;
+            for (std::size_t begin = 0; begin < vertexCount; begin += kVerticesPerSlice) {
+                convertRange(begin, std::min(vertexCount, begin + kVerticesPerSlice));
+                co_yield ImportedUploadStage::Vertices;
+            }
+        } else if (vertexCount >= kParallelConvertThreshold && workerCount >= 2u) {
             std::vector<std::thread> workers;
             workers.reserve(workerCount);
             const std::size_t stride = (vertexCount + workerCount - 1u) / workerCount;
@@ -2322,7 +2355,6 @@ bool RendererBackend::uploadImportedSceneInternal(
     }
     const float subConvertMs = subTimer.elapsedMs();
     subTimer.restart();
-    indices.assign(uploadScene.packedIndices.begin(), uploadScene.packedIndices.end());
     const bool importedSceneIsInterior =
         odai::importer::importedSceneSourceTagIsInterior(uploadScene.sourceTag);
     const std::uint32_t sourceTerrainDrawCount = importedSceneIsInterior
@@ -2385,6 +2417,7 @@ bool RendererBackend::uploadImportedSceneInternal(
                                 std::uint8_t alphaThreshold,
                                 std::uint32_t rigidAnimationIndex,
                                 const float (&drawCenter)[3],
+                                const ImportedDrawBounds& shapeBounds,
                                 float vegetationHeight,
                                 std::uint16_t vegetationGroup,
                                 std::uint8_t vegetationLod,
@@ -2399,7 +2432,10 @@ bool RendererBackend::uploadImportedSceneInternal(
             // Blendedness joins the merge key: an opaque run and a blended run
             // are recorded through different pipelines, so they can never be
             // folded into one vkCmdDrawIndexed even when their index ranges abut.
-            if (lastMergedDrawWasTerrain == terrainDraw &&
+            // Static shapes must survive until per-view culling. Indirect batching
+            // still merges adjacent surviving ranges after visibility is known.
+            if ((terrainDraw || rigidAnimationIndex != 0xffffffffu) &&
+                lastMergedDrawWasTerrain == terrainDraw &&
                 previous.blended == blendedDraw &&
                 previous.blendMode == blendMode &&
                 previous.twoSided == twoSidedDraw &&
@@ -2437,6 +2473,9 @@ bool RendererBackend::uploadImportedSceneInternal(
         draw.center[0] = drawCenter[0];
         draw.center[1] = drawCenter[1];
         draw.center[2] = drawCenter[2];
+        draw.boundsValid = shapeBounds.valid;
+        std::memcpy(draw.boundsMin, shapeBounds.min, sizeof(draw.boundsMin));
+        std::memcpy(draw.boundsMax, shapeBounds.max, sizeof(draw.boundsMax));
         draw.vegetationHeight = vegetationHeight;
         draw.vegetationGroup = vegetationGroup;
         draw.vegetationLod = vegetationLod;
@@ -2539,6 +2578,7 @@ bool RendererBackend::uploadImportedSceneInternal(
         outHeight = boundsMax[1] - boundsMin[1];
     };
     for (std::uint32_t drawIndex = 0; drawIndex < uploadScene.packedDraws.size(); ++drawIndex) {
+        if (incremental && drawIndex % 32u == 0u) co_yield ImportedUploadStage::Draws;
         const odai::importer::ImportedScenePackedDraw& srcDraw = uploadScene.packedDraws[drawIndex];
         if (srcDraw.indexCount == 0) {
             continue;
@@ -2559,6 +2599,10 @@ bool RendererBackend::uploadImportedSceneInternal(
         if (blendedDraw || vegetationDraw || distantLodTessellation) {
             packedDrawCenter(srcDraw, drawCenter, vegetationHeight);
         }
+        const ImportedDrawBounds shapeBounds = preparedGeometry &&
+            preparedGeometry->drawBounds.size() == uploadScene.packedDraws.size()
+            ? preparedGeometry->drawBounds[drawIndex]
+            : computeImportedShapeBounds(uploadScene, srcDraw);
         appendMergedDraw(
             srcDraw.firstIndex,
             srcDraw.indexCount,
@@ -2569,6 +2613,7 @@ bool RendererBackend::uploadImportedSceneInternal(
             srcDraw.alphaThreshold,
             srcDraw.rigidAnimationIndex,
             drawCenter,
+            shapeBounds,
             vegetationHeight,
             vegetationGroup,
             vegetationLod,
@@ -2635,7 +2680,7 @@ bool RendererBackend::uploadImportedSceneInternal(
     // Treat only a scene with neither indexed geometry nor water as empty.
     if ((vertices.empty() || indices.empty()) && waterVertices.empty()) {
         VOX_LOGW("render") << "imported scene upload skipped because it produced no renderable geometry";
-        return true;
+        co_return true;
     }
 
     auto uploadDeviceLocalBuffer = [&](
@@ -2770,7 +2815,7 @@ bool RendererBackend::uploadImportedSceneInternal(
     const std::uint64_t chunkVertexCount = vertices.size();
     const std::uint64_t chunkIndexCount = indices.size();
     if (!ensureImportedArenaCapacity(chunkVertexCount, chunkIndexCount)) {
-        return false;
+        co_return false;
     }
     std::uint64_t firstVertex = m_importedVertexArena.allocate(chunkVertexCount, 1);
     if (firstVertex == GpuArenaAllocator::kInvalidOffset && chunkVertexCount > 0) {
@@ -2781,14 +2826,16 @@ bool RendererBackend::uploadImportedSceneInternal(
         // here, which is what this used to do, produced an offset the buffer did
         // not actually reach.
         if (!ensureImportedArenaCapacity(chunkVertexCount, 0, /*pastCapacity=*/true)) {
-            return false;
+            co_return false;
         }
         firstVertex = m_importedVertexArena.allocate(chunkVertexCount, 1);
     }
     std::uint64_t firstIndexSlot = m_importedIndexArena.allocate(chunkIndexCount, 1);
     if (firstIndexSlot == GpuArenaAllocator::kInvalidOffset && chunkIndexCount > 0) {
         if (!ensureImportedArenaCapacity(0, chunkIndexCount, /*pastCapacity=*/true)) {
-            return false;
+            if (firstVertex != GpuArenaAllocator::kInvalidOffset)
+                m_importedVertexArena.free(firstVertex, chunkVertexCount);
+            co_return false;
         }
         firstIndexSlot = m_importedIndexArena.allocate(chunkIndexCount, 1);
     }
@@ -2796,7 +2843,11 @@ bool RendererBackend::uploadImportedSceneInternal(
         (chunkIndexCount > 0 && firstIndexSlot == GpuArenaAllocator::kInvalidOffset)) {
         VOX_LOGE("render") << "imported geometry arena could not satisfy scene of "
                            << chunkVertexCount << " vertices / " << chunkIndexCount << " indices";
-        return false;
+        if (firstVertex != GpuArenaAllocator::kInvalidOffset)
+            m_importedVertexArena.free(firstVertex, chunkVertexCount);
+        if (firstIndexSlot != GpuArenaAllocator::kInvalidOffset)
+            m_importedIndexArena.free(firstIndexSlot, chunkIndexCount);
+        co_return false;
     }
     if (chunkVertexCount == 0) {
         firstVertex = 0;
@@ -2805,29 +2856,55 @@ bool RendererBackend::uploadImportedSceneInternal(
         firstIndexSlot = 0;
     }
 
-    const bool geometryUploaded =
-        uploadIntoBufferRange(
-            m_importedVertexBufferHandle,
-            static_cast<VkDeviceSize>(firstVertex * sizeof(ImportedMeshVertex)),
-            vertices.data(),
-            static_cast<VkDeviceSize>(vertices.size() * sizeof(ImportedMeshVertex)),
-            "imported scene vertex") &&
-        uploadIntoBufferRange(
-            m_importedShadowVertexBufferHandle,
-            static_cast<VkDeviceSize>(firstVertex * sizeof(ImportedShadowVertex)),
-            shadowVertices.data(),
-            static_cast<VkDeviceSize>(shadowVertices.size() * sizeof(ImportedShadowVertex)),
-            "imported scene shadow vertex") &&
-        uploadIntoBufferRange(
-            m_importedIndexBufferHandle,
-            static_cast<VkDeviceSize>(firstIndexSlot * sizeof(std::uint32_t)),
-            indices.data(),
-            static_cast<VkDeviceSize>(indices.size() * sizeof(std::uint32_t)),
-            "imported scene index");
-    if (!geometryUploaded) {
-        m_importedVertexArena.free(firstVertex, chunkVertexCount);
-        m_importedIndexArena.free(firstIndexSlot, chunkIndexCount);
-        return false;
+    struct ArenaGuard {
+        GpuArenaAllocator& vertices;
+        GpuArenaAllocator& indices;
+        std::uint64_t firstVertex, vertexCount, firstIndex, indexCount;
+        bool committed = false;
+        const std::uint64_t& currentGeneration;
+        std::uint64_t generation;
+        ~ArenaGuard() {
+            if (!committed && generation == currentGeneration) {
+                vertices.free(firstVertex, vertexCount);
+                indices.free(firstIndex, indexCount);
+            }
+        }
+    } arenaGuard{m_importedVertexArena, m_importedIndexArena,
+                 firstVertex, chunkVertexCount, firstIndexSlot, chunkIndexCount, false,
+                 m_importedSceneGeneration, m_importedSceneGeneration};
+    struct GeometrySource { const void* data; VkDeviceSize size, offset; };
+    const GeometrySource sources[] = {
+        {vertices.data(), vertices.size() * sizeof(ImportedMeshVertex), firstVertex * sizeof(ImportedMeshVertex)},
+        {shadowVertices.data(), shadowVertices.size() * sizeof(ImportedShadowVertex), firstVertex * sizeof(ImportedShadowVertex)},
+        {indices.data(), indices.size() * sizeof(std::uint32_t), firstIndexSlot * sizeof(std::uint32_t)}
+    };
+    for (unsigned stream = 0; stream < 3; ++stream) {
+        const auto& source = sources[stream];
+        for (VkDeviceSize offset = 0; offset < source.size;) {
+            const auto bytes = incremental ? std::min<VkDeviceSize>(256u * 1024u, source.size - offset)
+                                           : source.size - offset;
+            // Arenas may grow while suspended. Resolve the current destination
+            // each time; growth copies all reserved ranges on the same queue.
+            const BufferHandle destination = stream == 0 ? m_importedVertexBufferHandle :
+                stream == 1 ? m_importedShadowVertexBufferHandle : m_importedIndexBufferHandle;
+            if (!uploadIntoBufferRange(destination, source.offset + offset,
+                    static_cast<const std::byte*>(source.data) + offset, bytes, "imported scene slice"))
+                co_return false;
+            uploadReadyTimelineValue = std::max(uploadReadyTimelineValue, m_pendingTransferTimelineValue);
+            offset += bytes;
+            if (incremental) co_yield ImportedUploadStage::Geometry;
+        }
+    }
+    if (incremental) {
+        const auto readyValue = uploadReadyTimelineValue;
+        for (;;) {
+            std::uint64_t completed = 0;
+            if (vkGetSemaphoreCounterValue(m_device, m_renderTimelineSemaphore, &completed) != VK_SUCCESS)
+                co_return false;
+            if (completed >= readyValue) break;
+            co_yield ImportedUploadStage::AwaitGpu;
+        }
+        co_yield ImportedUploadStage::Publish;
     }
 
     // m_importedIndexCount / terrain / static counts are derived from the live
@@ -2871,6 +2948,7 @@ bool RendererBackend::uploadImportedSceneInternal(
     }
     lightingGuard.committed = true;
     textureSlotGuard.commit();
+    arenaGuard.committed = true;
     chunk.lights = std::move(chunkLights);
     chunk.particleEmitters = uploadScene.particleEmitters;
     for(auto& emitter:chunk.particleEmitters) if(emitter.effect==odai::importer::ImportedParticleEffect::Mist)
@@ -2898,7 +2976,7 @@ bool RendererBackend::uploadImportedSceneInternal(
         draw.vertexOffset = static_cast<std::int32_t>(firstVertex);
         chunk.draws.push_back(draw);
     }
-    chunk.readyTimelineValue = m_pendingTransferTimelineValue;
+    chunk.readyTimelineValue = std::max(uploadReadyTimelineValue, m_pendingTransferTimelineValue);
     chunk.pageRanges = std::move(pageDrawRanges);
     // Reuse a slot an evicted chunk left behind, or append if there is none.
     // Indices stay valid for the lifetime of a live chunk either way -- a caller
@@ -2930,7 +3008,7 @@ bool RendererBackend::uploadImportedSceneInternal(
         // As above: the teardown owns the slot table from here.
         textureSlotGuard.commit();
         clearImportedSceneMeshes();
-        return false;
+        co_return false;
     }
     if (vertexBuffer != VK_NULL_HANDLE) {
         setObjectName(VK_OBJECT_TYPE_BUFFER, vkHandleToUint64(vertexBuffer), "mesh.importedScene.vertex");
@@ -2988,71 +3066,25 @@ bool RendererBackend::uploadImportedSceneInternal(
             }
         }
     }
-    const std::span<const odai::importer::ImportedScenePackedDraw> allDraws(uploadScene.packedDraws);
-    const std::span<const odai::importer::ImportedScenePackedDraw> terrainDraws =
-        allDraws.first(std::min<std::size_t>(sourceTerrainDrawCount, allDraws.size()));
-    const std::span<const odai::importer::ImportedScenePackedDraw> staticDraws =
-        allDraws.subspan(std::min<std::size_t>(sourceTerrainDrawCount, allDraws.size()));
-    const ImportedDrawBounds terrainBounds =
-        computeImportedDrawBounds(uploadScene.packedVertices, uploadScene.packedIndices, terrainDraws);
-    const ImportedDrawBounds staticBounds =
-        computeImportedDrawBounds(uploadScene.packedVertices, uploadScene.packedIndices, staticDraws);
+    const std::span<const importer::ImportedScenePackedDraw> allDraws(uploadScene.packedDraws);
+    const auto terrainDraws = allDraws.first(std::min<std::size_t>(sourceTerrainDrawCount, allDraws.size()));
+    const auto staticDraws = allDraws.subspan(terrainDraws.size());
+    std::optional<PreparedImportedSceneGeometry> fallbackGeometry;
+    if (!preparedGeometry) {
+        fallbackGeometry = prepareImportedSceneGeometry(uploadScene, importedSceneIsInterior,
+            importedSceneIsInterior || m_importedExteriorLighting.worldSpaceGi, false);
+        preparedGeometry = &*fallbackGeometry;
+    }
+    const ImportedDrawBounds terrainBounds = preparedGeometry->terrainBounds;
+    const ImportedDrawBounds staticBounds = preparedGeometry->staticBounds;
     if (!appendChunk) {
         m_importedGiTriangles.clear();
         m_importedGiTriangleCount = 0;
         ++m_voxelGiWorldVersion;
     }
     if (importedSceneIsInterior || m_importedExteriorLighting.worldSpaceGi) {
-        std::vector<ImportedGiTriangle> triangles;
-        // Bounded by the resident imported geometry; eviction removes these
-        // triangles alongside its GPU draw ranges. Never silently truncate walls.
-        const std::size_t kImportedGiTriangleLimit =
-            uploadScene.packedIndices.size() / 3u;
-        triangles.reserve(
-            std::min<std::size_t>(uploadScene.packedIndices.size() / 3u, kImportedGiTriangleLimit));
-        for (const odai::importer::ImportedScenePackedDraw& draw : allDraws) {
-            const std::size_t indexEnd =
-                static_cast<std::size_t>(draw.firstIndex) + static_cast<std::size_t>(draw.indexCount);
-            if (draw.indexCount < 3u || indexEnd > uploadScene.packedIndices.size()) {
-                continue;
-            }
-            for (std::size_t indexOffset = draw.firstIndex; indexOffset + 2u < indexEnd; indexOffset += 3u) {
-                const std::uint32_t i0 = uploadScene.packedIndices[indexOffset + 0u];
-                const std::uint32_t i1 = uploadScene.packedIndices[indexOffset + 1u];
-                const std::uint32_t i2 = uploadScene.packedIndices[indexOffset + 2u];
-                if (i0 >= uploadScene.packedVertices.size() ||
-                    i1 >= uploadScene.packedVertices.size() ||
-                    i2 >= uploadScene.packedVertices.size()) {
-                    continue;
-                }
-
-                const odai::importer::ImportedScenePackedVertex& v0 = uploadScene.packedVertices[i0];
-                const odai::importer::ImportedScenePackedVertex& v1 = uploadScene.packedVertices[i1];
-                const odai::importer::ImportedScenePackedVertex& v2 = uploadScene.packedVertices[i2];
-                if (triangles.size() >= kImportedGiTriangleLimit) break;
-                // Transparent effects must not become opaque GI blockers.
-                if ((v0.flags & (odai::importer::kImportedSceneMaterialFlagAlphaBlend |
-                                 odai::importer::kImportedSceneMaterialFlagAlphaTest)) != 0u) continue;
-                ImportedGiTriangle triangle{};
-                triangle.chunkIndex = m_lastImportedChunkIndex;
-                std::memcpy(triangle.p0, v0.position, sizeof(triangle.p0));
-                std::memcpy(triangle.p1, v1.position, sizeof(triangle.p1));
-                std::memcpy(triangle.p2, v2.position, sizeof(triangle.p2));
-                const std::array<float, 3> c0 = sampleImportedGiAlbedo(uploadScene.textures, v0);
-                const std::array<float, 3> c1 = sampleImportedGiAlbedo(uploadScene.textures, v1);
-                const std::array<float, 3> c2 = sampleImportedGiAlbedo(uploadScene.textures, v2);
-                triangle.albedo[0] = (c0[0] + c1[0] + c2[0]) * (1.0f / 3.0f);
-                triangle.albedo[1] = (c0[1] + c1[1] + c2[1]) * (1.0f / 3.0f);
-                triangle.albedo[2] = (c0[2] + c1[2] + c2[2]) * (1.0f / 3.0f);
-                triangles.push_back(triangle);
-                if (triangles.size() >= kImportedGiTriangleLimit) {
-                    break;
-                }
-            }
-            if (triangles.size() >= kImportedGiTriangleLimit) {
-                break;
-            }
-        }
+        auto triangles = std::move(preparedGeometry->triangles);
+        for (auto& triangle : triangles) triangle.chunkIndex = m_lastImportedChunkIndex;
         if (!triangles.empty()) {
             m_importedGiTriangleCount += triangles.size();
             m_importedGiTriangles.push_back(
@@ -3235,7 +3267,8 @@ bool RendererBackend::uploadImportedSceneInternal(
     if (logChunkTiming) {
         VOX_LOGI("render") << "chunk RT preparation ms=" << rtPreparationTimer.elapsedMs();
     }
-    return true;
+    if (incremental) rebuildImportedWaterBuffers();
+    co_return true;
 }
 
 

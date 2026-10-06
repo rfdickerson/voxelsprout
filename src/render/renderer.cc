@@ -28,11 +28,20 @@ bool Renderer::reserveImportedSceneGeometry(
     return m_backend->reserveImportedSceneGeometry(vertexCapacity, indexCapacity);
 }
 
-std::size_t Renderer::addImportedSceneChunk(const odai::importer::ImportedScene& scene) {
-    const std::size_t chunkIndex = m_backend->addImportedSceneChunk(scene);
+std::size_t Renderer::addImportedSceneChunk(const odai::importer::ImportedScene& scene,
+    std::span<const std::string> preparedTextureKeys, PreparedImportedSceneGeometry* preparedGeometry) {
+    const std::size_t chunkIndex = m_backend->addImportedSceneChunk(scene, preparedTextureKeys, preparedGeometry);
     return chunkIndex == RendererBackend::kInvalidImportedChunkIndex
         ? kInvalidImportedChunkIndex
         : chunkIndex;
+}
+
+ImportedSceneUpload Renderer::beginImportedSceneChunk(const importer::ImportedScene& scene,
+    std::span<const std::string> keys, PreparedImportedSceneGeometry* geometry) {
+    return m_backend->beginImportedSceneChunk(scene, keys, geometry);
+}
+ImportedUploadProgress Renderer::advanceImportedSceneChunk(ImportedSceneUpload& upload) {
+    return m_backend->advanceImportedSceneChunk(upload);
 }
 
 void Renderer::removeImportedSceneChunk(std::size_t chunkIndex) {
@@ -70,9 +79,12 @@ bool Renderer::uploadSkinnedMeshTemplate(std::uint32_t instanceIndex, const Impo
 }
 
 std::vector<std::uint32_t> Renderer::uploadSkinnedActorTextures(
-    std::uint32_t instanceIndex, const std::vector<odai::importer::ImportedSceneTexture>& textures
+    std::uint32_t instanceIndex, const std::vector<odai::importer::ImportedSceneTexture>& textures,
+    std::span<const std::string> preparedKeys,
+    std::size_t maxNewTextureBytes, std::size_t* nextTexture, std::size_t maxTextures
 ) {
-    return m_backend->uploadSkinnedActorTextures(instanceIndex, textures);
+    return m_backend->uploadSkinnedActorTextures(
+        instanceIndex, textures, preparedKeys, maxNewTextureBytes, nextTexture, maxTextures);
 }
 
 void Renderer::setSkinnedActorVisible(std::uint32_t instanceIndex, bool visible) {
@@ -257,6 +269,10 @@ std::uint64_t Renderer::benchmarkGpuSampleSerial() const { return m_backend->ben
 std::uint64_t Renderer::benchmarkGpuSubmissionId() const { return m_backend->benchmarkGpuSubmissionId(); }
 GpuPassTimings Renderer::benchmarkGpuPassTimings() const { return m_backend->benchmarkGpuPassTimings(); }
 bool Renderer::importedGiPreparationReady() const { return m_backend->importedGiPreparationReady(); }
+std::uint64_t Renderer::benchmarkGiOccupancyPreparationCount() const {
+    return m_backend->benchmarkGiOccupancyPreparationCount();
+}
+
 float Renderer::benchmarkGiOccupancyPublishMs() const { return m_backend->benchmarkGiOccupancyPublishMs(); }
 float Renderer::benchmarkGpuFrameMs() const { return m_backend->benchmarkGpuFrameMs(); }
 std::uint32_t Renderer::benchmarkDrawCalls() const { return m_backend->benchmarkDrawCalls(); }

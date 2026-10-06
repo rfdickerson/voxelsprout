@@ -1,6 +1,7 @@
 #pragma once
 
 #include "import/bethesda/world_map_cache.h"
+#include "core/publication_budget.h"
 
 // Streams Fallout exterior cells in and out around the player.
 //
@@ -263,7 +264,8 @@ public:
     // Once per frame. Starts loads for cells coming into range, applies whatever
     // finished, and evicts what has left. World units, Fallout space (Z-up, so
     // the grid's second axis is world Y).
-    void update(render::Renderer& renderer, const float position[3], const float velocity[3]);
+    void update(render::Renderer& renderer, const float position[3], const float velocity[3],
+                core::PublicationBudget* publicationBudget = nullptr);
 
     // Called on the main thread as cells become resident and are evicted, so a
     // consumer (collision, navigation) can mirror the resident set without the
@@ -510,7 +512,7 @@ public:
 private:
     struct Pending;
 
-    void applyCompletedLoads(render::Renderer& renderer);
+    void applyCompletedLoads(render::Renderer& renderer, core::PublicationBudget* publicationBudget);
 
     // Rewrites regionNamesByFormId for the plugins that store RDMP as a
     // localized string ID rather than as text (Skyrim; see strings_table.h).

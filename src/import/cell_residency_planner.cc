@@ -162,6 +162,20 @@ void CellResidencyPlanner::markLoadStarted(const CellCoord& cell) {
     ++m_stats.loadsStarted;
 }
 
+bool CellResidencyPlanner::canPublish(const CellCoord& cell) const {
+    const auto it = m_cells.find(cell);
+    return it != m_cells.end() && it->second == CellState::Loading &&
+        (isPinned(cell) || chebyshevDistance(cell, m_centerCell) <= m_config.unloadRadius);
+}
+
+void CellResidencyPlanner::discardLoad(const CellCoord& cell) {
+    const auto it = m_cells.find(cell);
+    if (it != m_cells.end() && it->second == CellState::Loading) {
+        m_cells.erase(it);
+        ++m_stats.wastedLoads;
+    }
+}
+
 bool CellResidencyPlanner::markLoadFinished(const CellCoord& cell) {
     const auto existing = m_cells.find(cell);
     if (existing == m_cells.end() || existing->second != CellState::Loading) {

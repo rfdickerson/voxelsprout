@@ -438,6 +438,39 @@ void testCompletionUsesCurrentPlayerCell() {
     CHECK(std::abs(planner.cellsToLoad().front().x - 20) <= config.loadRadius);
 }
 
+void testPublicationStaysLoadingUntilActivation() {
+    CellResidencyPlanner planner;
+    auto config = testConfig();
+    config.maxLoadsInFlight = 1;
+    planner.setConfig(config);
+    const auto origin = atCell(0, 0);
+    planner.update(origin.data(), kStill.data());
+    const auto cell = planner.cellsToLoad().front();
+    planner.markLoadStarted(cell);
+    for (int frame = 0; frame < 10; ++frame) {
+        CHECK(planner.canPublish(cell));
+        CHECK(!planner.isResident(cell));
+        planner.update(origin.data(), kStill.data());
+        CHECK(planner.cellsToLoad().empty());
+        CHECK(planner.stats().loadingCount == 1);
+    }
+    CHECK(planner.markLoadFinished(cell));
+    CHECK(planner.isResident(cell));
+    CHECK(!planner.canPublish(cell));
+    planner.discardLoad(cell); // cancellation cannot evict an activated cell
+    CHECK(planner.isResident(cell));
+    planner.reset();
+    planner.markLoadStarted(cell);
+    const auto destination = atCell(20, 0);
+    planner.update(destination.data(), kStill.data());
+    CHECK(!planner.canPublish(cell));
+    planner.discardLoad(cell);
+    CHECK(!planner.isTracked(cell));
+    CHECK(planner.stats().wastedLoads == 1);
+    planner.discardLoad(cell);
+    CHECK(planner.stats().wastedLoads == 1);
+}
+
 // A wild velocity spike must not aim the budget at cells the player will never
 // reach.
 void testLeadDistanceIsClamped() {
@@ -479,6 +512,7 @@ int main() {
     testCellAtHandlesNegativeCoordinates();
     testCompletionUsesCurrentPlayerCell();
     testLeadDistanceIsClamped();
+    testPublicationStaysLoadingUntilActivation();
 
     if (g_failures != 0) {
         std::cerr << g_failures << " check(s) failed\n";

@@ -2,6 +2,9 @@
 #include "bethesda/session_text.h"
 
 #include "core/hash.h"
+#include "core/frame_profiler.h"
+#include "core/log.h"
+#include <cstdlib>
 
 #include <algorithm>
 #include <bit>
@@ -2292,12 +2295,24 @@ void BethesdaSession::clearLoadedLocations() {
 
 void BethesdaSession::simulateTick(
     std::uint64_t tick, double stepSeconds, BethesdaSessionStep& result) {
+    const bool diagnostics = std::getenv("ODAI_STREAMING_DIAGNOSTICS") != nullptr;
+    core::Stopwatch timer;
     const float fixedDelta = static_cast<float>(stepSeconds);
     advanceLivingWorld(stepSeconds, result);
+    const float livingMs = timer.elapsedMs();
     queueCombatActions();
+    const float combatMs = timer.elapsedMs();
     advanceActorAnimations(fixedDelta, result);
+    const float animationMs = timer.elapsedMs();
     queuePhysicsTransforms(fixedDelta);
+    const float physicsMs = timer.elapsedMs();
     advanceScriptsAndApplyCommands(tick, stepSeconds, result);
+    const float totalMs = timer.elapsedMs();
+    if (diagnostics && totalMs > 3.0f)
+        VOX_LOGI("performance") << "session tick=" << tick << " living=" << livingMs
+            << " combat=" << combatMs - livingMs << " animation=" << animationMs - combatMs
+            << " physics=" << physicsMs - animationMs << " scripts=" << totalMs - physicsMs;
+
 }
 
 void BethesdaSession::advanceLivingWorld(double stepSeconds, BethesdaSessionStep& result) {

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SOURCE = Path(__file__).resolve().parents[1] / 'scripts/iridius_bench.py'
 spec = importlib.util.spec_from_file_location('iridius_bench', SOURCE)
@@ -16,6 +17,137 @@ spec.loader.exec_module(bench)
 
 
 class PerformanceReporterTests(unittest.TestCase):
+    def test_activation_extension_is_versioned_and_preserves_costs(self):
+        self.assertIsNone(bench.summarize_activation([{'frame': '1'}]))
+        row = dict.fromkeys(bench.ACTIVATION_METRICS, '0')
+        row.update(frame='2', activation_version='1', schedule_resolve_ms='4',
+                   streamer_callbacks_ms='6', schedule_reservation_checks='12000')
+        report = bench.summarize_activation([row])
+        self.assertEqual(report['metrics']['schedule_resolve_ms']['max'], 4)
+        self.assertEqual(report['outliers'][0]['schedule_reservation_checks'], '12000')
+        for invalid in [dict(row, activation_version=''), dict(row, activation_version='2'),
+                        dict(row, schedule_gather_ms=''), dict(row, schedule_resolve_ms='nan'),
+                        dict(row, schedule_resolve_ms='-1'),
+                        dict(row, schedule_candidate_checks='1.5')]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                bench.summarize_activation([row, invalid])
+
+    def test_publication_extension_preserves_oversized_work_and_missing_data(self):
+        self.assertIsNone(bench.summarize_publication([{'frame': '1'}]))
+        row = dict.fromkeys(bench.PUBLICATION_METRICS, '0')
+        row.update(frame='1', publication_version='1', publication_allowance_ms='1',
+                   publication_slice_limit_ms='0.25', publication_consumed_ms='3',
+                   publication_largest_slice_ms='3', publication_largest_stage='cell',
+                   publication_slices='1', publication_slice_overruns='1')
+        report = bench.summarize_publication([row])
+        self.assertFalse(report['complete_coverage'])
+        self.assertEqual(report['allowance_exceeded_frames'], 1)
+        self.assertEqual(report['metrics']['publication_consumed_ms']['max'], 3)
+        for stage in bench.PUBLICATION_STAGES:
+            attributed = bench.summarize_publication([dict(row, publication_largest_stage=stage)])
+            self.assertEqual(attributed['outliers'][0]['publication_largest_stage'], stage)
+        for invalid in [dict(row, publication_version=''),
+                        dict(row, publication_largest_stage='unknown'),
+                        dict(row, publication_consumed_ms=''),
+                        dict(row, publication_consumed_ms='nan'),
+                        dict(row, publication_consumed_ms='-1')]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                bench.summarize_publication([row, invalid])
+
+    def test_power_configuration_records_policy_and_ac(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                'firmware/acpi/platform_profile': 'balanced\n',
+                'devices/system/cpu/cpufreq/policy0/scaling_governor': 'powersave\n',
+                'devices/system/cpu/cpufreq/policy0/energy_performance_preference': 'balance_performance\n',
+                'class/power_supply/ADP0/type': 'Mains\n',
+                'class/power_supply/ADP0/online': '1\n',
+                'class/power_supply/BAT0/type': 'Battery\n',
+            }
+            for name, value in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(value)
+            policy = bench.power_configuration(root)
+            self.assertEqual(policy['platform_profile'], 'balanced')
+            self.assertEqual(policy['mains_online'], {'ADP0': '1'})
+            self.assertEqual(policy['cpu_policies']['policy0'], {
+                'governor': 'powersave', 'energy_performance_preference': 'balance_performance'})
+
+    def test_unavailable_power_configuration_is_explicit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(bench.power_configuration(Path(tmp)), {
+                'platform_profile': None, 'cpu_policies': {}, 'mains_online': {}})
+
+    def test_power_policy_and_ac_changes_invalidate_budget(self):
+        log = ('selected GPU: synthetic\n'
+               'window: logical 768x432, framebuffer 768x432\n'
+               'swapchain ready: images=3, extent=768x432, presentMode=MAILBOX\n')
+        policy = {'platform_profile': 'balanced', 'cpu_policies': {}, 'mains_online': {'ADP0': '1'}}
+        host = bench.hardware(log, power_policy=policy)
+        for changed in [dict(policy, platform_profile='performance'),
+                        dict(policy, mains_online={'ADP0': '0'}),
+                        dict(policy, cpu_policies={'policy0': {
+                            'governor': 'performance', 'energy_performance_preference': 'performance'}})]:
+            with self.subTest(policy=changed), self.assertRaisesRegex(ValueError, 'uncalibrated hardware'):
+                bench.validate_budget({'hardware': bench.hardware(log, power_policy=changed)},
+                                      {'hardware': host})
+
+    def test_run_rejects_power_policy_transition(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(bench, 'power_configuration', side_effect=[
+                    {'platform_profile': 'balanced'}, {'platform_profile': 'performance'}]), \
+                    mock.patch.object(bench.subprocess, 'Popen', return_value=mock.Mock(pid=123)), \
+                    mock.patch.object(bench.os, 'wait4', return_value=(123, 0, mock.Mock())):
+                with self.assertRaisesRegex(ValueError, 'power policy changed during benchmark'):
+                    bench.run_once(root / 'odai', root, root / 'run')
+            self.assertTrue((root / 'run/runtime.log').is_file())
+            self.assertFalse((root / 'run/run.json').exists())
+
+    def test_render_quality_is_explicit(self):
+        env = bench.environment(Path('/tmp/frames.csv'), render_scale=0.7, reflection_divisor=4)
+        self.assertEqual(env['ODAI_RENDER_SCALE'], '0.7')
+        self.assertEqual(env['ODAI_WATER_REFLECTION_DIVISOR'], '4')
+        self.assertEqual(env['ODAI_WINDOW_SIZE'], bench.EXTENT)
+        for scale in [float('nan'), 0.2, 1.1]:
+            with self.assertRaises(ValueError):
+                bench.environment(Path('/tmp/frames.csv'), render_scale=scale)
+
+    def test_quality_changes_require_recalibration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'budget.json'
+            path.write_text(json.dumps({'route_sha256': 'same', 'resource_mode': 'streaming'}))
+            result = {'route_sha256': 'same', 'resource_mode': 'streaming',
+                      'render_quality': {'render_scale': 0.6, 'reflection_divisor': 4}}
+            with self.assertRaisesRegex(ValueError, 'render quality changed'):
+                bench.report_verdict(result, path)
+
+    def test_native_quality_preset_identity(self):
+        env = bench.environment(Path('/tmp/frames.csv'), quality='balanced')
+        self.assertEqual(env['ODAI_QUALITY'], 'balanced')
+        self.assertEqual(env['ODAI_WATER_REFLECTION_DIVISOR'], '4')
+        self.assertEqual(env['ODAI_RENDER_SCALE'], '1')
+        with self.assertRaises(ValueError):
+            bench.environment(Path('/tmp/frames.csv'), quality='unknown')
+        log = 'render-quality: preset=balanced ODAI_GI=off ODAI_TAA=1\n'
+        self.assertEqual(bench.runtime_quality_settings(log, 'balanced')['ODAI_GI'], 'off')
+        with self.assertRaisesRegex(ValueError, 'did not apply'):
+            bench.runtime_quality_settings(log, 'high')
+        with self.assertRaisesRegex(ValueError, 'did not apply'):
+            bench.runtime_quality_settings('', 'balanced')
+
+    def test_lighting_changes_require_recalibration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'budget.json'
+            quality = {'render_scale': 1, 'reflection_divisor': 4,
+                       'preset_settings': {'preset': 'balanced', 'ODAI_GI': 'off'}}
+            path.write_text(json.dumps({'route_sha256': 'same', 'render_quality': quality}))
+            changed = dict(quality, preset_settings={'preset': 'balanced', 'ODAI_GI': 'on'})
+            with self.assertRaisesRegex(ValueError, 'render quality changed'):
+                bench.report_verdict({'route_sha256': 'same', 'render_quality': changed}, path)
+
     def timing_rows(self):
         rows = []
         for frame in range(6):
@@ -47,6 +179,16 @@ class PerformanceReporterTests(unittest.TestCase):
             env = bench.environment(Path('/tmp/frames.csv'), reflection_material_culling=enabled)
             self.assertEqual(env['ODAI_REFLECTION_MATERIAL_CULLING'], '1' if enabled else '0')
         self.assertNotIn('ODAI_REFLECTION_MATERIAL_CULLING', bench.environment(Path('/tmp/frames.csv')))
+
+    def test_120hz_jitter_limit_is_three_ms(self):
+        intervals = {'median': 6, 'p95': 8, 'p99': 9, 'max': 10, 'long_frames': 0}
+        report = {'summary': {'frame_interval_ms': intervals}}
+        self.assertEqual(bench.validate_120hz(report), [])
+        intervals['p99'] = 9.001
+        self.assertTrue(any('p99_minus_median' in failure
+                            for failure in bench.validate_120hz(report)))
+        intervals['p99'] = 8.4
+        self.assertEqual(bench.validate_120hz(report), [])
 
     def test_120hz_requires_mailbox_for_real_reports(self):
         timing = {'frame_interval_ms': {'median': 7, 'p95': 7, 'p99': 8,

@@ -17,6 +17,7 @@ struct LightClusterPushConstants
     float sliceScale;
     float sliceBias;
     uint2 renderExtent;
+    uint reflected;
 };
 
 [[vk::push_constant]]
@@ -102,7 +103,10 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             // cluster going out to world space -- one transform per light per
             // cluster either way, but this keeps the AABB axis-aligned, which
             // is the whole point of building it.
-            const float3 viewPosition = mul(camera.view, float4(positionRadius.xyz, 1.0)).xyz;
+            float3 lightPosition = positionRadius.xyz;
+            if (pc.reflected != 0u)
+                lightPosition.y = 2.0 * camera.lightClusterConfig1.w - lightPosition.y;
+            const float3 viewPosition = mul(camera.view, float4(lightPosition, 1.0)).xyz;
             const float radius = max(positionRadius.w, 1.0);
 
             // Squared distance from the sphere centre to the box: zero on every
@@ -122,5 +126,5 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             }
         }
     }
-    clusterLightMask[clusterIndex] = mask;
+    clusterLightMask[clusterIndex + pc.reflected * clusterCount] = mask;
 }

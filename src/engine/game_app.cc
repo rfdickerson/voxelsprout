@@ -265,6 +265,7 @@ void GameApp::run() {
         const float  dt  = static_cast<float>(std::min(frameIntervalSeconds, 0.1));
         prevTime = now;
 
+        m_publicationBudget.beginFrame();
         m_frameProfiler.beginFrame();
         frameWatch.restart();
 #if defined(__linux__)
@@ -391,6 +392,7 @@ void GameApp::run() {
             sample.renderMs = m_frameProfiler.channel(GameZone::Render).lastMs();
             if (benchmarkCsv) {
                 sample.tick = tickTiming();
+                sample.publication = m_publicationBudget.stats();
                 const auto pacing = m_renderer.framePacingStats();
                 sample.renderAttempted = pacing.renderAttempt != previousRenderAttempt;
                 if (sample.renderAttempted) {
@@ -424,6 +426,7 @@ void GameApp::run() {
             }
             timingCsv->endFrame(sample);
         }
+        m_publicationBudget.endFrame();
         ++measuredFrame;
 
         // ODAI_FRAME_STATS=<seconds>: collect wall-clock frame intervals, print
@@ -445,6 +448,7 @@ void GameApp::run() {
             }
         }
     }
+    m_publicationBudget.endFrame(); // Also close a frame interrupted by window shutdown.
     if (timingCsv) timingCsv->finish();
     if (m_frameStatsSeconds > 0.0 && !m_frameIntervalsMs.empty()) reportFrameStats();
 

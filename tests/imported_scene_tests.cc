@@ -1,3 +1,5 @@
+#include "import/imported_texture_key.h"
+#include <cassert>
 #include "tes3_texture_fixture.h"
 #include <algorithm>
 #include <array>
@@ -1719,6 +1721,26 @@ void testTes3TextureFormatsAndQuality() {
 }
 
 int main() {
+    {
+        odai::importer::ImportedSceneTexture texture;
+        texture.sourcePath = "Textures\\Fixture.DDS";
+        texture.width = texture.height = 1;
+        texture.rgba8 = {1, 2, 3, 255};
+        std::vector<odai::importer::ImportedSceneTexture> textures{texture};
+        const auto keys = odai::importer::prepareImportedTextureKeys(textures);
+        assert(keys.size() == 1 && keys[0] == odai::importer::normalizedImportedTextureKey(texture));
+        texture.sourcePath = "textures/fixture.dds";
+        assert(keys[0] == odai::importer::normalizedImportedTextureKey(texture));
+        texture.rgba8[0] = 9;
+        assert(keys[0] != odai::importer::normalizedImportedTextureKey(texture));
+        texture.rgba8[0] = 1;
+        texture.linearData = true;
+        assert(keys[0] != odai::importer::normalizedImportedTextureKey(texture));
+        texture.linearData = false;
+        texture.clampMode = 0;
+        assert(keys[0] != odai::importer::normalizedImportedTextureKey(texture));
+    }
+
     testTes3TextureFormatsAndQuality();
     testDdsCubemaps();
     testNifLightingSerialization();
