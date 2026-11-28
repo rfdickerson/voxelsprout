@@ -182,3 +182,22 @@ than a Fallout-style fisheye projection. Locally inspected Clear-weather source
 textures and two Weynon captures support that presentation correction; original
 sky UVs and other/modded weathers remain unverified. See the vegetation validation
 log for the visual-only evidence and explicitly skipped tests/sanitizers.
+
+
+### Legacy Oblivion distant terrain
+
+The playable legacy path now loads up to nine authored 32-cell terrain NIFs
+around the camera, with matching baked diffuse DDS tiles. The near detailed LAND
+square replaces fully covered LOD triangles; boundary triangles overlap with a
+96-unit vertical sink. CPU decoding and packing run on the existing job pool;
+render-thread publication retains the previous terrain until replacement.
+Mesh paths, texture paths and the source worldspace ID remain attached to the
+neutral scene. No Bethesda types are added to the renderer.
+
+This is a bounded base-plugin-worldspace slice, verified locally in Tamriel near
+Weynon. Remapped mod worldspaces, inherited worldspace terrain, generated `_fn`
+normal textures, distant water, distant trees/buildings and seamless terrain
+morphing are not supported by this increment. Missing tiles are sparse coverage;
+malformed tiles and missing baked diffuse textures are diagnosed and skipped.
+This legacy work does not advance the separate headless M3 compatibility gate.
+See [distant terrain validation](validation/OBLIVION-DISTANT-TERRAIN.md).

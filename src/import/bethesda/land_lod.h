@@ -40,11 +40,14 @@ using LandLodByteResolver =
 // `sinkUnits` lowers every vertex by that many world units. It is not cosmetic:
 // distant LOD is a coarse resampling of the same ground the streamed cells
 // render at full detail, so where the two overlap they interpenetrate and
-// z-fight. Sinking the LOD guarantees the detailed terrain wins wherever it
-// exists, which is what lets the caller skip any exclusion logic and simply
-// draw both. 0 disables it.
+// z-fight. A small sink reduces overlap artifacts at the near-detail boundary;
+// it does not guarantee precedence over arbitrary detailed heights. The runtime
+// also removes coarse triangles covered by its detailed square. 0 disables it.
 //
 // Tile coordinates are derived internally; pass raw cell bounds.
+// For OblivionTerrain, worldspaceEditorId is the decimal source WRLD ID instead
+// of an editor ID. Its generated diffuse is required; mesh and texture paths are
+// retained as provenance. Remapped worldspace IDs must be resolved by the caller.
 bool appendLandLodTier(
     const LandLodByteResolver& resolveMesh,
     const LandLodByteResolver& resolveTexture,

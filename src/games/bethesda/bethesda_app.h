@@ -433,7 +433,7 @@ protected:
     void updateSkyrimTreeLod(const float bethesdaPosition[3]);
     // Skyrim's matching .btr terrain tiles form the distant ground underneath
     // those object shells. Keep a ring outside detailed LAND residency.
-    void updateSkyrimTerrainLod(const float bethesdaPosition[3]);
+    void updateDistantTerrainLod(const float bethesdaPosition[3]);
     void runCollisionSelfTest();
     void onTick(float deltaSeconds) override;
     engine::TickTiming tickTiming() const override { return m_tickTiming; }
@@ -465,10 +465,21 @@ private:
     // Distant landscape from the game's own LOD pyramid; see the definition.
     void loadDistantLandLod();
     std::size_t m_distantLodChunk = static_cast<std::size_t>(-1);
-    std::int32_t m_skyrimTerrainLodTileX = 0;
-    std::int32_t m_skyrimTerrainLodTileZ = 0;
-    bool m_skyrimTerrainLodTileValid = false;
-    std::string m_skyrimTerrainLodWorldspace;
+    std::int32_t m_terrainLodTileX = 0;
+    std::int32_t m_terrainLodTileZ = 0;
+    bool m_terrainLodTileValid = false;
+    std::string m_terrainLodWorldspace;
+    struct PreparedTerrainLod {
+        importer::ImportedScene scene;
+        std::string sourceWorldspace, error;
+        std::size_t tiles = 0, triangles = 0, textures = 0, trimmed = 0;
+        double preparationMs = 0;
+        bool built = false;
+    };
+    // One bounded CPU job; immutable asset source outlives it (destructor drains jobs).
+    std::future<PreparedTerrainLod> m_terrainLodPending;
+    std::uint64_t m_terrainLodGeneration = 0, m_terrainLodPendingGeneration = 0;
+    std::int32_t m_terrainLodPendingX = 0, m_terrainLodPendingZ = 0;
     std::size_t m_skyrimObjectLodChunk = static_cast<std::size_t>(-1);
     std::int32_t m_skyrimObjectLodTileX = 0;
     std::int32_t m_skyrimObjectLodTileZ = 0;

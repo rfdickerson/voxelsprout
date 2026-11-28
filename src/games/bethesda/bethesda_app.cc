@@ -1950,8 +1950,9 @@ bool BethesdaApp::completeDoorTransition(
             m_renderer.removeImportedSceneChunk(m_distantLodChunk);
             m_distantLodChunk = render::Renderer::kInvalidImportedChunkIndex;
         }
-        m_skyrimTerrainLodTileValid = false;
-        m_skyrimTerrainLodWorldspace.clear();
+        m_terrainLodTileValid = false;
+        m_terrainLodWorldspace.clear();
+        ++m_terrainLodGeneration;
         if (m_skyrimObjectLodChunk != render::Renderer::kInvalidImportedChunkIndex) {
             m_renderer.removeImportedSceneChunk(m_skyrimObjectLodChunk);
             m_skyrimObjectLodChunk = render::Renderer::kInvalidImportedChunkIndex;
@@ -2051,8 +2052,9 @@ bool BethesdaApp::completeDoorTransition(
             m_renderer.removeImportedSceneChunk(m_distantLodChunk);
             m_distantLodChunk = render::Renderer::kInvalidImportedChunkIndex;
         }
-        m_skyrimTerrainLodTileValid = false;
-        m_skyrimTerrainLodWorldspace.clear();
+        m_terrainLodTileValid = false;
+        m_terrainLodWorldspace.clear();
+        ++m_terrainLodGeneration;
         if (m_skyrimObjectLodChunk != render::Renderer::kInvalidImportedChunkIndex) {
             m_renderer.removeImportedSceneChunk(m_skyrimObjectLodChunk);
             m_skyrimObjectLodChunk = render::Renderer::kInvalidImportedChunkIndex;
@@ -3381,8 +3383,8 @@ bool BethesdaApp::prewarmSkyrimCityShowcase() {
             << stats.alphaTestedPartsLoaded << " fire-emitters="
             << stats.fireEmittersLoaded << " local-lights="
             << stats.localLightsLoaded << " terrain-lod="
-            << (m_skyrimTerrainLodWorldspace.empty()
-                    ? "<missing>" : m_skyrimTerrainLodWorldspace)
+            << (m_terrainLodWorldspace.empty()
+                    ? "<missing>" : m_terrainLodWorldspace)
             << " object-lod="
             << (m_skyrimObjectLodWorldspace.empty()
                     ? "<missing>" : m_skyrimObjectLodWorldspace)
@@ -3394,7 +3396,7 @@ bool BethesdaApp::prewarmSkyrimCityShowcase() {
                 << "Whiterun reference has no gate-plaza geometry instances";
             return false;
         }
-        if (m_skyrimTerrainLodWorldspace.empty() ||
+        if (m_terrainLodWorldspace.empty() ||
             m_skyrimObjectLodWorldspace.empty() ||
             m_skyrimTreeLodWorldspace.empty()) {
             VOX_LOGE("showcase")
@@ -8236,6 +8238,10 @@ bool BethesdaApp::initStreaming() {
             const importer::ImportedScene& scene,
             const std::vector<importer::bethesda::FalloutNavMeshRecord>& navMeshes) {
             m_skyrimObjectLodTileValid = false;
+            if (m_streamIsOblivion) {
+                m_terrainLodTileValid = false;
+                ++m_terrainLodGeneration;
+            }
             // Tree trimming depends on the resident cells, not only the
             // camera cell. A late arrival must replace its billboards even
             // when the camera has stopped after crossing the boundary.
@@ -8322,6 +8328,10 @@ bool BethesdaApp::initStreaming() {
         },
         [this](const importer::CellCoord& cell) {
             m_skyrimObjectLodTileValid = false;
+            if (m_streamIsOblivion) {
+                m_terrainLodTileValid = false;
+                ++m_terrainLodGeneration;
+            }
             m_skyrimTreeLodCellValid = false;
             m_bethesdaGameplayResidentCells.erase(cell);
             {
@@ -9124,8 +9134,8 @@ bool BethesdaApp::initStreaming() {
 // above are the budget it has to fit inside.
 //
 // Morrowind ships no distant land whatsoever, and Oblivion's is a different
-// naming scheme with a single 32-cell tier, so this currently covers FNV and
-// Fallout 3 only. An absent tier is not an error here -- it logs and leaves the
+// naming scheme with a single 32-cell tier, handled by updateDistantTerrainLod.
+// This opt-in pyramid path covers FNV and Fallout 3 only. An absent tier is not an error here -- it logs and leaves the
 // horizon as it was.
 void BethesdaApp::loadDistantLandLod() {
     if (m_streamer == nullptr) {
@@ -9193,7 +9203,7 @@ void BethesdaApp::loadDistantLandLod() {
                          << " textures, sink " << sinkUnits << " units, in " << ms << " ms";
 }
 
-void BethesdaApp::updateSkyrimTerrainLod(const float bethesdaPosition[3]) {
+void BethesdaApp::updateDistantTerrainLod(const float bethesdaPosition[3]) {
     // A walking-character demo deliberately has no world subject. Avoid
     // parsing and uploading the 49-tile BTR ring merely to hide it again in
     // the renderer; that work dominated both startup and steady-state memory.
@@ -9202,12 +9212,25 @@ void BethesdaApp::updateSkyrimTerrainLod(const float bethesdaPosition[3]) {
         (std::strcmp(drawMode, "actors") == 0 || std::strcmp(drawMode, "actor-demo") == 0)) {
         return;
     }
-    if (!m_streamIsSkyrim || m_streamer == nullptr) {
+    if ((!m_streamIsSkyrim && !m_streamIsOblivion) || m_streamer == nullptr) {
         return;
     }
 
-    constexpr std::int32_t kTileCells = importer::bethesda::kLandLodBlockCells;
-    const std::int32_t kTileRadius = [] {
+    const bool oblivion = m_streamIsOblivion;
+    // Numeric filenames for plugin-defined WRLDs need source-plugin ID mapping.
+    // Do not guess it from the remapped runtime ID in this initial slice.
+    const auto worldId = m_streamer->currentWorldspaceFormId();
+    if (oblivion && (worldId >> 24u) != 0u) {
+        if (!m_terrainLodTileValid) {
+            VOX_LOGW("bethesda") << "Oblivion distant terrain unsupported for remapped worldspace " << worldId;
+        }
+        m_terrainLodTileValid = true;
+        return;
+    }
+    // Only trim the near square after its streaming batch has settled.
+    if (oblivion && !m_streamer->isStreamingIdle()) return;
+    const std::int32_t kTileCells = oblivion ? 32 : importer::bethesda::kLandLodBlockCells;
+    const std::int32_t kTileRadius = oblivion ? 1 : [] {
         const char* value = std::getenv("ODAI_SKYRIM_LOD_RADIUS");
         return value ? std::clamp(std::atoi(value), 3, 12) : 3;
     }();
@@ -9219,11 +9242,13 @@ void BethesdaApp::updateSkyrimTerrainLod(const float bethesdaPosition[3]) {
     const auto cellZ = static_cast<std::int32_t>(std::floor(bethesdaPosition[1] / cellSize));
     const auto tileX = importer::bethesda::landLodTileOrigin(cellX, kTileCells);
     const auto tileZ = importer::bethesda::landLodTileOrigin(cellZ, kTileCells);
-    const bool fixedCaptureLod =
+    const auto coverageX = oblivion ? cellX : tileX;
+    const auto coverageZ = oblivion ? cellZ : tileZ;
+    const bool fixedCaptureLod = !oblivion &&
         m_captureRoutePreloadActive && m_captureSkyrimLodBoundsValid;
     if ((fixedCaptureLod && m_captureSkyrimTerrainLodFrozen) ||
-        (!fixedCaptureLod && m_skyrimTerrainLodTileValid &&
-         tileX == m_skyrimTerrainLodTileX && tileZ == m_skyrimTerrainLodTileZ)) {
+        (!fixedCaptureLod && m_terrainLodTileValid &&
+         coverageX == m_terrainLodTileX && coverageZ == m_terrainLodTileZ)) {
         return;
     }
 
@@ -9239,155 +9264,196 @@ void BethesdaApp::updateSkyrimTerrainLod(const float bethesdaPosition[3]) {
     const std::int32_t lastZ =
         (fixedCaptureLod ? m_captureSkyrimLodMaxTileZ : tileZ) +
         (kTileRadius * kTileCells);
-    importer::ImportedScene scene;
-    importer::bethesda::LandLodTierStats stats;
-    std::string error;
-    const auto start = std::chrono::steady_clock::now();
-    const importer::bethesda::FalloutAssetSource& assets = m_streamer->assets();
-    std::vector<std::string> lodWorldspaces =
-        m_streamer->currentWorldspaceEditorIdAncestry();
-    if (!m_skyrimTerrainLodWorldspace.empty()) {
-        const auto cached = std::find(
-            lodWorldspaces.begin(), lodWorldspaces.end(), m_skyrimTerrainLodWorldspace);
-        if (cached != lodWorldspaces.end()) {
-            std::rotate(lodWorldspaces.begin(), cached, cached + 1);
-        }
-    }
-    bool built = false;
-    std::string attempts;
-    for (const std::string& worldspace : lodWorldspaces) {
-        importer::ImportedScene candidate;
-        importer::bethesda::LandLodTierStats candidateStats;
-        std::string candidateError;
-        if (importer::bethesda::appendLandLodTier(
-                [&](const std::string& path, std::vector<std::uint8_t>& bytes) {
-                    return assets.resolveMesh(path, bytes, candidateError);
-                },
-                [&](const std::string& path, std::vector<std::uint8_t>& bytes) {
-                    return assets.resolveTexture(path, bytes, candidateError);
-                },
-                worldspace, importer::bethesda::LandLodSet::SkyrimTerrain, kTileCells,
-                firstX, firstZ, lastX, lastZ, 96.0f, candidate, candidateStats,
-                candidateError)) {
-            scene = std::move(candidate);
-            scene.sourceTag = "skyrim_terrain_lod:" + worldspace;
-            stats = candidateStats;
-            built = true;
-            if (m_skyrimTerrainLodWorldspace != worldspace) {
-                VOX_LOGI("bethesda") << "Skyrim terrain LOD for "
-                                     << m_streamWorldspace << " resolved from "
-                                     << worldspace;
-                m_skyrimTerrainLodWorldspace = worldspace;
+    const auto prepare = [=, assetSource = &m_streamer->assets(),
+        worldspaces = m_streamer->currentWorldspaceEditorIdAncestry(),
+        preferredWorldspace = m_terrainLodWorldspace,
+        currentWorldspace = m_streamWorldspace,
+        detailedRadius = std::max(0, m_streamer->config().loadRadius),
+        pinnedCells = fixedCaptureLod ? m_capturePinnedCells : decltype(m_capturePinnedCells){}]() {
+        PreparedTerrainLod result;
+        result.sourceWorldspace = preferredWorldspace;
+        importer::ImportedScene scene;
+        importer::bethesda::LandLodTierStats stats;
+        std::string error;
+        const auto start = std::chrono::steady_clock::now();
+        const auto& assets = *assetSource;
+        std::vector<std::string> lodWorldspaces =
+            oblivion ? std::vector<std::string>{std::to_string(worldId)} :
+                       worldspaces;
+        if (!result.sourceWorldspace.empty()) {
+            const auto cached = std::find(
+                lodWorldspaces.begin(), lodWorldspaces.end(), result.sourceWorldspace);
+            if (cached != lodWorldspaces.end()) {
+                std::rotate(lodWorldspaces.begin(), cached, cached + 1);
             }
-            break;
         }
-        if (!attempts.empty()) attempts += "; ";
-        attempts += worldspace + ": " + candidateError;
-    }
-    if (!built) error = attempts;
+        bool built = false;
+        std::string attempts;
+        for (const std::string& worldspace : lodWorldspaces) {
+            importer::ImportedScene candidate;
+            importer::bethesda::LandLodTierStats candidateStats;
+            std::string candidateError;
+            if (importer::bethesda::appendLandLodTier(
+                    [&](const std::string& path, std::vector<std::uint8_t>& bytes) {
+                        return assets.resolveMesh(path, bytes, candidateError);
+                    },
+                    [&](const std::string& path, std::vector<std::uint8_t>& bytes) {
+                        return assets.resolveTexture(path, bytes, candidateError);
+                    },
+                    worldspace, oblivion ? importer::bethesda::LandLodSet::OblivionTerrain :
+                                          importer::bethesda::LandLodSet::SkyrimTerrain, kTileCells,
+                    firstX, firstZ, lastX, lastZ, 96.0f, candidate, candidateStats,
+                    candidateError)) {
+                scene = std::move(candidate);
+                scene.sourceTag = (oblivion ? "oblivion_terrain_lod:" : "skyrim_terrain_lod:") + worldspace;
+                error = std::move(candidateError);
+                stats = candidateStats;
+                built = true;
+                result.sourceWorldspace = worldspace;
+                break;
+            }
+            if (!attempts.empty()) attempts += "; ";
+            attempts += worldspace + ": " + candidateError;
+        }
+        if (!built) error = attempts;
 
-    std::size_t replacement = render::Renderer::kInvalidImportedChunkIndex;
-    if (built) {
-        // Remove only the coarse triangles fully covered by detailed LAND.
-        // Removing an entire four-cell BTR tile when one edge cell overlaps
-        // creates a three-cell void (the mountain bug); keeping every triangle
-        // paints coarse square height/texture patches over Whiterun's detailed
-        // approach. Boundary-crossing triangles stay as a narrow overlap seam,
-        // where the 96-unit sink gives detailed LAND depth precedence.
-        const std::int32_t detailedRadius = std::max(0, m_streamer->config().loadRadius);
-        const float detailMinX = static_cast<float>(cellX - detailedRadius) * cellSize;
-        const float detailMaxX = static_cast<float>(cellX + detailedRadius + 1) * cellSize;
-        const float detailMinZ = static_cast<float>(cellZ - detailedRadius) * cellSize;
-        const float detailMaxZ = static_cast<float>(cellZ + detailedRadius + 1) * cellSize;
-        std::size_t trimmedTriangles = 0u;
-        for (const importer::ImportedSceneInstance& instance : scene.instances) {
-            if (instance.meshIndex >= scene.meshes.size()) {
-                continue;
-            }
-            importer::ImportedSceneMesh& mesh = scene.meshes[instance.meshIndex];
-            const float tileOffsetX = instance.transform[3];
-            const float tileOffsetZ = -instance.transform[11];
-            std::vector<std::uint32_t> keptIndices;
-            std::vector<importer::ImportedSceneMeshPart> keptParts;
-            keptIndices.reserve(mesh.indices.size());
-            keptParts.reserve(mesh.parts.size());
-            for (const importer::ImportedSceneMeshPart& sourcePart : mesh.parts) {
-                importer::ImportedSceneMeshPart part = sourcePart;
-                part.firstIndex = static_cast<std::uint32_t>(keptIndices.size());
-                const std::size_t first = sourcePart.firstIndex;
-                const std::size_t end = std::min<std::size_t>(
-                    mesh.indices.size(), first + sourcePart.indexCount);
-                for (std::size_t index = first; index + 2u < end; index += 3u) {
-                    // A child city does not stream its parent's detailed LAND.
-                    // Its load radius therefore cannot replace inherited BTRs.
-                    bool fullyCoveredByDetailedLand =
-                        toLowerAscii(m_skyrimTerrainLodWorldspace) == toLowerAscii(m_streamWorldspace);
-                    for (std::size_t corner = 0; corner < 3u; ++corner) {
-                        const std::uint32_t vertexIndex = mesh.indices[index + corner];
-                        if (vertexIndex >= mesh.vertices.size()) {
-                            fullyCoveredByDetailedLand = false;
-                            break;
-                        }
-                        const importer::ImportedSceneVertex& vertex = mesh.vertices[vertexIndex];
-                        const float worldX = tileOffsetX + vertex.position[0];
-                        const float worldZ = tileOffsetZ + vertex.position[1];
-                        if (fixedCaptureLod) {
-                            const importer::CellCoord detailedCell{
-                                static_cast<std::int32_t>(std::floor(worldX / cellSize)),
-                                static_cast<std::int32_t>(std::floor(worldZ / cellSize))};
-                            if (!m_capturePinnedCells.contains(detailedCell)) {
+        if (built) {
+            // Remove only the coarse triangles fully covered by detailed LAND.
+            // Removing an entire four-cell BTR tile when one edge cell overlaps
+            // creates a three-cell void (the mountain bug); keeping every triangle
+            // paints coarse square height/texture patches over Whiterun's detailed
+            // approach. Boundary-crossing triangles stay as a narrow overlap seam,
+            // where the 96-unit sink gives detailed LAND depth precedence.
+
+            const float detailMinX = static_cast<float>(cellX - detailedRadius) * cellSize;
+            const float detailMaxX = static_cast<float>(cellX + detailedRadius + 1) * cellSize;
+            const float detailMinZ = static_cast<float>(cellZ - detailedRadius) * cellSize;
+            const float detailMaxZ = static_cast<float>(cellZ + detailedRadius + 1) * cellSize;
+
+            for (const importer::ImportedSceneInstance& instance : scene.instances) {
+                if (instance.meshIndex >= scene.meshes.size()) {
+                    continue;
+                }
+                importer::ImportedSceneMesh& mesh = scene.meshes[instance.meshIndex];
+                const float tileOffsetX = instance.transform[3];
+                const float tileOffsetZ = -instance.transform[11];
+                std::vector<std::uint32_t> keptIndices;
+                std::vector<importer::ImportedSceneMeshPart> keptParts;
+                keptIndices.reserve(mesh.indices.size());
+                keptParts.reserve(mesh.parts.size());
+                for (const importer::ImportedSceneMeshPart& sourcePart : mesh.parts) {
+                    importer::ImportedSceneMeshPart part = sourcePart;
+                    part.firstIndex = static_cast<std::uint32_t>(keptIndices.size());
+                    const std::size_t first = sourcePart.firstIndex;
+                    const std::size_t end = std::min<std::size_t>(
+                        mesh.indices.size(), first + sourcePart.indexCount);
+                    for (std::size_t index = first; index + 2u < end; index += 3u) {
+                        // A child city does not stream its parent's detailed LAND.
+                        // Its load radius therefore cannot replace inherited BTRs.
+                        bool fullyCoveredByDetailedLand =
+                            oblivion || toLowerAscii(result.sourceWorldspace) == toLowerAscii(currentWorldspace);
+                        for (std::size_t corner = 0; corner < 3u; ++corner) {
+                            const std::uint32_t vertexIndex = mesh.indices[index + corner];
+                            if (vertexIndex >= mesh.vertices.size()) {
                                 fullyCoveredByDetailedLand = false;
                                 break;
                             }
-                        } else if (worldX <= detailMinX || worldX >= detailMaxX ||
-                                   worldZ <= detailMinZ || worldZ >= detailMaxZ) {
-                            fullyCoveredByDetailedLand = false;
-                            break;
+                            const importer::ImportedSceneVertex& vertex = mesh.vertices[vertexIndex];
+                            const float worldX = tileOffsetX + vertex.position[0];
+                            const float worldZ = tileOffsetZ + vertex.position[1];
+                            if (fixedCaptureLod) {
+                                const importer::CellCoord detailedCell{
+                                    static_cast<std::int32_t>(std::floor(worldX / cellSize)),
+                                    static_cast<std::int32_t>(std::floor(worldZ / cellSize))};
+                                if (!pinnedCells.contains(detailedCell)) {
+                                    fullyCoveredByDetailedLand = false;
+                                    break;
+                                }
+                            } else if (worldX <= detailMinX || worldX >= detailMaxX ||
+                                       worldZ <= detailMinZ || worldZ >= detailMaxZ) {
+                                fullyCoveredByDetailedLand = false;
+                                break;
+                            }
                         }
+                        if (fullyCoveredByDetailedLand) {
+                            ++result.trimmed;
+                            continue;
+                        }
+                        keptIndices.push_back(mesh.indices[index]);
+                        keptIndices.push_back(mesh.indices[index + 1u]);
+                        keptIndices.push_back(mesh.indices[index + 2u]);
                     }
-                    if (fullyCoveredByDetailedLand) {
-                        ++trimmedTriangles;
-                        continue;
+                    part.indexCount = static_cast<std::uint32_t>(keptIndices.size()) - part.firstIndex;
+                    if (part.indexCount != 0u) {
+                        keptParts.push_back(part);
                     }
-                    keptIndices.push_back(mesh.indices[index]);
-                    keptIndices.push_back(mesh.indices[index + 1u]);
-                    keptIndices.push_back(mesh.indices[index + 2u]);
                 }
-                part.indexCount = static_cast<std::uint32_t>(keptIndices.size()) - part.firstIndex;
-                if (part.indexCount != 0u) {
-                    keptParts.push_back(part);
-                }
+                mesh.indices = std::move(keptIndices);
+                mesh.parts = std::move(keptParts);
             }
-            mesh.indices = std::move(keptIndices);
-            mesh.parts = std::move(keptParts);
+            importer::buildImportedScenePackedRenderData(scene);
+            importer::buildImportedScenePageRanges(scene);
         }
-        importer::buildImportedScenePackedRenderData(scene);
-        importer::buildImportedScenePageRanges(scene);
-        replacement = m_renderer.addImportedSceneChunk(scene);
-        VOX_LOGI("bethesda") << "Skyrim terrain LOD handoff trimmed "
-                             << trimmedTriangles << " covered BTR triangles";
+        result.scene = std::move(scene);
+        result.built = built;
+        result.error = std::move(error);
+        result.tiles = stats.tilesParsed;
+        result.triangles = stats.triangles;
+        result.textures = stats.textures;
+        result.preparationMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+        return result;
+    };
+    PreparedTerrainLod prepared;
+    if (oblivion && m_streamJobs) {
+        if (!m_terrainLodPending.valid()) {
+            auto task = std::make_shared<std::packaged_task<PreparedTerrainLod()>>(prepare);
+            m_terrainLodPending = task->get_future();
+            m_terrainLodPendingGeneration = m_terrainLodGeneration;
+            m_terrainLodPendingX = coverageX;
+            m_terrainLodPendingZ = coverageZ;
+            m_streamJobs->enqueue([task] { (*task)(); });
+            return;
+        }
+        if (m_terrainLodPending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        try {
+            prepared = m_terrainLodPending.get();
+        } catch (const std::exception& error) {
+            VOX_LOGW("bethesda") << "terrain LOD preparation failed: " << error.what();
+            m_terrainLodTileValid = true;
+            m_terrainLodTileX = coverageX; m_terrainLodTileZ = coverageZ;
+            return;
+        }
+        // A moved camera or a new residency batch invalidates the old near-detail hole.
+        if (m_terrainLodPendingGeneration != m_terrainLodGeneration ||
+            m_terrainLodPendingX != coverageX || m_terrainLodPendingZ != coverageZ) return;
+    } else {
+        prepared = prepare();
     }
-    if (m_distantLodChunk != render::Renderer::kInvalidImportedChunkIndex) {
+    const core::Stopwatch publishTimer;
+    const auto replacement = prepared.built
+        ? m_renderer.addImportedSceneChunk(prepared.scene)
+        : render::Renderer::kInvalidImportedChunkIndex;
+    if (prepared.built && replacement == render::Renderer::kInvalidImportedChunkIndex) {
+        VOX_LOGW("bethesda") << "terrain LOD upload failed; retaining previous terrain";
+    } else {
         m_renderer.removeImportedSceneChunk(m_distantLodChunk);
+        m_distantLodChunk = replacement;
     }
-    m_distantLodChunk = replacement;
-    m_skyrimTerrainLodTileX = tileX;
-    m_skyrimTerrainLodTileZ = tileZ;
-    m_skyrimTerrainLodTileValid = true;
+    m_terrainLodTileX = coverageX;
+    m_terrainLodTileZ = coverageZ;
+    m_terrainLodTileValid = true;
     m_captureSkyrimTerrainLodFrozen = fixedCaptureLod;
-
-    if (!built) {
-        VOX_LOGI("bethesda") << "no Skyrim terrain LOD around tile " << tileX << ","
-                             << tileZ << ": " << error;
-        return;
+    m_terrainLodWorldspace = prepared.built ? prepared.sourceWorldspace : std::string{};
+    if (!prepared.error.empty()) {
+        VOX_LOGW("bethesda") << prepared.error;
     }
-    const double ms = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - start).count();
-    VOX_LOGI("bethesda") << (fixedCaptureLod ? "fixed capture Skyrim terrain LOD" :
-                                                "Skyrim terrain LOD around tile")
-                         << " " << tileX << "," << tileZ
-                         << ": " << stats.tilesParsed << " BTR tiles, " << stats.triangles
-                         << " triangles, " << stats.textures << " textures, in " << ms << " ms";
+    VOX_LOGI("bethesda") << (oblivion ? "Oblivion" : "Skyrim") << " terrain LOD around "
+        << tileX << "," << tileZ << ": " << prepared.tiles << " tiles, "
+        << prepared.triangles << " triangles, " << prepared.textures << " textures; trimmed "
+        << prepared.trimmed << "; prepare " << prepared.preparationMs
+        << " ms, publish " << publishTimer.elapsedMs() << " ms";
+
 }
 
 BethesdaApp::~BethesdaApp() {
@@ -9897,7 +9963,7 @@ void BethesdaApp::updateStreaming(float deltaSeconds) {
         if (broadPhaseTimer.elapsedMs() > 16.f) VOX_LOGI("performance") << "collision broad-phase rebuild: " << broadPhaseTimer.elapsedMs() << " ms";
         m_bethesdaCollisionBroadPhaseDirty = false;
     }
-    updateSkyrimTerrainLod(falloutPosition);
+    updateDistantTerrainLod(falloutPosition);
     updateSkyrimObjectLod(falloutPosition, falloutVelocity, deltaSeconds);
     updateSkyrimTreeLod(falloutPosition);
 
@@ -17295,8 +17361,9 @@ void BethesdaApp::onRender(float deltaSeconds) {
         // Same ceiling as the video path, so a worldspace that never settles
         // still produces a file instead of hanging.
         const bool streamReady = m_streamer == nullptr || m_streamer->isStreamingIdle();
-        const bool lodReady = !m_streamIsSkyrim || m_streamer == nullptr ||
-            (m_skyrimTerrainLodTileValid && m_skyrimObjectLodTileValid);
+        const bool lodReady = m_streamer == nullptr ||
+            ((!m_streamIsSkyrim && !m_streamIsOblivion) ||
+             (m_terrainLodTileValid && (!m_streamIsSkyrim || m_skyrimObjectLodTileValid)));
         if (streamReady && lodReady && !m_captureUploadsReady) {
             m_captureUploadsReady = m_renderer.waitForImportedSceneUploads();
         }

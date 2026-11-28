@@ -177,9 +177,22 @@ bool appendLandLodTier(
             NifModel nifModel;
             std::string nifError;
             if (!parseNifStaticMesh(nifBytes, nifModel, nifError) || nifModel.shapes.empty()) {
+                if (set == LandLodSet::OblivionTerrain) outError += tilePath + ": " + nifError + "; ";
                 continue;
             }
 
+            // TES4's generated terrain NIF has UVs but no texture property.
+            // Its matching baked diffuse is named from the same decimal ID
+            // and corner coordinates; the parsed vertices are already world-space.
+            std::string oblivionDiffuse;
+            if (set == LandLodSet::OblivionTerrain) {
+                const auto leaf = tilePath.substr(tilePath.find_last_of('\\') + 1);
+                oblivionDiffuse = "landscapelod\\generated\\" + leaf.substr(0, leaf.size()-4) + ".dds";
+                if (textureIndexFor(oblivionDiffuse) == kNoTextureIndex) {
+                    outError += "missing/invalid terrain texture: " + oblivionDiffuse + "; ";
+                    continue; // Never paint an untextured slab across the horizon.
+                }
+            }
             const std::string tileName =
                 "lod" + std::to_string(tierCells) + "_" + std::to_string(tx) + "_" +
                 std::to_string(tz);
@@ -221,7 +234,7 @@ bool appendLandLodTier(
                 }
                 ImportedSceneMeshPart part{};
                 part.firstIndex = static_cast<std::uint32_t>(mesh.indices.size());
-                part.textureIndex = textureIndexFor(shape.diffuseTexturePath);
+                part.textureIndex = textureIndexFor(oblivionDiffuse.empty() ? shape.diffuseTexturePath : oblivionDiffuse);
                 const std::uint32_t normalTextureIndex =
                     textureIndexFor(shape.normalTexturePath, /*linearData=*/true);
                 if (part.textureIndex != kNoTextureIndex &&
@@ -319,6 +332,8 @@ bool appendLandLodTier(
             out.meshes.push_back(std::move(item.mesh));
             ImportedSceneInstance instance{};
             instance.meshIndex = meshIndex;
+            instance.modelPath = landLodTilePath(
+                loweredWorldspace, set, tierCells, item.tileX, item.tileZ);
             const bool localTerrain = set == LandLodSet::SkyrimTerrain;
             writeLodInstanceTransform(
                 instance, sinkUnits,
@@ -348,7 +363,7 @@ bool appendLandLodTier(
 
     outStats.textures = out.textures.size();
     if (outStats.tilesParsed == 0u) {
-        outError = "no LOD tiles parsed for worldspace \"" + worldspaceEditorId + "\" at tier " +
+        outError += "no LOD tiles parsed for worldspace \"" + worldspaceEditorId + "\" at tier " +
                    std::to_string(tierCells);
         return false;
     }

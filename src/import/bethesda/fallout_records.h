@@ -141,6 +141,8 @@ enum class LandLodSet {
     // moved beside its object LOD and changed the extension. Unlike BTO object
     // vertices, BTR terrain vertices are local to the named tile.
     SkyrimTerrain,  // terrain\<ws>\<ws>.<N>.<X>.<Y>.btr
+    // Oblivion names its single 32-cell tier with a decimal source WRLD ID.
+    OblivionTerrain,  // landscape\lod\<id>.<X>.<Y>.32.nif; zero coordinate is 00
     // Skyrim moved generated object LOD to a different tree and extension.
     // The payload is still a NIF on the same four-cell tile lattice.
     SkyrimObjects,  // terrain\<ws>\objects\<ws>.4.<X>.<Y>.bto
@@ -151,6 +153,7 @@ enum class LandLodSet {
 // than level4 resolves nothing at all, which is indistinguishable from a sparse
 // grid unless it is rejected up front.
 constexpr bool landLodTierExists(LandLodSet set, std::int32_t tierCells) {
+    if (set == LandLodSet::OblivionTerrain) return tierCells == 32;
     if (set == LandLodSet::Objects || set == LandLodSet::SkyrimObjects) {
         return tierCells == kLandLodBlockCells;
     }
@@ -167,6 +170,13 @@ constexpr bool landLodTierExists(LandLodSet set, std::int32_t tierCells) {
 inline std::string landLodTilePath(
     const std::string& loweredWorldspace, LandLodSet set, std::int32_t tierCells,
     std::int32_t tileX, std::int32_t tileY) {
+    if (set == LandLodSet::OblivionTerrain) {
+        const auto coordinate = [](std::int32_t value) {
+            return value == 0 ? std::string("00") : std::to_string(value);
+        };
+        return "landscape\\lod\\" + loweredWorldspace + "." + coordinate(tileX) +
+            "." + coordinate(tileY) + ".32.nif";
+    }
     if (set == LandLodSet::SkyrimObjects || set == LandLodSet::SkyrimTerrain) {
         std::string path = "terrain\\";
         path += loweredWorldspace;

@@ -5459,6 +5459,57 @@ void testLandLodTilePaths() {
     expectTrue(!landLodTierExists(LandLodSet::Terrain, 2), "there is no level2 tier");
 }
 
+void testOblivionDistantTerrain() {
+    using namespace odai::importer::bethesda;
+    expectTrue(landLodTilePath("60", LandLodSet::OblivionTerrain, 32, -32, 0) ==
+        "landscape\\lod\\60.-32.00.32.nif", "TES4 decimal WRLD and zero-padded corner");
+    expectTrue(landLodTierExists(LandLodSet::OblivionTerrain, 32), "TES4 single 32-cell tier");
+    expectTrue(!landLodTierExists(LandLodSet::OblivionTerrain, 4), "TES4 has no Fallout level4");
+    const auto nif = buildChainedNif("NiNode", 17.f, 0);
+    const auto dds = tes3_texture_fixture::bc1Dds(4);
+    const auto mesh = [&](const std::string& path, std::vector<std::uint8_t>& bytes) {
+        expectTrue(path == "landscape\\lod\\60.-32.00.32.nif", "negative cell snaps to correct TES4 tile");
+        bytes = nif; return true;
+    };
+    const auto texture = [&](const std::string& path, std::vector<std::uint8_t>& bytes) {
+        expectTrue(path == "landscapelod\\generated\\60.-32.00.32.dds", "TES4 diffuse comes from matching generated tile");
+        bytes = dds; return true;
+    };
+    odai::importer::ImportedScene scene;
+    LandLodTierStats stats;
+    std::string error;
+    expectTrue(appendLandLodTier(mesh, texture, "60", LandLodSet::OblivionTerrain,
+        32, -1, 0, -1, 0, 96.f, scene, stats, error), "synthetic TES4 terrain converts");
+    expectTrue(stats.tilesParsed == 1 && stats.triangles == 1 && stats.textures == 1,
+        "untextured source NIF receives its baked diffuse");
+    expectTrue(scene.instances.size() == 1 && scene.textures.size() == 1, "one tile and texture emitted");
+    if (!scene.instances.empty()) {
+        expectTrue(scene.instances[0].modelPath == "landscape\\lod\\60.-32.00.32.nif",
+            "source terrain mesh path retained on the instance");
+        expectNear(scene.instances[0].transform[3], 0.f, 1e-6f, "TES4 vertices already have world X");
+        expectNear(scene.instances[0].transform[11], 0.f, 1e-6f, "no Skyrim corner offset on TES4");
+        expectNear(scene.instances[0].transform[7], -96.f, 1e-6f, "small handoff sink applies vertically");
+    }
+    if (!scene.textures.empty()) expectTrue(scene.textures[0].sourcePath ==
+        "landscapelod\\generated\\60.-32.00.32.dds", "tile texture provenance retained");
+    scene = {}; error.clear();
+    const auto absent = [](const std::string&, std::vector<std::uint8_t>&) { return false; };
+    expectTrue(!appendLandLodTier(mesh, absent, "60", LandLodSet::OblivionTerrain,
+        32, -1, 0, -1, 0, 0.f, scene, stats, error) && scene.instances.empty(),
+        "missing baked diffuse never emits a white terrain slab");
+    expectTrue(error.find("missing/invalid terrain texture:") != std::string::npos,
+        "all-missing texture diagnostic retains the specific failure");
+    scene = {}; error.clear();
+    const auto corrupt = [](const std::string&, std::vector<std::uint8_t>& bytes) {
+        bytes = {0,1,2}; return true;
+    };
+    expectTrue(!appendLandLodTier(corrupt, texture, "60", LandLodSet::OblivionTerrain,
+        32, -1, 0, -1, 0, 0.f, scene, stats, error) && scene.instances.empty(),
+        "malformed distant NIF emits no terrain");
+    expectTrue(error.find("60.-32.00.32.nif:") != std::string::npos,
+        "malformed terrain diagnostic preserves source path");
+}
+
 // The skinning bind-pose identity, on a synthetic two-bone rig.
 //
 // This is the one property the whole character path rests on: skinning a mesh
@@ -8773,6 +8824,7 @@ int main() {
     testLandLodBlockOrigin();
     testLandLodTileOriginAcrossTiers();
     testLandLodTilePaths();
+    testOblivionDistantTerrain();
     testSkinnedBindPoseIsIdentity();
     testDynamicFacePartsShareOneBonePalette();
     testSkinnedInfluenceWeightsAreNormalized();
