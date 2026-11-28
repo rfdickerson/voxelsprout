@@ -100,6 +100,88 @@ class TextureChecks(unittest.TestCase):
                                 text=True, capture_output=True, timeout=30)
         return result, json.loads(result.stdout)
 
+    def test_complete_winning_terrain_inventory(self):
+        (self.root / 'textures').mkdir()
+        tga = bytearray(18)
+        tga[2] = 2; tga[12] = 4; tga[14] = 4; tga[16] = 24; tga[17] = 32
+        tga += bytes([0, 128, 255]) * 16
+        for name in ('ground.tga', 'override.tga', '_land_default.tga'):
+            (self.root / 'textures' / name).write_bytes(tga)
+
+        def cell(x, y):
+            return record('CELL', sub('NAME', ''), sub('DATA', struct.pack('<Iii', 0, x, y)))
+
+        def land(x, y, height=0):
+            return record('LAND', sub('INTV', struct.pack('<ii', x, y)),
+                sub('DATA', struct.pack('<I', 3)),
+                sub('VHGT', struct.pack('<f', height) + bytes(65 * 65 + 3)),
+                sub('VTEX', struct.pack('<256H', *([1] * 256))))
+
+        def palette(path):
+            return record('LTEX', sub('NAME', 'ground'), sub('INTV', bytes(4)), sub('DATA', path))
+
+        (self.root / 'base.esm').write_bytes(header() + palette('ground.tga') +
+            cell(-100, -30) + land(-100, -30) + cell(300, 500) + land(300, 500) + cell(0, 0) +
+            cell(400, 600) + record('LAND', sub('INTV', struct.pack('<ii', 400, 600)),
+                                    sub('DATA', struct.pack('<I', 4))))
+        # A LAND-only override and another disconnected island contributed by
+        # a later master must join the ordinary index without a geographic cap.
+        (self.root / 'mainland.esm').write_bytes(header('base.esm') + palette('override.tga') +
+            land(-100, -30, 20) + cell(-101, -30) + land(-101, -30, 20) + land(-200, 10))
+        self.profile.write_text(json.dumps({'version': 1, 'game': 'Morrowind',
+            'data_root': str(self.root), 'plugins': ['base.esm', 'mainland.esm'], 'archives': []}))
+
+        def audit():
+            result = subprocess.run([PROBE, '--tes3-terrain-coverage', str(self.profile)],
+                text=True, capture_output=True, timeout=30)
+            return result, json.loads(result.stdout)
+
+        result, report = audit()
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(report['occupied_land_cells'], 4)
+        self.assertEqual(report['no_land_cells'], 1)
+        self.assertEqual(report['land_without_surface_cells'], 1)
+        self.assertEqual([c['grid'] for c in report['cells']],
+                         [[-200, 10], [-101, -30], [-100, -30], [0, 0], [300, 500], [400, 600]])
+        overridden = next(c for c in report['cells'] if c['grid'] == [-100, -30])
+        self.assertEqual(overridden['height_range'], [160, 160])
+        self.assertEqual(overridden['land_providers'], ['base.esm', 'mainland.esm'])
+        self.assertIn('textures\\override.tga', overridden['material_sources'])
+        for c in report['cells']:
+            if c['status'] == 'passed':
+                self.assertEqual(len(c['levels']), 7)
+                self.assertGreater(c['levels'][0]['triangles'], c['levels'][-1]['triangles'])
+        # Missing winning material cannot be hidden by the old texture or default.
+        (self.root / 'textures/override.tga').unlink()
+        result, report = audit()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(report['ok'])
+        self.assertGreater(report['failures'], 0)
+        (self.root / 'textures/override.tga').write_bytes(tga)
+        # Authored LAND with no height data is a derivation failure, not ocean.
+        with (self.root / 'mainland.esm').open('ab') as stream:
+            stream.write(cell(900, -900) + record('LAND', sub('INTV', struct.pack('<ii', 900, -900)),
+                                                 sub('DATA', struct.pack('<I', 1))))
+        result, report = audit()
+        self.assertNotEqual(result.returncode, 0)
+        invalid = next(c for c in report['cells'] if c['grid'] == [900, -900])
+        self.assertEqual(invalid['status'], 'failed')
+        self.assertEqual(report['no_land_cells'], 1)
+        with (self.root / 'mainland.esm').open('ab') as stream:
+            stream.write(record('LAND', sub('INTV', struct.pack('<ii', -100, -30)),
+                                sub('DATA', struct.pack('<I', 1))))
+        result, report = audit()
+        overridden = next(c for c in report['cells'] if c['grid'] == [-100, -30])
+        self.assertEqual(overridden['status'], 'failed')
+        self.assertNotEqual(result.returncode, 0)
+        (self.root / 'base.esm').write_bytes(header() + cell(0, 0))
+        self.profile.write_text(json.dumps({'version': 1, 'game': 'Morrowind',
+            'data_root': str(self.root), 'plugins': ['base.esm'], 'archives': []}))
+        result, report = audit()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(report['occupied_land_cells'], 0)
+        self.assertFalse(report['ok'])
+
 
 if __name__ == '__main__':
     unittest.main()

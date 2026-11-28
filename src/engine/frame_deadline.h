@@ -16,6 +16,7 @@ public:
                          ? static_cast<std::int64_t>(1000000.0 / maxFps) : 0),
           m_targetUs(nowUs) {}
 
+    void rebase(std::int64_t nowUs) { m_targetUs = nowUs; }
     bool enabled() const { return m_periodUs != 0; }
     std::int64_t advance() { return m_targetUs += m_periodUs; }
     std::int64_t targetUs() const { return m_targetUs; }

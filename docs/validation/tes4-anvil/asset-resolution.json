@@ -1,0 +1,281 @@
+{
+  "status": "Asset failures resolved for user-authorized local repair profile; visual acceptance pending",
+  "load_order_fingerprint": "1p_2df3422c91b62492",
+  "asset_layer_fingerprint": "225adc77f3819a8d2ff0c5dfec5be947-b46d002f86c5da3f",
+  "summary": {
+    "assets": 2269,
+    "cells": 177,
+    "exclusions": 1078,
+    "issues": 28
+  },
+  "issue_counts": {
+    "scene_assembly": 16,
+    "nonfinite_geometry": 11,
+    "missing_asset": 1
+  },
+  "resolved_texture_dependencies": [
+    "textures\\trees\\shrubazalealeavessu.dds",
+    "textures\\trees\\shrubboxwoodleaves.dds",
+    "textures\\trees\\",
+    "textures\\trees\\shrubeuonymusleavessu.dds",
+    "textures\\c:\\hope\\idv\\forsythia\\\\shrubboxwoodbark.dds",
+    "textures\\trees\\shrubforsythiasu.dds",
+    "textures\\trees\\shrubgenericdaphneleavesfa.dds",
+    "textures\\trees\\shrubinkberrysu.dds",
+    "textures\\trees\\shrubmugopineleaves.dds",
+    "textures\\trees\\shrubrhododendronsu.dds",
+    "textures\\trees\\shrubseabuckthornsu.dds",
+    "textures\\trees\\treecottonwoodleavessu.dds",
+    "textures\\trees\\treedogwoodleavessu.dds",
+    "textures\\trees\\treeeasthemlockleaves.dds",
+    "textures\\trees\\treeenglishoakleavesfa.dds",
+    "textures\\trees\\treegcsycamoreleavessu.dds",
+    "textures\\trees\\treeginkgoleaves.dds",
+    "textures\\trees\\treejuniperleaves.dds",
+    "textures\\trees\\treewhitepineneedles.dds"
+  ],
+  "remaining_asset_failures": [
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"AnvilDoorUC01:39\",\"uvsFinite\":false}",
+      "identity": "meshes\\architecture\\anvil\\anvildooruc01.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"AnvilDoorUC02:39\",\"uvsFinite\":false}",
+      "identity": "meshes\\architecture\\anvil\\anvildooruc02.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleFat03:1\",\"uvsFinite\":false}",
+      "identity": "meshes\\clutter\\candlefat03.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"LowerPainting07:1\",\"uvsFinite\":false}",
+      "identity": "meshes\\clutter\\lowerclass\\lowerpainting07.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"LowerPainting08:1\",\"uvsFinite\":false}",
+      "identity": "meshes\\clutter\\lowerclass\\lowerpainting08.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"LowerPainting09:1\",\"uvsFinite\":false}",
+      "identity": "meshes\\clutter\\lowerclass\\lowerpainting09.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleFat03:1\",\"uvsFinite\":false}",
+      "identity": "meshes\\lights\\candlefat03.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleFat03Fake:1\",\"uvsFinite\":false}",
+      "identity": "meshes\\lights\\candlefat03fake.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloor02:3\",\"uvsFinite\":false}",
+      "identity": "meshes\\lights\\middlecandlestickfloor02.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloor03:3\",\"uvsFinite\":false}",
+      "identity": "meshes\\lights\\middlecandlestickfloor03.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloor03Fake:3\",\"uvsFinite\":false}",
+      "identity": "meshes\\lights\\middlecandlestickfloor03fake.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\architecture\\anvil\\lorgenburn.dds",
+      "identity": "textures\\architecture\\anvil\\lorgenburn.dds",
+      "kind": "missing_asset"
+    }
+  ],
+  "source_uv_affected_triangles": [
+    {
+      "path": "meshes\\architecture\\anvil\\anvildooruc01.nif",
+      "shape": "AnvilDoorUC01:39",
+      "triangle_count": 3,
+      "minimum_double_area": 24.830079854040594,
+      "maximum_double_area": 180.20915722628027
+    },
+    {
+      "path": "meshes\\architecture\\anvil\\anvildooruc02.nif",
+      "shape": "AnvilDoorUC02:39",
+      "triangle_count": 3,
+      "minimum_double_area": 24.830079854040594,
+      "maximum_double_area": 180.20915722628027
+    },
+    {
+      "path": "meshes\\clutter\\candlefat03.nif",
+      "shape": "CandleFat03:1",
+      "triangle_count": 6,
+      "minimum_double_area": 0.05659511892556403,
+      "maximum_double_area": 0.13505554687267787
+    },
+    {
+      "path": "meshes\\clutter\\lowerclass\\lowerpainting07.nif",
+      "shape": "LowerPainting07:1",
+      "triangle_count": 4,
+      "minimum_double_area": 0.16462461143332047,
+      "maximum_double_area": 0.49387727192959263
+    },
+    {
+      "path": "meshes\\clutter\\lowerclass\\lowerpainting08.nif",
+      "shape": "LowerPainting08:1",
+      "triangle_count": 4,
+      "minimum_double_area": 0.10674294172541597,
+      "maximum_double_area": 0.32023041136901387
+    },
+    {
+      "path": "meshes\\clutter\\lowerclass\\lowerpainting09.nif",
+      "shape": "LowerPainting09:1",
+      "triangle_count": 4,
+      "minimum_double_area": 0.04977585609506402,
+      "maximum_double_area": 0.14932880951569794
+    },
+    {
+      "path": "meshes\\lights\\candlefat03.nif",
+      "shape": "CandleFat03:1",
+      "triangle_count": 6,
+      "minimum_double_area": 0.05659511892556403,
+      "maximum_double_area": 0.13505554687267787
+    },
+    {
+      "path": "meshes\\lights\\candlefat03fake.nif",
+      "shape": "CandleFat03Fake:1",
+      "triangle_count": 6,
+      "minimum_double_area": 0.05659511892556403,
+      "maximum_double_area": 0.13505554687267787
+    },
+    {
+      "path": "meshes\\lights\\middlecandlestickfloor02.nif",
+      "shape": "MiddleCandlestickFloor02:3",
+      "triangle_count": 6,
+      "minimum_double_area": 0.056595933959572006,
+      "maximum_double_area": 0.1350573111690986
+    },
+    {
+      "path": "meshes\\lights\\middlecandlestickfloor03.nif",
+      "shape": "MiddleCandlestickFloor03:3",
+      "triangle_count": 6,
+      "minimum_double_area": 0.006649616401281468,
+      "maximum_double_area": 0.015105617255641779
+    },
+    {
+      "path": "meshes\\lights\\middlecandlestickfloor03fake.nif",
+      "shape": "MiddleCandlestickFloor03Fake:3",
+      "triangle_count": 6,
+      "minimum_double_area": 0.006649616401281468,
+      "maximum_double_area": 0.015105617255641779
+    }
+  ],
+  "local_report": "captures/anvil-tes4/audit/report-assets-fixed.json",
+  "repaired_profile": {
+    "local_profile": "captures/anvil-tes4/repairs/profile.json",
+    "local_report": "captures/anvil-tes4/repairs/audit.json",
+    "local_manifest": "captures/anvil-tes4/repairs/manifest.json",
+    "asset_layer_fingerprint": "2b6eec127a72a6e4280cfd7ead373a0a-b46d002f86c5da3f-91cfca1d3bb379ff",
+    "summary": {
+      "assets": 2269,
+      "cells": 177,
+      "exclusions": 1078,
+      "issues": 15
+    },
+    "issue_counts": {
+      "scene_assembly": 15
+    },
+    "remaining_asset_failures": [],
+    "overlay_assets_resolved": 12,
+    "uv_pairs_reconstructed": 39,
+    "reconstruction_methods": {
+      "identical-position": 12,
+      "nearest-finite-vertices": 6,
+      "finite-edge-neighbours": 21
+    },
+    "repairs": [
+      {
+        "path": "meshes\\architecture\\anvil\\anvildooruc01.nif",
+        "source_sha256": "0a2fcc1c7d3dff451679f0d86414af13ee4a67c033a0c32f983b091fb80987e7",
+        "output_sha256": "703afdfd8e281157c54fcef578426eb0639d7c6443a193b31b338908c4f17f40"
+      },
+      {
+        "path": "meshes\\architecture\\anvil\\anvildooruc02.nif",
+        "source_sha256": "e0fcf5b7989757d9450844292ae714214c1842273f8d760edeb9a2675695f11c",
+        "output_sha256": "569f324806df7f37f2109b3efd5973462db4b457abd82d9aede4b43fcd8c829c"
+      },
+      {
+        "path": "meshes\\clutter\\candlefat03.nif",
+        "source_sha256": "4655c34ec3507afe5f0f335935c43375a48bdf24fb1db033364158db39079e82",
+        "output_sha256": "c67d00e8e650c071e3f077dccd7c66daa4e8f6bdf2deb5aa2acc5044d4da3228"
+      },
+      {
+        "path": "meshes\\clutter\\lowerclass\\lowerpainting07.nif",
+        "source_sha256": "89ee945812c415ece9394058c6c6b770201cf08b7694e7e0710508c6c6cc6cdc",
+        "output_sha256": "693c2acbdb1e8c8946a7cd0403d7091c95c4a5535d1b0400a9410ab816853330"
+      },
+      {
+        "path": "meshes\\clutter\\lowerclass\\lowerpainting08.nif",
+        "source_sha256": "0c6750c5c80e7feb543b474c3e58b114acc7daaeaa07cf4a9f8a240836dab226",
+        "output_sha256": "e91420339d44e42c24ce33a48b6f25f5e3c4b2a700c476c62221c482268d754e"
+      },
+      {
+        "path": "meshes\\clutter\\lowerclass\\lowerpainting09.nif",
+        "source_sha256": "1cf0debd956f7dd4de6c59f40273146b308844a9672c4dc5ac0a8f5be453e754",
+        "output_sha256": "3eb87bffbc0c9020aadbaff8c48dbfc7a2e97a69b1d971dd9da695319f491d22"
+      },
+      {
+        "path": "meshes\\lights\\candlefat03.nif",
+        "source_sha256": "4b83ad160aab54806c9d493ddce5c33372830d9d9c44a4d62f7e7832c09175fb",
+        "output_sha256": "d91d9b9d722462719bf46aaa14c25e7a012373e66f0d1976dace963a746bd246"
+      },
+      {
+        "path": "meshes\\lights\\candlefat03fake.nif",
+        "source_sha256": "aae44b64eeeff201214cafc3dbec190ccb4609dfbedaefb03f3f1b3e7549a19b",
+        "output_sha256": "42a96d0b04661babe94ed6b137b367bb28fae6f90d863b111e664db2259281e0"
+      },
+      {
+        "path": "meshes\\lights\\middlecandlestickfloor02.nif",
+        "source_sha256": "e75a0cf017e03d5bd1b748af9f58f50ace2da6b6f802090c0336181c141111fe",
+        "output_sha256": "f52761e208e6e0961392523d0364ce7cd35901de5bb5994837b239b882a25df1"
+      },
+      {
+        "path": "meshes\\lights\\middlecandlestickfloor03.nif",
+        "source_sha256": "1af609165df7546457e83305ea347c47b856c6cb865cdf29bcc7da3d0f037641",
+        "output_sha256": "2277ffad80c47152a624b0f171062c9e295c3bbfacd472b8298a076dfe2a7d60"
+      },
+      {
+        "path": "meshes\\lights\\middlecandlestickfloor03fake.nif",
+        "source_sha256": "77a96cd5112ea44e6ffcf074ae67453a992617b26b7a3fe9f41aa352aa3bbad7",
+        "output_sha256": "62ba9c7175954b24207fc949e545ee9361bbd505cec5988f353f8dd192259b57"
+      },
+      {
+        "path": "textures/architecture/anvil/lorgenburn.dds",
+        "method": "explicit-authored-texture-alias",
+        "source_path": "textures\\effects\\sigilflamefx01.dds",
+        "source_archive": "Oblivion - Textures - Compressed.bsa",
+        "output_sha256": "a0f4b80d2b6017bd455628ede33e723beb0a3e5dc3b3fd2205fca12adb6b3ca7"
+      }
+    ],
+    "visual_status": "Unverified: local reconstructions, not original authored assets"
+  },
+  "verification": {
+    "preset": "linux-vcpkg-relwithdebinfo",
+    "ctest_targets_passed": 69,
+    "synthetic_audit_cases": 37,
+    "revision": "ec9a8e320a47710cce0b5153daf514135c62e210",
+    "dirty_worktree": true,
+    "implementation_sha256": {
+      "src/import/bethesda/spt_scene.cc": "21bdd8ac57d974a3af441b6e3bbfe1135acc53f45a5fe27cf2851ec3bab99b96",
+      "src/tools/scene_asset_audit.cc": "6017d8bfa7919bf17ed08872cce953663ce08e34eea8a892ac06b6aef0605887",
+      "scripts/tes4_asset_repairs.py": "490e92fe7dc86296e5fd50587504241657fc90bd264caf2f39b684d65734d169",
+      "tests/bethesda_import_tests.cc": "8ac041a9010c923eb5cbc8f0f21759a163b67ec00cb635d0f1ba01bbea826141",
+      "tests/tes4_scene_asset_audit_tests.py": "4856c3661aa160e63cbf9efd475f7f6e1921acaec317791ab9a2a05f865a3f28"
+    }
+  }
+}

@@ -11,6 +11,8 @@
 namespace odai::engine {
 
 struct FrameTimingSample {
+    bool presentPacingRequested = false;
+    render::PresentFeedbackPacingStats presentPacing{};
     std::uint64_t frame = 0;
     double startSeconds = 0;
     float cpuMs = 0, tickMs = 0, renderMs = 0;
@@ -60,7 +62,9 @@ public:
                 ",activation_version,schedule_gather_ms,schedule_resolve_ms,gameplay_index_ms"
                 ",gameplay_residency_ms,cell_doors_ms,schedule_candidate_checks"
                 ",schedule_reservation_checks,activation_instances"
-                ",pacing_version,max_fps,pacing_wait_ms,pacing_late_ms";
+                ",pacing_version,max_fps,pacing_wait_ms,pacing_late_ms"
+                ",present_pacing_version,present_pacing_requested,present_pacing_locked,present_pacing_period_ms"
+                ",present_pacing_wait_ms,present_pacing_late_ms,present_pacing_phase_error_ms,present_pacing_feedback_age_ms";
         }
         m_stream << '\n';
     }
@@ -125,7 +129,10 @@ private:
                 << ',' << s.tick.gameplayIndexMs << ',' << s.tick.gameplayResidencyMs
                 << ',' << s.tick.cellDoorsMs << ',' << s.tick.scheduleCandidateChecks
                 << ',' << s.tick.scheduleReservationChecks << ',' << s.tick.activationInstances
-                << ",1," << s.maxFps << ',' << s.pacingWaitMs << ',' << s.pacingLateMs;
+                << ",1," << s.maxFps << ',' << s.pacingWaitMs << ',' << s.pacingLateMs
+                << ",1," << s.presentPacingRequested << ',' << s.presentPacing.locked << ',' << s.presentPacing.periodMs
+                << ',' << s.presentPacing.waitMs << ',' << s.presentPacing.lateMs
+                << ',' << s.presentPacing.phaseErrorMs << ',' << s.presentPacing.feedbackAgeMs;
         }
         m_stream << '\n';
         m_pending.reset();

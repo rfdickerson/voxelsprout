@@ -350,9 +350,9 @@ bool sameSpace(const RuntimeSpaceState& left, const RuntimeSpaceState& right) {
     return left == right;
 }
 
-bool sharesFaction(const ActorArchetype& actor, const ActivityAnchor& anchor) {
+bool sharesFaction(const std::vector<RecordKey>& sortedFactions, const ActivityAnchor& anchor) {
     return anchor.faction.valid() && std::binary_search(
-        actor.factions.begin(), actor.factions.end(), anchor.faction);
+        sortedFactions.begin(), sortedFactions.end(), anchor.faction);
 }
 
 std::string lowerAscii(std::string value) {
@@ -844,23 +844,33 @@ ScheduleCompileResult SystemicScheduleCompiler::compile(
         return value != nullptr && std::string_view(value) == "1";
     }();
     ScheduleCompileResult result;
-    std::vector<ActivityAnchor> anchors;
-    std::vector<ActorArchetype> actors;
-    for (const GameplayCellPayload& cell : cells) {
-        anchors.insert(anchors.end(), cell.anchors.begin(), cell.anchors.end());
-        actors.insert(actors.end(), cell.actors.begin(), cell.actors.end());
+    // Borrow immutable cell records for this synchronous compilation. Copying
+    // all their strings, tags and authored packages on every arrival dominated
+    // foreground gather time; only pointer arrays need sorting/deduplication.
+    std::vector<const ActivityAnchor*> anchors;
+    std::vector<const ActorArchetype*> actors;
+    std::size_t anchorCount = 0, actorCount = 0;
+    for (const auto& cell : cells) {
+        anchorCount += cell.anchors.size();
+        actorCount += cell.actors.size();
     }
-    std::sort(anchors.begin(), anchors.end(), [](const auto& left, const auto& right) {
-        return std::tie(left.object, left.kind) < std::tie(right.object, right.kind);
+    anchors.reserve(anchorCount);
+    actors.reserve(actorCount);
+    for (const auto& cell : cells) {
+        for (const auto& anchor : cell.anchors) anchors.push_back(&anchor);
+        for (const auto& actor : cell.actors) actors.push_back(&actor);
+    }
+    std::sort(anchors.begin(), anchors.end(), [](const auto* left, const auto* right) {
+        return std::tie(left->object, left->kind) < std::tie(right->object, right->kind);
     });
-    anchors.erase(std::unique(anchors.begin(), anchors.end(), [](const auto& left, const auto& right) {
-        return left.object == right.object && left.kind == right.kind;
+    anchors.erase(std::unique(anchors.begin(), anchors.end(), [](const auto* left, const auto* right) {
+        return left->object == right->object && left->kind == right->kind;
     }), anchors.end());
-    std::sort(actors.begin(), actors.end(), [](const auto& left, const auto& right) {
-        return left.actor < right.actor;
+    std::sort(actors.begin(), actors.end(), [](const auto* left, const auto* right) {
+        return left->actor < right->actor;
     });
-    actors.erase(std::unique(actors.begin(), actors.end(), [](const auto& left, const auto& right) {
-        return left.actor == right.actor;
+    actors.erase(std::unique(actors.begin(), actors.end(), [](const auto* left, const auto* right) {
+        return left->actor == right->actor;
     }), actors.end());
 
     if (stats) stats->gatherMs = compileTimer.elapsedMs();
@@ -875,11 +885,12 @@ ScheduleCompileResult SystemicScheduleCompiler::compile(
     // one object share the same reservation vector; std::map keeps it stable.
     // This replaces a RecordKey tree lookup for every actor/package/candidate.
     std::map<ActivityAnchorKind, std::vector<AnchorCandidate>> anchorsByKind;
-    for (const auto& anchor : anchors) {
-        if (anchor.reachable && anchor.object.valid())
-            anchorsByKind[anchor.kind].push_back({&anchor, &reservations[anchor.object]});
+    for (const auto* anchor : anchors) {
+        if (anchor->reachable && anchor->object.valid())
+            anchorsByKind[anchor->kind].push_back({anchor, &reservations[anchor->object]});
     }
-    const auto chooseAnchor = [&](const ActorArchetype& actor, ActivityAnchorKind kind,
+    const auto chooseAnchor = [&](const ActorArchetype& actor, const std::vector<RecordKey>& factions,
+                                  ActivityAnchorKind kind,
                                   std::uint16_t start, std::uint16_t end) -> ObjectId {
         const ActivityAnchor* best = nullptr;
         std::vector<Reservation>* bestReservations = nullptr;
@@ -898,7 +909,7 @@ ScheduleCompileResult SystemicScheduleCompiler::compile(
             double score = sameSpace(actor.homeSpace, anchor.space) ? 500.0 : 0.0;
             if (anchor.owner == actor.actor ||
                 (actor.owner.valid() && anchor.owner == actor.owner)) score += 2000.0;
-            if (sharesFaction(actor, anchor)) score += 1000.0;
+            if (sharesFaction(factions, anchor)) score += 1000.0;
             const double dx = actor.authoredPosition[0] - anchor.position[0];
             const double dy = actor.authoredPosition[1] - anchor.position[1];
             const double dz = actor.authoredPosition[2] - anchor.position[2];
@@ -915,15 +926,19 @@ ScheduleCompileResult SystemicScheduleCompiler::compile(
         return best->object;
     };
 
-    for (ActorArchetype& actor : actors) {
-        std::sort(actor.factions.begin(), actor.factions.end());
+    for (const auto* actorPointer : actors) {
+        const ActorArchetype& actor = *actorPointer;
+        // Only this small membership index needs an owned, sorted copy.
+        // Keep logarithmic faction lookup without mutating borrowed records.
+        auto factions = actor.factions;
+        std::sort(factions.begin(), factions.end());
         ActorSchedule schedule;
         schedule.actor = actor.actor;
         const std::vector<TemplateEntry> generated = templateFor(actor.roles);
         for (std::size_t index = 0u; index < generated.size(); ++index) {
             const TemplateEntry& entry = generated[index];
             const ObjectId anchor = chooseAnchor(
-                actor, entry.anchorKind, entry.start, entry.end);
+                actor, factions, entry.anchorKind, entry.start, entry.end);
             ScheduleEntry scheduled;
             scheduled.packageId = "generated:" + std::to_string(index);
             scheduled.startMinute = entry.start;
@@ -947,7 +962,7 @@ ScheduleCompileResult SystemicScheduleCompiler::compile(
         for (const BehaviorPackage& package : actor.authoredPackages) {
             ObjectId anchor = package.explicitAnchor;
             if (!anchor.valid()) {
-                anchor = chooseAnchor(actor, package.anchorKind,
+                anchor = chooseAnchor(actor, factions, package.anchorKind,
                     package.startMinute, package.endMinute);
             }
             if (!anchor.valid()) {

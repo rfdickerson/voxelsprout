@@ -1,0 +1,224 @@
+{
+  "date": "2026-10-07",
+  "scope": "All winning NIF assets in the locally pinned installed Oblivion archive profile, including loose overrides",
+  "summary": {
+    "emptyStaticModels": 128,
+    "issues": 40,
+    "nifs": 9459,
+    "parsed": 9456,
+    "triangles": 15843124
+  },
+  "passed": false,
+  "issues": [
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"AnvilDoorUC01:39\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\architecture\\anvil\\anvildooruc01.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"AnvilDoorUC02:39\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\architecture\\anvil\\anvildooruc02.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"ANCastleComplete01_far:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\architecture\\castle\\anvil\\ancastlecomplete01_far.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":false,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"FarmhouseInterior02:2\",\"uvsFinite\":true}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\architecture\\farmhouse\\farmhouseinterior02.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"Kvatchcorner02:2\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\architecture\\kvatch\\kvatchcorner02.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"Gauntlet_gnd:0\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\armor\\imperialwatch\\m\\gauntlets_gnd.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"Gauntlet_gnd:0\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\armor\\legion\\m\\gauntlets_gnd.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"Hand\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\armor\\legiondragon\\m\\gauntlets.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"Gauntlet_gnd:0\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\armor\\legiondragon\\m\\gauntlets_gnd.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"UpperBody:2\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clothes\\apronrythes\\f\\apronrythes.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"UpperBody:2\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clothes\\apronrythes\\m\\apronrythes.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleFat03:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clutter\\candlefat03.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleSkinny04:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clutter\\candleskinny04.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"LowerPainting01:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clutter\\lowerclass\\lowerpainting01.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"LowerPainting02:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clutter\\lowerclass\\lowerpainting02.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"LowerPainting03:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clutter\\lowerclass\\lowerpainting03.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"LowerPainting04:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clutter\\lowerclass\\lowerpainting04.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"LowerPainting07:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clutter\\lowerclass\\lowerpainting07.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"LowerPainting08:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clutter\\lowerclass\\lowerpainting08.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"LowerPainting09:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clutter\\lowerclass\\lowerpainting09.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloor06:3\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clutter\\middlecandlestickfloor01evil.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloor02:3\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clutter\\middlecandlestickfloor02.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloor03:3\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\clutter\\middlecandlestickfloor03.nif"
+    },
+    {
+      "detail": "Invalid or truncated NIF record separator before 'NiNode'",
+      "kind": "parse",
+      "path": "meshes\\creatures\\minotaur\\minotaurold.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":false,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"RuinsHallNxDeadEndCollapse:137\",\"uvsFinite\":true}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\dungeons\\ruininteriors\\hallsnarrow\\ruinshallnxdeadendcollapse.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleFat03:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\lights\\candlefat03.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleFat03Fake:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\lights\\candlefat03fake.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleFatEvil03:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\lights\\candlefatevil03.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleFatEvil03Fake:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\lights\\candlefatevil03fake.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleSkinny04:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\lights\\candleskinny04.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleSkinny04Fake:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\lights\\candleskinny04fake.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleSkinnyEvil04Fake:1\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\lights\\candleskinnyevil04fake.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloor02:3\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\lights\\middlecandlestickfloor02.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloor02Fake:3\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\lights\\middlecandlestickfloor02fake.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloor03:3\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\lights\\middlecandlestickfloor03.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloor03Fake:3\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\lights\\middlecandlestickfloor03fake.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloorEvil02Fake:3\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\lights\\middlecandlestickfloorevil02fake.nif"
+    },
+    {
+      "detail": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloorEvil03Fake:3\",\"uvsFinite\":false}",
+      "kind": "nonfinite_geometry",
+      "path": "meshes\\lights\\middlecandlestickfloorevil03fake.nif"
+    },
+    {
+      "detail": "Unsupported NIF version 4.2.1.0 (\"NetImmerse File Format, Version 4.2.1.0\"); 4.0.0.2, 10.0.1.0/2, 10.1.0.101 through 10.2.0.0, 20.0.0.4/5 and 20.2.0.7 are supported",
+      "kind": "parse",
+      "path": "meshes\\marker_map.nif"
+    },
+    {
+      "detail": "Unsupported NIF version 3.3.0.13 (\"NetImmerse File Format, Version 3.3.0.13\"); 4.0.0.2, 10.0.1.0/2, 10.1.0.101 through 10.2.0.0, 20.0.0.4/5 and 20.2.0.7 are supported",
+      "kind": "parse",
+      "path": "meshes\\marker_radius.nif"
+    }
+  ],
+  "winding": {
+    "strongly_opposed_single_sided_shapes": 0,
+    "normal_winding_repairs": 2,
+    "qualification": "Normal agreement is diagnostic. Strip parity, stencil front faces, mirrored transforms and their cancellation have independent synthetic expected-index checks."
+  },
+  "limitations": [
+    "Static geometry decoding does not certify animation, particles, textures or scene assembly.",
+    "Normal agreement is diagnostic; mixed and two-sided faces are not automatically repaired.",
+    "Empty static models require separate skeleton, collision or effect interpretation."
+  ]
+}

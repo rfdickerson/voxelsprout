@@ -5,6 +5,18 @@
 #include <initializer_list>
 
 int main() {
+    assert(!taaIsReactive(1.0f));
+    assert(!taaIsReactive(0.0f));
+    assert(taaIsReactive(taaWaterReactiveAlpha()));
+    // A single water sample must mark mixed pylon silhouettes after MSAA.
+    for (int samples : {1, 2, 4, 8}) {
+        for (int water = 1; water <= samples; ++water) {
+            assert(taaIsReactive((water * taaWaterReactiveAlpha() + samples - water) / samples));
+        }
+    }
+    // A formerly wet pixel must not supply valid opaque-depth history.
+    assert(!taaDepthMatches(0.0f, 500.0f));
+
     // A single valid bilinear tap must retain accumulation at a leaf silhouette.
     // No valid taps must still reject history, and tiny slivers fade safely.
     assert(taaHistoryConfidence(0.25f) == 1.0f);

@@ -69,6 +69,11 @@ struct FramePacingSettings {
     std::uint32_t maxQueuedFrames = 3;
 };
 
+struct PresentFeedbackPacingStats {
+    bool locked = false;
+    double periodMs = 0, waitMs = 0, lateMs = 0, phaseErrorMs = 0, feedbackAgeMs = 0;
+};
+
 struct FramePacingStats {
     // Attempt changes even on an early return. Zero submissionId means no GPU
     // frame was submitted; presentAccepted is queue acceptance, not scanout.

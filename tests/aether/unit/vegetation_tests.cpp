@@ -1,0 +1,176 @@
+#include <aether/formats/spt.hpp>
+#include <aether/content/resolution.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <limits>
+#include "content_fixtures.hpp"
+#include "../../../src/aether/app/spt_report.hpp"
+#include <sstream>
+using namespace content_fixtures;
+using namespace aether::formats;
+namespace {
+Bytes spt() { Bytes b; u32(b,1000); u32(b,12); text(b,"__IdvSpt_02_"); return b; }
+void real(Bytes& b, float f) { u32(b,std::bit_cast<std::uint32_t>(f)); }
+Bytes tree_payload(std::uint32_t seed = 17) {
+    auto b = subrecord(1,"MODL",zstring("\\TreeSynthetic.spt"));
+    append(b,subrecord(1,"ICON",zstring("TreeSyntheticLeaves.dds")));
+    Bytes seeds; u32(seeds,seed); u32(seeds,99); append(b,subrecord(1,"SNAM",seeds));
+    Bytes data; for(float f : {1.f,2.f,3.f,4.f,5.f}) real(data,f);
+    u32(data,0xcdcdcdcd); real(data,6.f); real(data,7.f); append(b,subrecord(1,"CNAM",data));
+    Bytes dims; real(dims,100); real(dims,200); append(b,subrecord(1,"BNAM",dims));
+    append(b,subrecord(1,"ZZZZ",Bytes{std::byte{0xab}})); return b;
+}
+Bytes tree_record(const Bytes& payload) { auto b=record(1,"TREE",payload); patch32(b,12,0x800); return b; }
+auto metadata(const Bytes& payload) {
+    auto b=plugin_header(1); append(b,tree_record(payload));
+    return read_plugin_metadata(b,Profile::oblivion);
+}
+}
+TEST_CASE("SPT known prefix preserves offsets and does not scan unknown payload", "[vegetation]") {
+    auto b=spt(); u32(b,1002); u32(b,2000); u32(b,9); text(b,"bark.tga"); b.push_back(std::byte{0});
+    u32(b,2002); b.push_back(std::byte{7}); u32(b,2005); u32(b,0x12345678);
+    u32(b,2006); real(b,180); const auto stop=b.size();
+    u32(b,6999); u32(b,2005); u32(b,123); // plausible tag inside unsupported data
+    auto r=inspect_spt(b,Profile::oblivion); REQUIRE(r); REQUIRE(r->unsupported);
+    CHECK(r->fields.size()==5); CHECK(r->fields[1].offset==24); CHECK(r->fields[1].size==17);
+    CHECK(std::get<std::string>(r->fields[1].value)=="bark.tga");
+    CHECK(std::get<std::uint32_t>(r->fields[3].value)==0x12345678);
+    CHECK(r->consumed_bytes==stop); CHECK(r->unsupported->tag==6999); CHECK(r->unsupported->remaining_bytes==12);
+    std::ostringstream json; aether::app::spt_json(json,r);
+    CHECK(json.str().find("\"generation_supported\":false")!=std::string::npos);
+}
+TEST_CASE("SPT bounds, encoding and profile failures are explicit", "[vegetation]") {
+    auto b=spt();
+    for(std::size_t n=0;n<b.size();++n) CHECK_FALSE(inspect_spt(std::span{b}.first(n),Profile::oblivion));
+    CHECK_FALSE(inspect_spt(b,Profile::morrowind)); CHECK_FALSE(inspect_spt(b,Profile::skyrim_classic));
+    auto bad=b; bad[19]=std::byte{'X'}; CHECK_FALSE(inspect_spt(bad,Profile::oblivion));
+    CHECK_FALSE(inspect_spt(b,Profile::oblivion,SptLimits{19,4096,65536}));
+    for(auto tag : {2000u,2001u,2002u,2003u,2005u,2006u,2007u}) {
+        auto field=b; u32(field,tag);
+        CHECK_FALSE(inspect_spt(field,Profile::oblivion));
+    }
+    u32(b,2000); u32(b,4); text(b,"abcd");
+    CHECK(inspect_spt(b,Profile::oblivion));
+    CHECK_FALSE(inspect_spt(b,Profile::oblivion,SptLimits{1024,0,64}));
+    CHECK_FALSE(inspect_spt(b,Profile::oblivion,SptLimits{1024,4,3}));
+    for(std::size_t n=21;n<b.size();++n) CHECK_FALSE(inspect_spt(std::span{b}.first(n),Profile::oblivion));
+    b.back()=std::byte{1}; CHECK_FALSE(inspect_spt(b,Profile::oblivion));
+    b=spt();u32(b,2001);real(b,std::numeric_limits<float>::infinity()); CHECK_FALSE(inspect_spt(b,Profile::oblivion));
+    b=spt();u32(b,1002);u32(b,1003);u32(b,1004);u32(b,1005);u32(b,1001);
+    CHECK(inspect_spt(b,Profile::oblivion)); // wire inspection, not hierarchy validation
+}
+TEST_CASE("TREE preserves complete seed array, signed shadow radius and opaque fields", "[vegetation]") {
+    auto r=metadata(tree_payload()); REQUIRE(r); REQUIRE(r->records.back().tree);
+    const auto& t=*r->records.back().tree;
+    CHECK(t.model=="\\TreeSynthetic.spt"); CHECK(t.leaf_texture=="TreeSyntheticLeaves.dds");
+    REQUIRE(t.seeds); CHECK(*t.seeds==std::vector<std::uint32_t>{17,99});
+    REQUIRE(t.data); CHECK(t.data->shadow_radius==-842150451); CHECK(t.data->rustle_speed==7.f);
+    REQUIRE(t.billboard_dimensions); CHECK((*t.billboard_dimensions)[1]==200.f);
+    REQUIRE(t.uninterpreted.size()==1); CHECK(t.uninterpreted[0].type==signature("ZZZZ"));
+    r=metadata({}); REQUIRE(r); CHECK_FALSE(r->records.back().tree->seeds);
+    r=metadata(subrecord(1,"SNAM",{})); REQUIRE(r); REQUIRE(r->records.back().tree->seeds);
+    CHECK(r->records.back().tree->seeds->empty());
+}
+TEST_CASE("TREE malformed fields fail without speculative defaults", "[vegetation]") {
+    for(auto name : {"SNAM","CNAM","BNAM"}) CHECK_FALSE(metadata(subrecord(1,name,Bytes(3))));
+    for(auto name : {"MODL","ICON"}) CHECK_FALSE(metadata(subrecord(1,name,Bytes{std::byte{'a'}})));
+    auto b=tree_payload(); append(b,subrecord(1,"SNAM",{})); CHECK_FALSE(metadata(b));
+    Bytes dims; real(dims,-1);real(dims,2); CHECK_FALSE(metadata(subrecord(1,"BNAM",dims)));
+    Bytes data(32); patch32(data,0,0x7fc00000); CHECK_FALSE(metadata(subrecord(1,"CNAM",data)));
+    RecordIndex raw{}; raw.type=signature("TREE");
+    raw.subrecords.push_back({signature("SNAM"),0,std::numeric_limits<std::size_t>::max(),4});
+    CHECK_FALSE(decode_oblivion_tree({},raw));
+}
+TEST_CASE("TREE overrides, deletion, revival and placed transforms retain provenance", "[vegetation][content]") {
+    using namespace aether::content;
+    auto base=plugin_header(1); append(base,tree_record(tree_payload(17)));
+    auto ref=form_record(1,"REFR",0x900,false,0x800);
+    Bytes transform; for(float f:{10.f,20.f,30.f,0.1f,0.2f,0.3f}) real(transform,f);
+    append(ref,subrecord(1,"DATA",transform)); Bytes scale;real(scale,1.5f);append(ref,subrecord(1,"XSCL",scale));
+    patch32(ref,4,static_cast<std::uint32_t>(ref.size()-20)); append(base,ref);
+    auto override=plugin_header(1,{"Base.esm"});append(override,tree_record(tree_payload(88)));
+    auto deletion=plugin_header(1,{"Base.esm"});append(deletion,form_record(1,"TREE",0x800,true));
+    auto revival=plugin_header(1,{"Base.esm"});append(revival,tree_record(tree_payload(42)));
+    std::vector<SourceInput> inputs{{"Base.esm","synthetic/base",base},{"Patch.esp","synthetic/patch",override},
+        {"Delete.esp","synthetic/delete",deletion},{"Revive.esp","synthetic/revive",revival}};
+    auto r=resolve(Profile::oblivion,std::span{inputs}.first(3)); REQUIRE(r);
+    REQUIRE(r->references.size()==1); CHECK(r->references[0].status==ReferenceStatus::deleted);
+    r=resolve(Profile::oblivion,inputs);REQUIRE(r);
+    const auto& history=r->records.at(FormIdentity{"base.esm",0x800}).history;REQUIRE(history.size()==4);
+    const auto& winner=r->sources[history.back().source.value];
+    CHECK(winner.provenance=="synthetic/revive"); CHECK(winner.bytes==revival);
+    REQUIRE(winner.metadata.records[history.back().record].tree->seeds);
+    CHECK(winner.metadata.records[history.back().record].tree->seeds->front()==42);
+    CHECK(r->references[0].status==ReferenceStatus::resolved);
+    const auto& placement=r->sources[0].metadata.records.back().placement;REQUIRE(placement);
+    REQUIRE(placement->transform); CHECK((*placement->transform)[2]==30.f); CHECK(placement->scale==1.5f);
+    patch32(base,base.size()-4,0x7fc00000); CHECK_FALSE(read_plugin_metadata(base,Profile::oblivion));
+}
+
+TEST_CASE("SPT level block wire fields retain opaque bytes and source ranges", "[vegetation]") {
+    auto b=spt();
+    u32(b,1014); u32(b,2);
+    const Bytes opaque{std::byte{'B'},std::byte{10},std::byte{9},std::byte{0},std::byte{255}};
+    for (int level=0; level<2; ++level) {
+        u32(b,1016);
+        for(auto tag : {6000u,6001u,6002u,6003u,6004u,6005u,6006u,6007u,6017u}) {
+            u32(b,tag);u32(b,static_cast<std::uint32_t>(opaque.size()));append(b,opaque);
+        }
+        u32(b,6008);u32(b,0xffffffff);u32(b,6009);u32(b,20);
+        for(auto tag : {6010u,6011u,6012u,6013u,6014u}) {u32(b,tag);real(b,-0.25f);}
+        u32(b,6015);b.push_back(std::byte{0});u32(b,6016);b.push_back(std::byte{255});
+        u32(b,1017);
+    }
+    u32(b,1015);const auto stop=b.size();u32(b,3000);u32(b,1016);
+    const auto original=b;
+    auto r=inspect_spt(b,Profile::oblivion);REQUIRE(r);REQUIRE(r->unsupported);
+    CHECK(b==original);CHECK(r->unsupported->tag==3000);CHECK(r->unsupported->offset==stop);
+    CHECK(r->consumed_bytes==stop);CHECK(r->unsupported->remaining_bytes==8);
+    CHECK(std::get<std::int32_t>(r->fields.front().value)==2);
+    std::size_t offset=20, blobs=0;
+    for(const auto& f:r->fields) {
+        CHECK(f.offset==offset); offset+=f.size;
+        if(f.kind==SptValueKind::opaque_bytes) {
+            CHECK(f.size==8+opaque.size());CHECK(std::get<Bytes>(f.value)==opaque);++blobs;
+            CHECK(std::equal(opaque.begin(),opaque.end(),b.begin()+static_cast<std::ptrdiff_t>(f.offset+8)));
+        }
+        if(f.tag==6008) CHECK(std::get<std::int32_t>(f.value)==-1);
+        if(f.kind==SptValueKind::real) CHECK(std::get<float>(f.value)==-0.25f);
+    }
+    CHECK(blobs==18);CHECK(offset==stop);
+    std::ostringstream json;aether::app::spt_json(json,r);
+    CHECK(json.str().find("\"semantics_supported\":false,\"data\":\"420a0900ff\"")!=std::string::npos);
+}
+
+TEST_CASE("SPT extended fields reject short payloads and enforce budgets", "[vegetation]") {
+    for(auto tag : {1014u,6008u,6009u,6010u,6011u,6012u,6013u,6014u,6015u,6016u,
+                   6000u,6001u,6002u,6003u,6004u,6005u,6006u,6007u,6017u}) {
+        auto b=spt();u32(b,tag);
+        const bool blob=(tag>=6000&&tag<=6007)||tag==6017;
+        if(blob) {u32(b,3);text(b,"abc");}
+        else if(tag==6015||tag==6016) b.push_back(std::byte{1});
+        else u32(b,0); // finite 0.0 or signed zero
+        for(std::size_t size=21;size<b.size();++size) {
+            auto r=inspect_spt(std::span{b}.first(size),Profile::oblivion);
+            REQUIRE_FALSE(r);CHECK(r.error().code==InspectionErrorCode::truncated);
+        }
+        REQUIRE(inspect_spt(b,Profile::oblivion));
+        if(blob) {
+            auto limits=SptLimits{};limits.max_blob_bytes=2;
+            auto r=inspect_spt(b,Profile::oblivion,limits);REQUIRE_FALSE(r);
+            CHECK(r.error().code==InspectionErrorCode::resource_limit);CHECK(r.error().offset==24);
+            patch32(b,24,0xffffffff);CHECK_FALSE(inspect_spt(b,Profile::oblivion));
+        }
+    }
+    for(auto tag:{6010u,6011u,6012u,6013u,6014u}) {
+        auto b=spt();u32(b,tag);u32(b,0x7fc00000);
+        auto r=inspect_spt(b,Profile::oblivion);REQUIRE_FALSE(r);CHECK(r.error().offset==24);
+        CHECK(r.error().code==InspectionErrorCode::invalid_format);
+    }
+    auto b=spt();u32(b,1014);u32(b,0x7fffffff); // never allocates/loops by declared count
+    REQUIRE(inspect_spt(b,Profile::oblivion));
+    u32(b,1016);auto limits=SptLimits{};limits.max_fields=1;
+    auto r=inspect_spt(b,Profile::oblivion,limits);REQUIRE_FALSE(r);
+    CHECK(r.error().code==InspectionErrorCode::resource_limit);CHECK(r.error().offset==28);
+    b=spt();u32(b,6000);u32(b,8);u32(b,6999);u32(b,1017); // embedded tags stay opaque
+    r=inspect_spt(b,Profile::oblivion);REQUIRE(r);CHECK(r->fields.size()==1);CHECK_FALSE(r->unsupported);
+}

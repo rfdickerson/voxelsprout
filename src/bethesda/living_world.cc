@@ -76,7 +76,7 @@ void LivingWorldSimulation::reset(LivingWorldConfig config) {
     if (!std::isfinite(m_config.timeScale) || m_config.timeScale < 0.0) {
         m_config.timeScale = 20.0;
     }
-    m_cells.clear();
+    m_cells = std::make_shared<std::vector<GameplayCellPayload>>();
     m_schedules = {};
     m_publicationStats = {};
     m_archetypes.clear();
@@ -92,15 +92,15 @@ void LivingWorldSimulation::reset(LivingWorldConfig config) {
 }
 
 void LivingWorldSimulation::installCells(std::vector<GameplayCellPayload> cells) {
-    m_cells = std::move(cells);
+    m_cells = std::make_shared<std::vector<GameplayCellPayload>>(std::move(cells));
     core::Stopwatch installTimer;
-    m_schedules = SystemicScheduleCompiler{}.compile(m_cells, &m_publicationStats);
+    m_schedules = SystemicScheduleCompiler{}.compile(*m_cells, &m_publicationStats);
     const float compileMs = installTimer.elapsedMs();
     const core::Stopwatch indexTimer;
     m_archetypes.clear();
     m_anchors.clear();
     m_physicsPolicies.clear();
-    for (const GameplayCellPayload& cell : m_cells) {
+    for (const GameplayCellPayload& cell : *m_cells) {
         for (const ActorArchetype& actor : cell.actors) {
             m_archetypes.insert_or_assign(actor.actor, actor);
         }
@@ -115,19 +115,20 @@ void LivingWorldSimulation::installCells(std::vector<GameplayCellPayload> cells)
     m_needsEvaluation = true;
     if (std::getenv("ODAI_STREAMING_DIAGNOSTICS"))
         VOX_LOGI("performance") << "gameplay install compile=" << compileMs
-            << " index=" << installTimer.elapsedMs() - compileMs << " cells=" << m_cells.size();
+            << " index=" << installTimer.elapsedMs() - compileMs << " cells=" << m_cells->size();
 }
 
 void LivingWorldSimulation::upsertCell(GameplayCellPayload cell) {
     m_publicationStats = {};
-    const auto existing = std::find_if(m_cells.begin(), m_cells.end(),
-        [&](const GameplayCellPayload& current) {
-            return current.space == cell.space;
-        });
-    if (existing != m_cells.end() && *existing == cell) return;
-    if (existing == m_cells.end()) {
-        m_cells.push_back(std::move(cell));
-        const auto& added = m_cells.back();
+    const auto unchanged = std::find_if(m_cells->begin(), m_cells->end(),
+        [&](const GameplayCellPayload& current) { return current.space == cell.space; });
+    if (unchanged != m_cells->end() && *unchanged == cell) return;
+    if (!m_cells.unique()) m_cells = std::make_shared<std::vector<GameplayCellPayload>>(*m_cells);
+    const auto existing = std::find_if(m_cells->begin(), m_cells->end(),
+        [&](const GameplayCellPayload& current) { return current.space == cell.space; });
+    if (existing == m_cells->end()) {
+        m_cells->push_back(std::move(cell));
+        const auto& added = m_cells->back();
         // A new cell is last in the original traversal order, so assigning its
         // keys preserves duplicate-key precedence without rebuilding old maps.
         const core::Stopwatch indexTimer;
@@ -135,15 +136,50 @@ void LivingWorldSimulation::upsertCell(GameplayCellPayload cell) {
         for (const auto& anchor : added.anchors) m_anchors.insert_or_assign(anchor.object, anchor);
         for (const auto& policy : added.physicsPolicies) m_physicsPolicies.insert_or_assign(policy.object, policy);
         const float indexMs = indexTimer.elapsedMs();
-        m_schedules = SystemicScheduleCompiler{}.compile(m_cells, &m_publicationStats);
+        m_schedules = SystemicScheduleCompiler{}.compile(*m_cells, &m_publicationStats);
         m_publicationStats.indexMs = indexMs;
         m_needsEvaluation = true;
     } else {
         // Replacement may remove keys or expose an earlier cell's duplicate.
         // Keep the complete rebuild for that less frequent case.
         *existing = std::move(cell);
-        installCells(std::move(m_cells));
+        installCells(std::move(*m_cells));
     }
+}
+
+LivingWorldSimulation::PreparedPublication LivingWorldSimulation::prepareUpsert(
+    CatalogSnapshot snapshot, GameplayCellPayload cell) {
+    PreparedPublication result;
+    result.expected = std::move(snapshot);
+    result.cells = std::make_shared<std::vector<GameplayCellPayload>>(*result.expected);
+    auto existing = std::find_if(result.cells->begin(), result.cells->end(),
+        [&](const auto& current) { return current.space == cell.space; });
+    if (existing == result.cells->end()) result.cells->push_back(std::move(cell));
+    else *existing = std::move(cell);
+    result.schedules = SystemicScheduleCompiler{}.compile(*result.cells);
+    for (const auto& payload : *result.cells) {
+        for (const auto& actor : payload.actors) result.archetypes.insert_or_assign(actor.actor, actor);
+        for (const auto& anchor : payload.anchors) result.anchors.insert_or_assign(anchor.object, anchor);
+        for (const auto& policy : payload.physicsPolicies) result.physicsPolicies.insert_or_assign(policy.object, policy);
+    }
+    return result;
+}
+
+bool LivingWorldSimulation::canPublish(const PreparedPublication& prepared) const {
+    return prepared.cells && prepared.expected == m_cells;
+}
+
+bool LivingWorldSimulation::publishPrepared(PreparedPublication& prepared) {
+    if (!canPublish(prepared)) return false;
+    // The caller retires the old owning buffers off the foreground thread.
+    m_cells.swap(prepared.cells);
+    std::swap(m_schedules, prepared.schedules);
+    m_archetypes.swap(prepared.archetypes);
+    m_anchors.swap(prepared.anchors);
+    m_physicsPolicies.swap(prepared.physicsPolicies);
+    m_publicationStats = {};
+    m_needsEvaluation = true;
+    return true;
 }
 
 void LivingWorldSimulation::setResidentSpaces(std::vector<RuntimeSpaceState> spaces) {
@@ -461,7 +497,7 @@ LivingWorldStep LivingWorldSimulation::advance(
     double fixedStepSeconds, BethesdaWorld& world,
     const LineOfSight& lineOfSight) {
     LivingWorldStep result;
-    if (!m_config.enabled || m_cells.empty()) return result;
+    if (!m_config.enabled || m_cells->empty()) return result;
     if (!std::isfinite(fixedStepSeconds) || fixedStepSeconds < 0.0) fixedStepSeconds = 0.0;
     m_fractionalGameMinute += fixedStepSeconds * m_config.timeScale / 60.0;
     const auto elapsed = static_cast<std::uint64_t>(std::floor(m_fractionalGameMinute));
@@ -483,7 +519,7 @@ LivingWorldStep LivingWorldSimulation::advanceGameMinutes(
     std::uint64_t minutes, BethesdaWorld& world,
     const LineOfSight& lineOfSight) {
     LivingWorldStep result;
-    if (!m_config.enabled || m_cells.empty()) return result;
+    if (!m_config.enabled || m_cells->empty()) return result;
     m_absoluteGameMinute += minutes;
     evaluateActors(world, result);
     processStimuli(world, lineOfSight, result);

@@ -179,6 +179,11 @@ void testCsvAttribution() {
     tickStall.tick.scheduleResolveMs = 4;
     tickStall.tick.scheduleReservationChecks = 12000;
     tickStall.tick.activationInstances = 250;
+    tickStall.presentPacingRequested = true;
+    tickStall.presentPacing.locked = true;
+    tickStall.presentPacing.periodMs = 16.667;
+    tickStall.presentPacing.waitMs = 5;
+    tickStall.presentPacing.phaseErrorMs = -0.01;
     tickStall.maxFps = 90;
     tickStall.pacingWaitMs = 2;
     tickStall.pacingLateMs = 0.07;
@@ -271,6 +276,10 @@ void testCsvAttribution() {
     expectTrue(rows[0]["pacing_version"] == "1" && rows[0]["max_fps"] == "90" &&
                rows[0]["pacing_wait_ms"] == "2" && rows[0]["pacing_late_ms"] == "0.07",
                "pacing waits retain original frame attribution outside CPU work");
+    expectTrue(rows[0]["present_pacing_version"] == "1" && rows[0]["present_pacing_locked"] == "1" &&
+               rows[0]["present_pacing_period_ms"] == "16.667" && rows[0]["present_pacing_wait_ms"] == "5" &&
+               rows[0]["present_pacing_phase_error_ms"] == "-0.01",
+               "feedback cadence and signed phase correction retain frame attribution");
     expectTrue(rows[0]["activation_version"] == "1" &&
                rows[0]["schedule_resolve_ms"] == "4" &&
                rows[0]["schedule_reservation_checks"] == "12000" &&

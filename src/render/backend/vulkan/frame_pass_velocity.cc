@@ -291,7 +291,10 @@ void RendererBackend::recordSkinnedVelocityPass(const FrameExecutionContext& con
     // whole point is to reject actor pixels that lost to it.
     VkRenderingAttachmentInfo depthAttachment{};
     depthAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    depthAttachment.imageView = m_depthImageViews[context.imageIndex];
+    // Velocity is single-sampled. Under MSAA use the pixel-aligned prepass
+    // depth rather than illegally attaching the multisampled main depth.
+    depthAttachment.imageView = useMergedDepthPrepass()
+        ? m_depthImageViews[context.imageIndex] : m_aoDepthImageViews[context.imageIndex];
     depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;

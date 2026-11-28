@@ -4,6 +4,8 @@
 #include "render/imported_gi.h"
 #include "render/imported_gi_occupancy.h"
 #include "render/present_completion_queue.h"
+#include "render/present_timing_budget.h"
+#include "render/present_feedback_controller.h"
 #include "render/swapchain_policy.h"
 #include "render/weather_wind_policy.h"
 #include <cmath>
@@ -51,6 +53,16 @@ void testSharedUploadContinuations() {
     using Stage = odai::core::PublicationStage;
     unsigned committed = 0, live = 0;
     Budget budget;
+    budget.beginFrame();
+    {
+        Budget::Slice arena(&budget, Stage::CellArena);
+        UploadTestClock::time += 300us;
+    }
+    expect(budget.stats().sliceOverruns == 1 && budget.stats().largestStage == Stage::CellArena &&
+           budget.stats().largestSliceMs == 0.3 &&
+           std::string_view(odai::core::publicationStageName(Stage::CellArena)) == "cell_arena",
+           "arena allocation overruns remain measured under their own stage");
+    budget.endFrame();
     auto cell = syntheticUpload(committed, live);
     unsigned actorParts = 0, retirements = 0, frames = 0;
     while ((!cell.done() || actorParts < 13) && frames < 30) {
@@ -79,6 +91,93 @@ void testSharedUploadContinuations() {
 }
 
 int main() {
+    {
+        using namespace odai::render;
+        using namespace odai::importer;
+        std::vector<ImportedScenePackedDraw> draws(6);
+        std::vector<ImportedDrawBounds> bounds(6);
+        for (int i = 0; i < 6; ++i) {
+            draws[i].reserved[0] = kImportedSceneVegetationDraw | (i < 2 ? 1u : 2u);
+            draws[i].reserved[1] = i < 3 ? 1u : 2u;
+            bounds[i].valid = true;
+            for (int axis = 0; axis < 3; ++axis) {
+                bounds[i].min[axis] = 0;
+                bounds[i].max[axis] = 100;
+            }
+        }
+        // A short trunk, elevated crown, and full-height billboard. Independent
+        // sizes used to select different LODs and lose the trunk at transition.
+        bounds[0].max[1] = 68;
+        bounds[1].min[1] = 38;
+        bounds[1].max[1] = 93;
+        bounds[3].max[1] = 200;
+        bounds[4].valid = false;
+        draws[5].reserved[0] = 0; // ordinary geometry never joins a tree
+        auto grouped = importedVegetationLodBounds(draws, bounds);
+        for (int i = 0; i < 3; ++i)
+            expect(grouped[i].valid && grouped[i].min[1] == 0 &&
+                   grouped[i].max[1] == 100,
+                   "wood, leaves and billboard share one placed-tree LOD envelope");
+        expect(grouped[3].max[1] == 200 && grouped[4].max[1] == 200 &&
+               !grouped[5].valid, "separate trees and nonvegetation keep independent envelopes");
+        draws[4].reserved[1] = 1; // group reuse must not rejoin the earlier run
+        bounds[4].valid = true;
+        bounds[4].max[1] = 300;
+        grouped = importedVegetationLodBounds(draws, bounds);
+        expect(grouped[0].max[1] == 100 && grouped[4].max[1] == 300,
+               "reused group IDs in later runs do not combine unrelated trees");
+    }
+
+    {
+        odai::render::PresentFeedbackClock clocks;
+        expect(clocks.calibrate(10'000'000'000, 10'000'000'100, 4'000'000'000, 100'000'000'000, 100),
+               "independent stage clock origins can be calibrated");
+        expect(clocks.pixel(4'001'000'000) == 10'001'000'050 && clocks.ready(99'998'000'000) == 9'998'000'050,
+               "render readiness and display timestamps use separate clock offsets");
+        expect(clocks.pixel(0) == 0, "discarded timestamps remain unavailable after calibration");
+        expect(!clocks.calibrate(0, 1'000'001, 1, 1, 1), "uncertain calibration cannot drive pacing");
+        expect(clocks.ready(1) == 0, "failed calibration invalidates prior mapping");
+    }
+    {
+        odai::render::PresentFeedbackController feedback;
+        constexpr std::int64_t tick = 8'333'322;
+        feedback.configure(90, tick, false);
+        expect(feedback.period() == tick * 2, "90 FPS ceiling selects uniform 60 cadence on fixed 120 Hz");
+        feedback.observe(1'000'000'000, 980'000'000, 989'000'000);
+        const auto deadline = feedback.deadline(1'001'000'000);
+        feedback.observe(999'000'000, 900'000'000, 990'000'000);
+        expect(feedback.deadline(1'001'000'000) == deadline,
+               "out-of-order feedback cannot move phase or inflate the work estimate");
+        expect(deadline > 1'001'000'000 && deadline < 1'001'000'000 + tick * 2, "feedback selects a bounded future start");
+        feedback.started(deadline);
+        const auto next = feedback.deadline(deadline + 50'000);
+        expect(next >= deadline + tick, "sleep overshoot does not repay pacing debt with a burst");
+        feedback.observe(1'050'000'000, 0, 0);
+        expect(feedback.deadline(1'049'900'000) > 0, "sub-refresh future feedback does not cause a fallback burst");
+        feedback.observe(0, 0, 0);
+        expect(feedback.deadline(1'400'000'000) == 0, "stale or discarded feedback cannot drive scheduling");
+        feedback.configure(60, tick, false);
+        expect(feedback.period() == tick * 2, "refresh rounding cannot accidentally turn 60 into 40 FPS");
+        feedback.configure(90, tick, true);
+        expect(feedback.period() == 11'111'112, "verified VRR permits non-integral refresh cadence");
+        feedback.configure(90, std::numeric_limits<std::int64_t>::max(), false);
+        expect(feedback.period() == 0, "invalid refresh metadata cannot overflow pacing arithmetic");
+        feedback.reset();
+        expect(feedback.deadline(1'000'000'000) == 0, "generation reset clears feedback phase");
+    }
+
+    odai::render::PresentTimingBudget timingBudget;
+    for (unsigned i = 0; i < timingBudget.capacity; ++i)
+        expect(timingBudget.accepted(), "timing requests reserve bounded feedback slots");
+    expect(!timingBudget.canRequest() && !timingBudget.accepted(),
+           "delayed feedback skips instrumentation without growing the queue");
+    timingBudget.completed();
+    expect(timingBudget.canRequest() && timingBudget.accepted(), "completed feedback restores a slot");
+    timingBudget.reset();
+    timingBudget.completed();
+    expect(timingBudget.pending() == 0 && timingBudget.canRequest(),
+           "swapchain reset clears requests and completion cannot underflow");
+
     testSharedUploadContinuations();
     {
         odai::importer::ImportedScene scene;
@@ -370,6 +469,51 @@ int main() {
     expect(waterShoreCoverage(1000, 1100) == 1, "submerged bottom retains full water");
     expect(std::fabs(waterShoreCoverage(10000, 10005) - 0.5f) < 1e-6f,
            "distant shore tolerance follows FP16 precision");
+
+    expect(waterReflectionChannel(10, 0.2f, 1) == 0.2f,
+           "covered planar water cannot retain a bright SSR pylon ghost");
+    expect(waterReflectionChannel(0.7f, 0.2f, 0) == 0.7f,
+           "uncovered water retains local reflection");
+    expect(std::fabs(waterReflectionChannel(0.8f, 0.2f, 0.5f) - 0.5f) < 1e-6f,
+           "plane boundary transitions use coverage rather than a fixed double image");
+
+    expect(waterRefractionOffsetScale(200, 96) * 200 == 8,
+           "screen refraction cannot stretch a pylon hundreds of pixels");
+    expect(waterRefractionOffsetScale(4, 96) == 1,
+           "small submerged-surface distortion is preserved");
+    expect(waterRefractionOffsetScale(20, 2) * 20 == 2,
+           "caller can tighten the local refraction footprint");
+    expect(waterRefractionOffsetScale(20, 0) == 0 &&
+           waterRefractionOffsetScale(0, 96) == 0,
+           "zero displacement and disabled distortion remain finite");
+
+    expect(waterTransmissionVisibility(500, 0) == 1,
+           "cinematic transmission density is opt-in");
+    expect(waterTransmissionVisibility(0, 48) == 1 &&
+           waterTransmissionVisibility(48, 48) == 0.5f,
+           "density preserves the surface and attenuates by submerged path length");
+    expect(waterTransmissionVisibility(192, 48) < 0.06f,
+           "distant pylon transmission fades without suppressing reflections");
+
+    // Synthetic bilinear footprint: one bright foreground pylon and three
+    // submerged taps. Reject the pylon and renormalize the transmitted color.
+    const float dryWeight = waterRefractionTapWeight(900, 1100, 30, 0, 0.25f);
+    const float wetWeight = waterRefractionTapWeight(1100, 1100, -20, 0, 0.25f);
+    expect(dryWeight == 0 && wetWeight == 0.25f, "refraction excludes dry pylon color");
+    const float color = (10 * dryWeight + 0.2f * wetWeight * 3) /
+                       (dryWeight + wetWeight * 3);
+    expect(std::fabs(color - 0.2f) < 1e-6f, "pylon cannot ghost into filtered riverbed");
+    expect(waterRefractionTapWeight(900, 1100, -10, 0, 1) == 0,
+           "different submerged depth surfaces do not bleed together");
+    expect(waterRefractionTapWeight(1100, 1100, 0, 0, 1) == 0,
+           "surface geometry is not a transmitted bottom");
+    expect(waterRefractionTapWeight(0, 1100, -20, 0, 1) == 0 &&
+           waterRefractionTapWeight(1100, 0, -20, 0, 1) == 0,
+           "missing depth cannot supply refraction color");
+    expect(waterRefractionTapWeight(1102, 1100, -20, 0, 1) == 1,
+           "small depth quantization differences retain the bottom");
+    expect(waterRefractionTapWeight(10015, 10000, -20, 0, 1) == 1,
+           "distant depth tolerance follows storage precision");
 
     auto projection = odai::math::Matrix4::identity();
     projection(2, 2) = 0; projection(2, 3) = 1;

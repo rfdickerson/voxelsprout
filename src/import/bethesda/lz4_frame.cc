@@ -1,6 +1,7 @@
 #include "import/bethesda/lz4_frame.h"
 
 #include <cstring>
+#include <algorithm>
 
 namespace odai::importer::bethesda {
 
@@ -50,14 +51,13 @@ bool readVarLength(
 
 // One LZ4 block, appended to `out`.
 //
-// Matches are copied byte by byte on purpose. An LZ4 match may overlap its own
-// destination -- offset 1 with length 40 is how the format encodes a run of one
-// repeated byte -- so a memcpy or a memmove here produces the wrong bytes for
-// exactly the inputs the format uses most.
+// Overlapping matches repeat the already-decoded pattern. Seed one period,
+// then double the produced region using non-overlapping copies.
 bool decodeBlock(
     const std::uint8_t* bytes,
     std::size_t size,
     std::vector<std::uint8_t>& out,
+    std::size_t outputLimit,
     std::string& outError) {
     std::size_t cursor = 0;
     while (cursor < size) {
@@ -70,6 +70,10 @@ bool decodeBlock(
         }
         if (cursor + literalLength > size) {
             outError = "LZ4: literal run runs past the end of the block";
+            return false;
+        }
+        if (literalLength > outputLimit - out.size()) {
+            outError = "LZ4: literals exceed declared output size";
             return false;
         }
         out.insert(out.end(), bytes + cursor, bytes + cursor + literalLength);
@@ -100,11 +104,18 @@ bool decodeBlock(
             return false;
         }
         matchLength += 4u;  // the minimum match, never encoded
-
-        const std::size_t start = out.size() - offset;
-        out.reserve(out.size() + matchLength);
-        for (std::size_t i = 0; i < matchLength; ++i) {
-            out.push_back(out[start + i]);
+        if (matchLength > outputLimit - out.size()) {
+            outError = "LZ4: match exceeds declared output size";
+            return false;
+        }
+        const std::size_t destination = out.size();
+        out.resize(destination + matchLength);
+        std::size_t copied = std::min(offset, matchLength);
+        std::memcpy(out.data() + destination, out.data() + destination - offset, copied);
+        while (copied < matchLength) {
+            const auto count = std::min(copied, matchLength - copied);
+            std::memcpy(out.data() + destination + copied, out.data() + destination, count);
+            copied += count;
         }
     }
     return true;
@@ -126,8 +137,20 @@ bool lz4FrameDecompress(
     std::size_t size,
     std::size_t expectedSize,
     std::vector<std::uint8_t>& outBytes,
-    std::string& outError) {
+    std::string& outError,
+    std::size_t maxOutputBytes) {
     outBytes.clear();
+    outError.clear();
+    bool succeeded = false;
+    struct ClearFailedOutput {
+        std::vector<std::uint8_t>& bytes;
+        bool& succeeded;
+        ~ClearFailedOutput() { if (!succeeded) bytes.clear(); }
+    } clearFailedOutput{outBytes, succeeded};
+    if (expectedSize > maxOutputBytes) {
+        outError = "LZ4: declared output exceeds decode memory limit";
+        return false;
+    }
     if (bytes == nullptr) {
         outError = "LZ4: null input";
         return false;
@@ -149,7 +172,17 @@ bool lz4FrameDecompress(
         return false;
     }
     if ((flg & kFlgContentSize) != 0u) {
-        cursor += 8u;
+        if (size - cursor < 8u) {
+            outError = "LZ4: truncated content size";
+            return false;
+        }
+        std::uint64_t contentSize = 0;
+        for (unsigned i = 0; i < 8; ++i) contentSize |= std::uint64_t(bytes[cursor++]) << (8u * i);
+        if (contentSize > maxOutputBytes || (expectedSize != 0 && contentSize != expectedSize)) {
+            outError = "LZ4: content size exceeds limit or disagrees with container";
+            return false;
+        }
+        expectedSize = static_cast<std::size_t>(contentSize);
     }
     if ((flg & kFlgDictId) != 0u) {
         // A dictionary the caller would have to supply, and nothing here can.
@@ -167,6 +200,8 @@ bool lz4FrameDecompress(
     if (expectedSize != 0u) {
         outBytes.reserve(expectedSize);
     }
+    const auto outputLimit = (expectedSize != 0u || (flg & kFlgContentSize) != 0u)
+        ? expectedSize : maxOutputBytes;
     while (true) {
         std::uint32_t blockSize = 0;
         if (!readU32Le(bytes, size, cursor, blockSize)) {
@@ -183,8 +218,12 @@ bool lz4FrameDecompress(
             return false;
         }
         if (uncompressed) {
+            if (payloadSize > outputLimit - outBytes.size()) {
+                outError = "LZ4: stored block exceeds declared output size";
+                return false;
+            }
             outBytes.insert(outBytes.end(), bytes + cursor, bytes + cursor + payloadSize);
-        } else if (!decodeBlock(bytes + cursor, payloadSize, outBytes, outError)) {
+        } else if (!decodeBlock(bytes + cursor, payloadSize, outBytes, outputLimit, outError)) {
             return false;
         }
         cursor += payloadSize;
@@ -196,15 +235,19 @@ bool lz4FrameDecompress(
         cursor += 4u;
     }
 
-    // Deliberately after the decode rather than as a running cap: a frame whose
-    // blocks are individually well-formed but sum to the wrong length is corrupt,
-    // and finding that out here names it as such instead of leaving a truncated
-    // mesh to fail somewhere far downstream.
-    if (expectedSize != 0u && outBytes.size() != expectedSize) {
+    if (cursor > size) {
+        outError = "LZ4: truncated checksum";
+        return false;
+    }
+
+    // Oversized output is rejected before allocation; shorter output still
+    // requires this final equality check.
+    if ((expectedSize != 0u || (flg & kFlgContentSize) != 0u) && outBytes.size() != expectedSize) {
         outError = "LZ4: decoded " + std::to_string(outBytes.size()) + " bytes, expected " +
                    std::to_string(expectedSize);
         return false;
     }
+    succeeded = true;
     return true;
 }
 

@@ -337,7 +337,8 @@ void parseSoundBaseRecord(const EsmRecordView& record, FalloutSceneData& scene) 
     scene.soundBases.push_back(entry);
 }
 
-void parseWaterRecord(const EsmRecordView& record, FalloutSceneData& scene) {
+void parseWaterRecord(const EsmRecordView& record, FalloutSceneData& scene,
+                      EsmPluginFormat format) {
     FalloutWaterRecord entry{};
     entry.formId = record.formId;
     entry.deleted = (record.flags & 0x20u) != 0u;
@@ -345,6 +346,41 @@ void parseWaterRecord(const EsmRecordView& record, FalloutSceneData& scene) {
         if (sub.type == "EDID") entry.editorId = subrecordString(sub);
         else if (sub.type == "ANAM" && sub.size >= 1u) entry.opacity = sub.data[0];
         else if (sub.type == "FNAM" && sub.size >= 1u) entry.flags = sub.data[0];
+        else if (format == EsmPluginFormat::kOblivion && sub.type == "DATA" &&
+                 sub.size >= 62u && sub.size <= 102u) {
+            // TES4 DATA has eleven floats, three RGBA colors, texture blend,
+            // optional rain/displacement fields and damage. Normalize the
+            // supported optical fields to the existing engine material slots.
+            // TNAM is a surface texture, not Skyrim's NAM2 normal map.
+            entry.hasVisualData = true;
+            const float windVelocity = readF32(sub.data);
+            const float windDirection = readF32(sub.data + 4u);
+            const float waveAmplitude = readF32(sub.data + 8u);
+            const float waveFrequency = readF32(sub.data + 12u);
+            entry.visual[4] = readF32(sub.data + 16u); // sun power
+            entry.visual[6] = readF32(sub.data + 24u); // Fresnel amount
+            entry.visual[8] = readF32(sub.data + 36u); // fog near (can be negative)
+            entry.visual[9] = readF32(sub.data + 40u); // fog far
+            entry.visual[25] = windDirection;
+            entry.visual[26] = windDirection + 38.0f;
+            entry.visual[27] = windDirection - 42.0f;
+            entry.visual[28] = windVelocity;
+            entry.visual[29] = windVelocity * 1.25f;
+            entry.visual[30] = windVelocity * 0.75f;
+            entry.visual[33] = 1.0f; // TES4 has no separate fog amount
+            entry.visual[39] = entry.visual[4];
+            entry.visual[42] = 1.0f;
+            entry.visual[43] = 1024.0f / std::max(waveFrequency, 0.1f);
+            entry.visual[44] = 512.0f / std::max(waveFrequency, 0.1f);
+            entry.visual[45] = 256.0f / std::max(waveFrequency, 0.1f);
+            entry.visual[46] = waveAmplitude;
+            entry.visual[47] = waveAmplitude * 0.70f;
+            entry.visual[48] = waveAmplitude * 0.45f;
+            entry.visual[49] = readF32(sub.data + 20u);
+            entry.visual[51] = 0.85f;
+            for (std::size_t i = 0; i < 3; ++i)
+                entry.colors[i] = readU32(sub.data + 44u + i * 4u);
+        }
         // Skyrim LE/SSE DNAM only; older games have different layouts.
         else if (sub.type == "DNAM" && (sub.size == 228u || sub.size == 232u)) {
             entry.hasVisualData = true;
@@ -356,6 +392,8 @@ void parseWaterRecord(const EsmRecordView& record, FalloutSceneData& scene) {
         else if (sub.type == "NAM3") entry.normalTextures[1] = subrecordString(sub);
         else if (sub.type == "NAM4") entry.normalTextures[2] = subrecordString(sub);
     }
+    if (format == EsmPluginFormat::kOblivion && (entry.flags & 2u) == 0u)
+        entry.visual[49] = 0.0f;
     scene.waters.push_back(std::move(entry));
 }
 
@@ -2125,7 +2163,7 @@ bool extractFalloutScene(
         } else if (record.type == "TXST") {
             parseTextureSetRecord(record, textureSetPaths, outScene.textureSetFlags);
         } else if (record.type == "WATR") {
-            parseWaterRecord(record, outScene);
+            parseWaterRecord(record, outScene, reader.pluginFormat());
         } else if (record.type == "WRLD") {
             parseWorldspaceRecord(record, outScene);
         } else if (record.type == "CELL") {

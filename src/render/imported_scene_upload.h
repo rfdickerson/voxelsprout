@@ -8,7 +8,7 @@
 
 namespace odai::render {
 
-enum class ImportedUploadStage { Textures, Vertices, Draws, Geometry, AwaitGpu, Publish };
+enum class ImportedUploadStage { Textures, Vertices, Draws, Geometry, AwaitGpu, Publish, Arena };
 enum class ImportedUploadStatus { Pending, Complete, Failed };
 struct ImportedUploadProgress {
     ImportedUploadStatus status = ImportedUploadStatus::Pending;

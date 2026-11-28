@@ -18,6 +18,15 @@ namespace odai::render {
 
 namespace {
 
+struct PendingReflectionPipeline {
+    VkDevice device;
+    VkPipeline handle = VK_NULL_HANDLE;
+    ~PendingReflectionPipeline() {
+        if (handle != VK_NULL_HANDLE) vkDestroyPipeline(device, handle, nullptr);
+    }
+};
+
+
 bool importedTerrainTessellationEnabled() {
     // Keep prepass and main on the same geometry. Riverwood profiling found
     // the added subdivision/displacement dominating both passes; use authored
@@ -702,7 +711,13 @@ bool RendererBackend::createImportedScenePipelines() {
     // drivers or scenes where late depth writes cost more than the replay.
     VkPipelineDepthStencilStateCreateInfo reflectionDepthStencil = importedDepthStencil;
     reflectionDepthStencil.depthWriteEnable = VK_TRUE;
+    // Reflection attachments stay single-sampled regardless of main-scene MSAA.
+    VkPipelineMultisampleStateCreateInfo reflectionSamples = multisampling;
+    reflectionSamples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    reflectionSamples.alphaToCoverageEnable = VK_FALSE;
+    reflectionSamples.sampleShadingEnable = VK_FALSE;
     VkGraphicsPipelineCreateInfo reflectionCreateInfo = importedTwoSidedCreateInfo;
+    reflectionCreateInfo.pMultisampleState = &reflectionSamples;
     reflectionCreateInfo.pDepthStencilState = &reflectionDepthStencil;
     VkPipeline importedStaticReflectionPipelineTwoSided = VK_NULL_HANDLE;
     const VkResult reflectionPipelineResult = vkCreateGraphicsPipelines(
@@ -727,6 +742,19 @@ bool RendererBackend::createImportedScenePipelines() {
     if (singleSidedReflectionResult != VK_SUCCESS) {
         logVkFailure("vkCreateGraphicsPipelines(importedReflectionSingleSided)", singleSidedReflectionResult);
     }
+
+    PendingReflectionPipeline reflectionBlended{m_device};
+    VkPipelineColorBlendAttachmentState reflectionBlendAttachment = importedBlendAttachment;
+    reflectionBlendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    VkPipelineColorBlendStateCreateInfo reflectionBlendState = importedBlendState;
+    reflectionBlendState.pAttachments = &reflectionBlendAttachment;
+    VkGraphicsPipelineCreateInfo reflectionBlendInfo = reflectionCreateInfo;
+    reflectionBlendInfo.pColorBlendState = &reflectionBlendState;
+    reflectionBlendInfo.pDepthStencilState = &importedBlendDepth;
+    const VkResult reflectionBlendResult = vkCreateGraphicsPipelines(
+        m_device, m_pipelineCache, 1, &reflectionBlendInfo, nullptr, &reflectionBlended.handle);
+    if (reflectionBlendResult != VK_SUCCESS)
+        logVkFailure("vkCreateGraphicsPipelines(reflectionBlended)", reflectionBlendResult);
 
     VkPipeline importedStaticPipelineRt = VK_NULL_HANDLE;
     if (hasRtImportedVariant) {
@@ -1053,6 +1081,9 @@ bool RendererBackend::createImportedScenePipelines() {
     m_importedStaticPipelineTwoSided = importedStaticPipelineTwoSided;
     m_importedStaticReflectionPipeline = std::exchange(importedStaticReflectionPipeline, VK_NULL_HANDLE);
     m_importedStaticReflectionPipelineTwoSided = importedStaticReflectionPipelineTwoSided;
+    if (m_importedStaticReflectionPipelineBlended != VK_NULL_HANDLE)
+        vkDestroyPipeline(m_device, m_importedStaticReflectionPipelineBlended, nullptr);
+    m_importedStaticReflectionPipelineBlended = std::exchange(reflectionBlended.handle, VK_NULL_HANDLE);
     m_importedStaticPipelineRt = importedStaticPipelineRt;
     m_skyCloudPipeline = skyCloudPipeline;
     m_importedWaterPipeline = importedWaterPipeline;
@@ -1821,6 +1852,18 @@ bool RendererBackend::createGraphicsPipeline() {
         logVkFailure("vkCreateGraphicsPipelines(skybox)", skyboxPipelineResult);
         return false;
     }
+    PendingReflectionPipeline reflectionSky{m_device};
+    VkPipelineMultisampleStateCreateInfo reflectionSkySamples = multisampling;
+    reflectionSkySamples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    reflectionSkySamples.sampleShadingEnable = VK_FALSE;
+    reflectionSkySamples.alphaToCoverageEnable = VK_FALSE;
+    VkGraphicsPipelineCreateInfo reflectionSkyInfo = skyboxPipelineCreateInfo;
+    reflectionSkyInfo.pMultisampleState = &reflectionSkySamples;
+    const VkResult reflectionSkyResult = vkCreateGraphicsPipelines(
+        m_device, m_pipelineCache, 1, &reflectionSkyInfo, nullptr, &reflectionSky.handle);
+    if (reflectionSkyResult != VK_SUCCESS)
+        logVkFailure("vkCreateGraphicsPipelines(reflectionSky)", reflectionSkyResult);
+
     VOX_LOGI("render") << "pipeline config (skybox): cullMode=" << static_cast<uint32_t>(skyboxRasterizer.cullMode)
               << ", depthTest=" << (skyboxDepthStencil.depthTestEnable == VK_TRUE ? 1 : 0)
               << ", depthWrite=" << (skyboxDepthStencil.depthWriteEnable == VK_TRUE ? 1 : 0)
@@ -2192,6 +2235,9 @@ bool RendererBackend::createGraphicsPipeline() {
     if (m_tonemapPipeline != VK_NULL_HANDLE) {
         vkDestroyPipeline(m_device, m_tonemapPipeline, nullptr);
     }
+    if (m_skyboxReflectionPipeline != VK_NULL_HANDLE)
+        vkDestroyPipeline(m_device, m_skyboxReflectionPipeline, nullptr);
+    m_skyboxReflectionPipeline = std::exchange(reflectionSky.handle, VK_NULL_HANDLE);
     m_skyboxPipeline = skyboxPipeline;
     m_importedStaticShadowPipeline = importedStaticShadowPipeline;
     m_tonemapPipeline = toneMapPipeline;

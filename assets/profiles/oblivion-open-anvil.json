@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "parent": "Tamriel",
+  "children": ["AnvilWorld"],
+  "parent_proxy_models": ["architecture\\anvil\\anvilhousegeneric01.nif"],
+  "excluded_model_shapes": {
+    "architecture\\castle\\anvil\\ancastlegate01.nif": ["ANCastleGate01:12"]
+  },
+  "model_apertures": {
+    "architecture\\castle\\anvil\\ancastlegate01.nif": [-145, -310, -510, 150, 310, -45]
+  }
+}

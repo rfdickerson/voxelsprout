@@ -326,3 +326,32 @@ The strict capacity gate defaults to `benchmarks/balmora-90hz.json`. Real refere
 runs enforce optimized CMake cache configuration, Intel 258V/LNL identity,
 AC power and settled performance governor/EPP policies. Failed strict target
 calibration leaves an existing budget untouched and saves diagnostic evidence.
+
+X Present reports also label `clock_scope=x_server_completion`, report MSC step
+counts, MSC regressions, observed MSC rate and the rate of distinct completion
+timestamps. MSC rate is computed from the captured server clock, not the GLFW
+monitor mode; it does not establish physical refresh rate under XWayland.
+Native cadence diagnostics reject MSC regressions. The historical
+`distinct_presentation_interval_ms` field retains its name for compatibility,
+but represents distinct server completion timestamps. See
+[display pacing controls](../../architecture/display-pacing.md).
+
+`--present-timing --wsi wayland` opts into passive `VK_EXT_present_timing` and
+writes per-run `vulkan-presentation.csv` stage feedback. Unsupported requested
+captures are invalid benchmark runs; the runtime itself falls back normally.
+Reports and budgets fingerprint `present_timing_capture` separately from X
+Present instrumentation. This does not enable presentation scheduling or change
+the existing display gate. Details and CSV clock semantics are documented in
+[optional Wayland capture](../../architecture/display-pacing.md#optional-wayland-timing-capture).
+
+
+`--present-pacing --max-fps N --wsi wayland` enables calibrated present-feedback
+frame-start pacing and implies `--present-timing`. A positive FPS ceiling is
+required. Fixed refresh chooses an integral refresh cadence (90 ceiling on
+120 Hz selects 60 FPS); verified variable refresh permits non-integral periods.
+CSV `present_pacing_version=1` records requested/locked state, effective period,
+start wait, lateness, signed phase error and feedback age. The reporter records
+lock/fallback coverage and fingerprints the strategy. Unsupported or stale
+feedback falls back at runtime; an explicitly requested run that never locks
+is invalid. See [feedback pacing](../../architecture/display-pacing.md#optional-feedback-pacing)
+for calibration and scheduling policy.

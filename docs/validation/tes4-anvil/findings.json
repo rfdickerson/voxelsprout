@@ -1,0 +1,175 @@
+{
+  "status": "Failed",
+  "summary": {
+    "assets": 2270,
+    "cells": 177,
+    "exclusions": 1078,
+    "issues": 103
+  },
+  "issue_counts": {
+    "scene_assembly": 72,
+    "nonfinite_geometry": 11,
+    "missing_asset": 20
+  },
+  "load_order_fingerprint": "1p_2df3422c91b62492",
+  "asset_layer_fingerprint": "225adc77f3819a8d2ff0c5dfec5be947-b46d002f86c5da3f",
+  "asset_failures": [
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"AnvilDoorUC01:39\",\"uvsFinite\":false}",
+      "identity": "meshes\\architecture\\anvil\\anvildooruc01.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"AnvilDoorUC02:39\",\"uvsFinite\":false}",
+      "identity": "meshes\\architecture\\anvil\\anvildooruc02.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleFat03:1\",\"uvsFinite\":false}",
+      "identity": "meshes\\clutter\\candlefat03.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"LowerPainting07:1\",\"uvsFinite\":false}",
+      "identity": "meshes\\clutter\\lowerclass\\lowerpainting07.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"LowerPainting08:1\",\"uvsFinite\":false}",
+      "identity": "meshes\\clutter\\lowerclass\\lowerpainting08.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"LowerPainting09:1\",\"uvsFinite\":false}",
+      "identity": "meshes\\clutter\\lowerclass\\lowerpainting09.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleFat03:1\",\"uvsFinite\":false}",
+      "identity": "meshes\\lights\\candlefat03.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"CandleFat03Fake:1\",\"uvsFinite\":false}",
+      "identity": "meshes\\lights\\candlefat03fake.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloor02:3\",\"uvsFinite\":false}",
+      "identity": "meshes\\lights\\middlecandlestickfloor02.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloor03:3\",\"uvsFinite\":false}",
+      "identity": "meshes\\lights\\middlecandlestickfloor03.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "{\"colorsFinite\":true,\"normalsFinite\":true,\"positionsFinite\":true,\"shape\":\"MiddleCandlestickFloor03Fake:3\",\"uvsFinite\":false}",
+      "identity": "meshes\\lights\\middlecandlestickfloor03fake.nif",
+      "kind": "nonfinite_geometry"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\architecture\\anvil\\lorgenburn.dds",
+      "identity": "textures\\architecture\\anvil\\lorgenburn.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\shrubazalealeavessu.dds",
+      "identity": "textures\\trees\\shrubazalealeavessu.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\shrubboxwoodleaves.dds",
+      "identity": "textures\\trees\\shrubboxwoodleaves.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\",
+      "identity": "textures\\trees\\",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\shrubeuonymusleavessu.dds",
+      "identity": "textures\\trees\\shrubeuonymusleavessu.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\c:\\hope\\idv\\forsythia\\\\shrubboxwoodbark.dds",
+      "identity": "textures\\c:\\hope\\idv\\forsythia\\\\shrubboxwoodbark.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\shrubforsythiasu.dds",
+      "identity": "textures\\trees\\shrubforsythiasu.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\shrubgenericdaphneleavesfa.dds",
+      "identity": "textures\\trees\\shrubgenericdaphneleavesfa.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\shrubinkberrysu.dds",
+      "identity": "textures\\trees\\shrubinkberrysu.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\shrubmugopineleaves.dds",
+      "identity": "textures\\trees\\shrubmugopineleaves.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\shrubrhododendronsu.dds",
+      "identity": "textures\\trees\\shrubrhododendronsu.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\shrubseabuckthornsu.dds",
+      "identity": "textures\\trees\\shrubseabuckthornsu.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\treecottonwoodleavessu.dds",
+      "identity": "textures\\trees\\treecottonwoodleavessu.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\treedogwoodleavessu.dds",
+      "identity": "textures\\trees\\treedogwoodleavessu.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\treeeasthemlockleaves.dds",
+      "identity": "textures\\trees\\treeeasthemlockleaves.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\treeenglishoakleavesfa.dds",
+      "identity": "textures\\trees\\treeenglishoakleavesfa.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\treegcsycamoreleavessu.dds",
+      "identity": "textures\\trees\\treegcsycamoreleavessu.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\treeginkgoleaves.dds",
+      "identity": "textures\\trees\\treeginkgoleaves.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\treejuniperleaves.dds",
+      "identity": "textures\\trees\\treejuniperleaves.dds",
+      "kind": "missing_asset"
+    },
+    {
+      "diagnostic": "not found in loose files or archives: textures\\trees\\treewhitepineneedles.dds",
+      "identity": "textures\\trees\\treewhitepineneedles.dds",
+      "kind": "missing_asset"
+    }
+  ],
+  "resolved_nif_parse_failures": "nif-fixes.json",
+  "uv_validation": "uv-validation.json"
+}

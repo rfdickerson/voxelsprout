@@ -216,6 +216,7 @@ public:
     void setDebugStatGroups(std::vector<DebugStatGroup> groups);
     void setFrameStatsVisible(bool visible);
     bool isFrameStatsVisible() const;
+    PresentFeedbackPacingStats paceFrameFromPresentFeedback(double maxFps);
     void setFramePacingSettings(const FramePacingSettings& settings);
     [[nodiscard]] FramePacingSettings framePacingSettings() const;
     [[nodiscard]] FramePacingStats framePacingStats() const;

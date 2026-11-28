@@ -40,6 +40,39 @@ void CollisionWorld::addCell(
     const importer::CellCoord& cell,
     const importer::ImportedScene& scene,
     const std::unordered_set<std::uint32_t>& disabledSourceReferences) {
+    installPreparedCell(cell, prepareCell(scene, disabledSourceReferences));
+}
+
+bool CollisionWorld::PreparedCell::matchesDisabledReferences(
+    const std::unordered_set<std::uint32_t>& disabled) const {
+    return valid() && std::all_of(m_referenceStates.begin(), m_referenceStates.end(),
+        [&](const auto& entry) { return disabled.contains(entry.first) == entry.second; });
+}
+
+CollisionWorld::PreparedCell CollisionWorld::prepareCell(
+    const importer::ImportedScene& scene,
+    const std::unordered_set<std::uint32_t>& disabledSourceReferences) {
+    PreparedCell prepared;
+    prepared.m_data = std::make_shared<CellCollision>(buildCell(scene, disabledSourceReferences));
+    // Include filtered references too: enabling one while preparation is in
+    // flight must invalidate the snapshot, just as disabling a visible one does.
+    std::unordered_set<std::uint32_t> references;
+    for (const auto& triangle : scene.collisionTriangles)
+        if (triangle.sourceReferenceFormId) references.insert(triangle.sourceReferenceFormId);
+    prepared.m_referenceStates.reserve(references.size());
+    for (const auto reference : references)
+        prepared.m_referenceStates.emplace_back(reference, disabledSourceReferences.contains(reference));
+    return prepared;
+}
+
+void CollisionWorld::installPreparedCell(const importer::CellCoord& cell, PreparedCell prepared) {
+    if (!prepared.valid()) return;
+    m_cells.insert_or_assign(cell, std::move(*prepared.m_data));
+}
+
+CollisionWorld::CellCollision CollisionWorld::buildCell(
+    const importer::ImportedScene& scene,
+    const std::unordered_set<std::uint32_t>& disabledSourceReferences) {
     CellCollision collision;
 
     // Terrain, read from the scene's own terrain mesh rather than the LAND
@@ -165,8 +198,7 @@ void CollisionWorld::addCell(
             }
             addTriangle(triangle.vertices);
         }
-        m_cells[cell] = std::move(collision);
-        return;
+        return collision;
     }
 
     // Compatibility fallback for synthetic/test scenes that predate the
@@ -210,7 +242,7 @@ void CollisionWorld::addCell(
         }
     }
 
-    m_cells[cell] = std::move(collision);
+    return collision;
 }
 
 void CollisionWorld::removeCell(const importer::CellCoord& cell) {

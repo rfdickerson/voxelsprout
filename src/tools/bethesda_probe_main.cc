@@ -29,6 +29,7 @@
 #include "import/bethesda/bsa_archive.h"
 #include "import/bethesda/cell_builder.h"
 #include "import/bethesda/decoded_texture_cache.h"
+#include "import/bethesda/morrowind_terrain_lod.h"
 #include "import/bethesda/character_builder.h"
 #include "import/bethesda/content_profile.h"
 #include "import/bethesda/content_record_index.h"
@@ -43,6 +44,7 @@
 #include "bethesda/bethesda_physics_world.h"
 #include "import/imported_scene.h"
 #include "tools/asset_coverage.h"
+#include "tools/scene_asset_audit.h"
 #include "tools/character_coverage.h"
 
 #include <algorithm>
@@ -5976,6 +5978,7 @@ void printUsage() {
               << "  odai_bethesda_probe --export-profile <profile> <out.json> [--data <Data>]\n"
               << "  odai_bethesda_probe --tes3-scriptcheck <profile> [--strict] [--data <Data>]\n"
               << "  odai_bethesda_probe --tes3-texturecheck <profile-or-Data> <expectations.json>\n"
+              << "  odai_bethesda_probe --tes3-terrain-coverage <profile> [--data <Data>]\n"
               << "  odai_bethesda_probe --tes3-recordcheck <profile> <expectations.json> [--data <Data>]\n"
               << "  odai_bethesda_probe --tes3-script-source <profile> <script-id> [--data <Data>]\n"
               << "  odai_bethesda_probe --tes3-dialogue-trace <profile> <actor-or-topic> [--actor] [--topic <id>] [--choice <n>] [--expect-info <id>] [--expect-journal <id> <index>] [--data <Data>]\n"
@@ -5987,6 +5990,8 @@ void printUsage() {
               << "  odai_bethesda_probe --tes3-virtual-player <profile> [--strict] [--report <json>] [--data <Data>]\n"
               << "  odai_bethesda_probe <DataFilesPath> --archives\n"
               << "  odai_bethesda_probe <DataFilesPath> --asset-coverage <report.json> [Plugin.esm ...]\n"
+              << "  odai_bethesda_probe --mesh-asset-audit <profile> <report.json> [--data <Data>]\n"
+              << "  odai_bethesda_probe --scene-asset-audit <profile> <scope.json> <report.json> [--data <Data>]\n"
               << "  odai_bethesda_probe --asset-coverage <profile> <report.json> [--data <Data>]\n"
               << "  odai_bethesda_probe <DataFilesPath> --tri <virtualPath|--all>\n"
               << "  odai_bethesda_probe --character-coverage <profile> <report.json> [--data <Data>]\n"
@@ -6923,6 +6928,154 @@ nlohmann::json auditTes3TextureScene(
         }
     }
     return actual;
+}
+
+int tes3TerrainCoverageCommand(const std::filesystem::path& source,
+    int argc, char** argv) {
+    using namespace odai::importer;
+    using namespace odai::importer::bethesda;
+    using Json = nlohmann::json;
+    Json output = {{"version", 1}, {"ok", false},
+        {"scope", "winning TES3 LAND derivation and terrain materials"},
+        {"cells", Json::array()}};
+    ResolvedContentProfile profile;
+    FalloutLoadOrder order;
+    FalloutAssetSource assets;
+    FalloutCellIndex index;
+    FalloutWorldTables tables;
+    std::string error;
+    const auto fail = [&](const std::string& reason) {
+        output["error"] = reason; std::cout << output.dump(2) << '\n'; return 1;
+    };
+    if (!resolveProbeContentProfile(source, argc, argv, 3, profile, error) ||
+        !order.open(profile, error)) return fail(error);
+    if (profile.game != BethesdaGame::Morrowind) return fail("requires a Morrowind profile");
+    if (!assets.open(profile)) return fail("cannot open profile asset sources");
+    if (!buildFalloutCellIndex(order, index, error) ||
+        !buildFalloutWorldTables(order, tables, error)) return fail(error);
+    output["profile"] = profile.name;
+    output["content_fingerprint"] = profile.fingerprint;
+    output["plugins"] = profile.plugins;
+    output["asset_fingerprint"] = assets.modFingerprint();
+    std::size_t occupied = 0, absent = 0, nonSurface = 0, failures = 0;
+    std::vector<const FalloutCellIndexEntry*> entries;
+    for (const auto& entry : index.cells)
+        if (!entry.isInterior && entry.hasGridCoords) entries.push_back(&entry);
+    std::sort(entries.begin(), entries.end(), [](const auto* a, const auto* b) {
+        return std::pair{a->gridX, a->gridZ} < std::pair{b->gridX, b->gridZ};
+    });
+    for (const auto* entry : entries) {
+        Json result = {{"grid", {entry->gridX, entry->gridZ}}};
+        FalloutCellRecord cell;
+        error.clear();
+        const FalloutCellContribution* winningLand = nullptr;
+        for (const auto& contribution : entry->contributions)
+            if (contribution.landRecordSize) winningLand = &contribution;
+        // The normal merger can retain an earlier valid LAND if a later LAND
+        // has no decoded heights. Audit the actual winning contribution too,
+        // so malformed overrides cannot masquerade as successful coverage.
+        if (winningLand) {
+            EsmReader reader;
+            FalloutCellRecord winning;
+            auto single = *entry;
+            single.childrenGroupOffset = winningLand->childrenGroupOffset;
+            single.childrenGroupSize = winningLand->childrenGroupSize;
+            single.landRecordOffset = winningLand->landRecordOffset;
+            single.landRecordSize = winningLand->landRecordSize;
+            bool hasFlags = false, declaresHeights = false, hasHeightSubrecord = false;
+            EsmReader::Visitor visitor;
+            visitor.onRecord = [&](const EsmRecordView& record) {
+                for (const auto& sub : record.subrecords) {
+                    if (sub.type == "DATA" && sub.size == 4) {
+                        hasFlags = true;
+                        declaresHeights = (sub.data[0] & 1u) != 0;
+                    }
+                    if (sub.type == "VHGT") hasHeightSubrecord = true;
+                }
+            };
+            if (winningLand->pluginIndex >= index.pluginPaths.size() ||
+                !reader.open(index.pluginPaths[winningLand->pluginIndex]) ||
+                !reader.walkRange(single.landRecordOffset,
+                    single.landRecordOffset + single.landRecordSize, visitor)) {
+                result["status"] = "extraction_failed";
+                result["error"] = reader.lastError();
+                ++failures;
+                output["cells"].push_back(std::move(result));
+                continue;
+            }
+            // TES3 legitimately has texture/color-only LAND records. They
+            // contribute no height surface, unlike a record declaring heights
+            // whose VHGT is missing or malformed. Never invent terrain for them.
+            if (hasFlags && !declaresHeights && !hasHeightSubrecord) {
+                result["status"] = "land_without_surface";
+                ++nonSurface;
+                output["cells"].push_back(std::move(result));
+                continue;
+            }
+            if (!extractFalloutCellAt(reader, single, winning, error) ||
+                !morrowindTerrainSurface(winning).valid()) {
+                result["status"] = "failed";
+                result["error"] = error.empty() ? "winning LAND has no valid height surface" : error;
+                ++failures;
+                output["cells"].push_back(std::move(result));
+                continue;
+            }
+        }
+        if (!extractFalloutCellMerged(index, order, *entry, cell, error)) {
+            result["status"] = "extraction_failed";
+            result["error"] = error; ++failures;
+        } else if (!cell.land) {
+            result["status"] = "no_land"; ++absent;
+        } else {
+            ++occupied;
+            result["land_providers"] = Json::array();
+            for (const auto& contribution : entry->contributions)
+                if (contribution.landRecordSize && contribution.pluginIndex < profile.plugins.size())
+                    result["land_providers"].push_back(profile.plugins[contribution.pluginIndex]);
+            const auto hierarchy = buildMorrowindTerrainLodHierarchy(morrowindTerrainSurface(cell));
+            bool ok = hierarchy.valid();
+            if (ok) {
+                const auto [low, high] = std::minmax_element(cell.land->heights.begin(), cell.land->heights.end());
+                result["height_range"] = {*low, *high};
+            }
+            result["levels"] = Json::array();
+            for (int level = 0; level < 7; ++level)
+                result["levels"].push_back({{"stride", 1 << level},
+                    {"triangles", hierarchy.levels[level].indices.size() / 3},
+                    {"height_error", hierarchy.levels[level].maxHeightError}});
+            // Exercise the currently supported material-preserving reduced path.
+            // Per-cell builder lifetime bounds decoded assets; no whole-world scene.
+            CellSceneBuilder builder(assets, tables);
+            builder.addCellTerrain(cell, 2);
+            ImportedScene scene;
+            builder.finish(scene);
+            result["texture_failures"] = Json::array();
+            for (const auto& [path, reason] : builder.stats().textureFailures)
+                result["texture_failures"].push_back({{"path", path}, {"reason", reason}});
+            ok = ok && !scene.packedVertices.empty() && !scene.packedDraws.empty() &&
+                builder.stats().textureFailures.empty() && !builder.stats().textureBudgetExceeded;
+            for (const auto& vertex : scene.packedVertices) {
+                if (vertex.textureIndex != 0xffffffffu && vertex.textureIndex >= scene.textures.size()) ok = false;
+                for (auto layer : vertex.layerTextureIndex)
+                    if (layer != 0xffffffffu && layer >= scene.textures.size()) ok = false;
+            }
+            result["status"] = ok ? "passed" : "failed";
+            result["draws"] = scene.packedDraws.size();
+            result["textures"] = scene.textures.size();
+            result["material_sources"] = Json::array();
+            for (const auto& texture : scene.textures)
+                result["material_sources"].push_back(texture.sourcePath);
+            if (!ok) ++failures;
+        }
+        output["cells"].push_back(std::move(result));
+    }
+    output["occupied_land_cells"] = occupied;
+    output["no_land_cells"] = absent;
+    output["land_without_surface_cells"] = nonSurface;
+    output["failures"] = failures;
+    output["ok"] = occupied > 0 && failures == 0;
+    std::cout << output.dump(2) << '\n';
+    return output["ok"].get<bool>() ? 0 : 1;
 }
 
 int tes3TextureCheckCommand(const std::filesystem::path& source,
@@ -8794,6 +8947,8 @@ int conflictsCommand(
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 3 && std::strcmp(argv[1], "--tes3-terrain-coverage") == 0)
+        return tes3TerrainCoverageCommand(argv[2], argc, argv);
     if (argc > 1 && std::string(argv[1]) == "--mod-check")
         return odai::importer::bethesda::runModCheckCommand(argc - 2, argv + 2, std::cout, std::cerr);
     if (argc >= 3 && std::strcmp(argv[1], "--profilecheck") == 0) {
@@ -8804,6 +8959,39 @@ int main(int argc, char** argv) {
     }
     if (argc >= 3 && std::strcmp(argv[1], "--conflicts") == 0) {
         return conflictsCommand(argv[2], argc, argv, 3);
+    }
+    if (argc >= 4 && std::strcmp(argv[1], "--mesh-asset-audit") == 0) {
+        using namespace odai::importer::bethesda;
+        ResolvedContentProfile profile;
+        FalloutAssetSource assets;
+        std::string error;
+        if (!resolveProbeContentProfile(argv[2], argc, argv, 4, profile, error) ||
+            !assets.open(profile, kBsaContentMeshes) ||
+            !writeMeshAssetAudit(assets, argv[3], error)) {
+            std::cerr << "mesh asset audit failed: " << error << '\n'; return 1;
+        }
+        std::cout << "mesh asset audit passed: " << argv[3] << '\n'; return 0;
+    }
+    if (argc >= 5 && std::strcmp(argv[1], "--scene-asset-audit") == 0) {
+        using namespace odai::importer::bethesda;
+        ResolvedContentProfile profile;
+        FalloutLoadOrder order;
+        FalloutAssetSource assets;
+        std::string error;
+        if (!resolveProbeContentProfile(argv[2], argc, argv, 5, profile, error)) {
+            std::cerr << "scene asset audit failed: " << error << '\n'; return 1;
+        }
+        for (const auto& archive : profile.archives) {
+            if (archive.required && !std::filesystem::is_regular_file(archive.path)) {
+                std::cerr << "scene asset audit failed: required archive missing: "
+                          << archive.path << '\n'; return 1;
+            }
+        }
+        if (!order.open(profile, error) || !assets.open(profile, 0xffffffffu) ||
+            !writeSceneAssetAudit(assets, order, argv[3], argv[4], error)) {
+            std::cerr << "scene asset audit failed: " << error << '\n'; return 1;
+        }
+        std::cout << "scene asset audit passed: " << argv[4] << '\n'; return 0;
     }
     if (argc >= 4 && (std::strcmp(argv[1], "--asset-coverage") == 0 || std::strcmp(argv[1], "--character-coverage") == 0)) {
         using namespace odai::importer::bethesda;

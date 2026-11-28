@@ -34,7 +34,9 @@ namespace odai::importer::bethesda {
 [[nodiscard]] bool isLz4Frame(const std::uint8_t* bytes, std::size_t size);
 
 // Decodes one LZ4 frame. `expectedSize` is what the container claims the result
-// should be; pass 0 when it is unknown. A nonzero value is enforced, because a
+// should be; pass 0 when it is unknown. maxOutputBytes bounds even unknown
+// output sizes before allocation. Failure clears output; success clears error.
+// A nonzero value is enforced, because a
 // frame that decodes to the wrong length is corrupt in a way that is otherwise
 // only noticed much later, as an unparseable mesh.
 [[nodiscard]] bool lz4FrameDecompress(
@@ -42,6 +44,7 @@ namespace odai::importer::bethesda {
     std::size_t size,
     std::size_t expectedSize,
     std::vector<std::uint8_t>& outBytes,
-    std::string& outError);
+    std::string& outError,
+    std::size_t maxOutputBytes = 256u * 1024u * 1024u);
 
 }  // namespace odai::importer::bethesda

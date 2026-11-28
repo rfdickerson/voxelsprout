@@ -28,6 +28,18 @@ std::string fileStem(std::string_view path) {
     return lowerAscii(std::move(name));
 }
 
+// TREE ICON and the SPT authoring strings name files within the retail tree
+// texture directories. Exporter drive paths are not virtual Data paths.
+std::string treeTexturePath(std::string path, bool bark) {
+    path = lowerAscii(std::move(path));
+    const auto slash = path.find_last_of('\\');
+    std::string name = path.substr(slash == std::string::npos ? 0 : slash + 1);
+    if (name.empty()) return {};
+    const auto dot = name.find_last_of('.');
+    if (dot != std::string::npos) name.resize(dot);
+    return std::string("trees\\") + (bark ? "branches\\" : "leaves\\") + name + ".dds";
+}
+
 std::vector<std::string> asciiStrings(const std::vector<std::uint8_t>& bytes) {
     std::vector<std::string> result;
     std::size_t begin = 0u;
@@ -133,7 +145,8 @@ void appendLeafCard(
             center[0] + right[0] * signs[0] + up[0] * signs[1],
             center[1] + right[1] * signs[0] + up[1] * signs[1],
             center[2] + right[2] * signs[0] + up[2] * signs[1]});
-        shape.normals.insert(shape.normals.end(), {-sa * ct, ca * ct, st});
+        // Match the emitted CCW triangles: normal = right cross up.
+        shape.normals.insert(shape.normals.end(), {sa * ct, -ca * ct, st});
         shape.uvs.insert(shape.uvs.end(), {
             signs[0] < 0.0f ? uvRect[0] : uvRect[2],
             signs[1] < 0.0f ? uvRect[3] : uvRect[1]});
@@ -154,9 +167,9 @@ bool parseOblivionSpt(
     outTree = {};
     outError.clear();
     constexpr std::string_view magic = "__IdvSpt_02_";
-    // Retail Oblivion wraps every tagged value as [type/version u32][length
-    // u32][payload].  The first payload is the 12-byte SpeedTree signature;
-    // keeping offset-zero support makes standalone clean-room fixtures useful.
+    // The signature is length-prefixed; subsequent legacy SPT tags have
+    // tag-specific layouts, NOT a generic length-prefixed envelope.
+    // Keeping offset-zero support also accepts the legacy synthetic fixtures.
     const bool bareHeader = bytes.size() >= magic.size() &&
         std::memcmp(bytes.data(), magic.data(), magic.size()) == 0;
     std::uint32_t firstTagLength = 0u;
@@ -181,7 +194,7 @@ bool parseOblivionSpt(
         return false;
     }
     outTree.sourcePath = std::string(sourcePath);
-    outTree.leafTexturePath = std::string(leafTexturePath);
+    outTree.leafTexturePath = treeTexturePath(std::string(leafTexturePath), false);
     outTree.seed = seed;
     outTree.billboardWidth = billboardWidth;
     outTree.billboardHeight = billboardHeight;
@@ -194,24 +207,22 @@ bool parseOblivionSpt(
         if (value.find("begin") != std::string::npos || value.find("end") != std::string::npos) {
             ++outTree.taggedSectionCount;
         }
-        const std::size_t dds = value.find(".dds");
-        if (dds == std::string::npos) continue;
-        std::string texture = value.substr(0u, dds + 4u);
+        // Retail TreeCottonwoodSU stores an exporter .tga path while its
+        // shipped texture is DDS. Both spellings identify the same virtual stem.
+        const std::size_t extension = std::min(value.find(".dds"), value.find(".tga"));
+        if (extension == std::string::npos) continue;
+        std::string texture = value.substr(0u, extension + 4u);
         const std::size_t nonPath = texture.find_last_of(" \t\r\n=\"");
         if (nonPath != std::string::npos) texture = texture.substr(nonPath + 1u);
         if (texture.find("bark") != std::string::npos) {
-            const bool candidateNormal = texture.ends_with("_n.dds");
+            const bool candidateNormal = fileStem(texture).ends_with("_n");
             const bool currentNormal = outTree.barkTexturePath.ends_with("_n.dds");
             if (outTree.barkTexturePath.empty() || (currentNormal && !candidateNormal)) {
-                outTree.barkTexturePath = texture;
+                outTree.barkTexturePath = treeTexturePath(texture, true);
             }
         } else if (outTree.leafTexturePath.empty()) {
-            outTree.leafTexturePath = texture;
+            outTree.leafTexturePath = treeTexturePath(texture, false);
         }
-    }
-    if (outTree.leafTexturePath.empty()) {
-        outError = "SPT has no leaf texture and TREE ICON is empty";
-        return false;
     }
     const std::string stem = fileStem(sourcePath);
     outTree.billboardTexturePath = "trees\\billboards\\" + stem + ".dds";
@@ -221,12 +232,35 @@ bool parseOblivionSpt(
     if (outTree.billboardWidth <= 0.0f || !std::isfinite(outTree.billboardWidth)) {
         outTree.billboardWidth = outTree.billboardHeight;
     }
-    if (outTree.barkTexturePath.empty()) {
-        // Retail SPT variants occasionally carry the bark filename in a binary
-        // string block the conservative scanner cannot identify. A missing bark
-        // is diagnosable, but leaves still produce a complete silhouette.
-        outTree.barkTexturePath = outTree.leafTexturePath;
+    return true;
+}
+
+bool buildOblivionTreeBillboard(std::string_view sourcePath, float width, float height,
+    NifModel& outModel, std::string& outError) {
+    outModel = {};
+    outError.clear();
+    const auto stem = fileStem(sourcePath);
+    if (stem.empty() || !lowerAscii(std::string(sourcePath)).ends_with(".spt") ||
+        !(width > 0 && height > 0 && std::isfinite(width) && std::isfinite(height))) {
+        outError = "billboard preview requires an SPT model path and finite positive TREE BNAM dimensions";
+        return false;
     }
+    NifShape shape;
+    shape.name = "Oblivion authored texture billboard preview";
+    shape.sourceBlockType = "SPTBillboardGeometry";
+    shape.diffuseTexturePath = "trees\\billboards\\" + stem + ".dds";
+    shape.alphaTest = true;
+    shape.alphaThreshold = 128;
+    shape.alphaSemantic = NifAlphaSemantic::Cutout;
+    shape.twoSided = true;
+    // One reusable mesh at all distances, no generated branches or guessed wind.
+    // vegetationLod=0 avoids the renderer selecting a nonexistent alternate LOD.
+    for (int card = 0; card < 2; ++card)
+        appendLeafCard(shape, {0,0,height*0.5f}, width, height,
+            static_cast<float>(card)*kPi*0.5f, 0);
+    std::fill(shape.windWeights.begin(), shape.windWeights.end(), 0.f);
+    shape.sourceTriangleCount = 4;
+    outModel.shapes.push_back(std::move(shape));
     return true;
 }
 
@@ -319,6 +353,7 @@ bool buildOblivionSptModel(
     highLeaves.name = "SpeedTree volumetric high leaves";
     highLeaves.sourceBlockType = "SPTLeafGeometry";
     highLeaves.diffuseTexturePath = tree.leafTexturePath;
+    highLeaves.unlit = true; // two-sided cutout selects the foliage wrap/transmission path
     highLeaves.alphaTest = true;
     highLeaves.alphaThreshold = 96u;
     highLeaves.twoSided = true;
@@ -347,8 +382,14 @@ bool buildOblivionSptModel(
     // Only the near LOD is reconstructed as volume. At medium and far ranges,
     // Oblivion's complete per-species billboard remains both more faithful and
     // substantially cheaper.
-    outModel.shapes.push_back(std::move(highWood));
-    outModel.shapes.push_back(std::move(highLeaves));
+    if (!tree.barkTexturePath.empty()) {
+        outModel.shapes.push_back(std::move(highWood));
+        if (!tree.leafTexturePath.empty()) outModel.shapes.push_back(std::move(highLeaves));
+    } else {
+        // A partial texture inventory must not turn the near tree into floating
+        // leaves. Retain its complete retail silhouette at this distance too.
+        outModel.shapes.push_back(makeRetailBillboard(1u, 2));
+    }
     outModel.shapes.push_back(makeRetailBillboard(2u, 2));
     outModel.shapes.push_back(makeRetailBillboard(3u, 2));
     return true;

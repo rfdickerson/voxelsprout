@@ -303,45 +303,14 @@ void RendererBackend::clearGpuScene() {
         }
         m_fogMapEnabled = false;
     }
-    if (m_importedShadowVertexBufferHandle != kInvalidBufferHandle) {
-        if (m_lastGraphicsTimelineValue == 0) {
-            m_bufferAllocator.destroyBuffer(m_importedShadowVertexBufferHandle);
-        } else {
-            scheduleBufferRelease(m_importedShadowVertexBufferHandle, m_lastGraphicsTimelineValue);
-        }
-        m_importedShadowVertexBufferHandle = kInvalidBufferHandle;
-    }
-    if (m_importedVertexBufferHandle != kInvalidBufferHandle) {
-        if (m_lastGraphicsTimelineValue == 0) {
-            m_bufferAllocator.destroyBuffer(m_importedVertexBufferHandle);
-        } else {
-            scheduleBufferRelease(m_importedVertexBufferHandle, m_lastGraphicsTimelineValue);
-        }
-        m_importedVertexBufferHandle = kInvalidBufferHandle;
-    }
-    if (m_importedIndexBufferHandle != kInvalidBufferHandle) {
-        if (m_lastGraphicsTimelineValue == 0) {
-            m_bufferAllocator.destroyBuffer(m_importedIndexBufferHandle);
-        } else {
-            scheduleBufferRelease(m_importedIndexBufferHandle, m_lastGraphicsTimelineValue);
-        }
-        m_importedIndexBufferHandle = kInvalidBufferHandle;
-    }
-    if (m_importedWaterVertexBufferHandle != kInvalidBufferHandle) {
-        if (m_lastGraphicsTimelineValue == 0) {
-            m_bufferAllocator.destroyBuffer(m_importedWaterVertexBufferHandle);
-        } else {
-            scheduleBufferRelease(m_importedWaterVertexBufferHandle, m_lastGraphicsTimelineValue);
-        }
-        m_importedWaterVertexBufferHandle = kInvalidBufferHandle;
-    }
-    if (m_importedWaterIndexBufferHandle != kInvalidBufferHandle) {
-        if (m_lastGraphicsTimelineValue == 0) {
-            m_bufferAllocator.destroyBuffer(m_importedWaterIndexBufferHandle);
-        } else {
-            scheduleBufferRelease(m_importedWaterIndexBufferHandle, m_lastGraphicsTimelineValue);
-        }
-        m_importedWaterIndexBufferHandle = kInvalidBufferHandle;
+    // Private uploads and arena relocation can precede the first frame, or
+    // outlive the last frame. Scene replacement retires after both users.
+    const auto sceneRetireValue = std::max(m_lastGraphicsTimelineValue, m_pendingTransferTimelineValue);
+    for (auto* handle : {&m_importedShadowVertexBufferHandle, &m_importedVertexBufferHandle,
+                         &m_importedIndexBufferHandle, &m_importedWaterVertexBufferHandle,
+                         &m_importedWaterIndexBufferHandle}) {
+        scheduleBufferRelease(*handle, sceneRetireValue);
+        *handle = kInvalidBufferHandle;
     }
     m_importedMeshDraws.clear();
     m_importedRigidAnimations.clear();
@@ -826,7 +795,9 @@ bool RendererBackend::ensureImportedArenaCapacity(
     if (failed) {
         for (const BufferHandle handle : createdHandles) {
             if (handle != kInvalidBufferHandle) {
-                m_bufferAllocator.destroyBuffer(handle);
+                // Earlier copies may have succeeded before a later stream
+                // failed. Their destinations remain GPU-owned until completion.
+                scheduleBufferRelease(handle, arenaCopyTimelineValue);
             }
         }
         return false;
@@ -2434,7 +2405,7 @@ ImportedSceneUpload RendererBackend::continueImportedSceneUpload(
             // folded into one vkCmdDrawIndexed even when their index ranges abut.
             // Static shapes must survive until per-view culling. Indirect batching
             // still merges adjacent surviving ranges after visibility is known.
-            if ((terrainDraw || rigidAnimationIndex != 0xffffffffu) &&
+            if (!blendedDraw && (terrainDraw || rigidAnimationIndex != 0xffffffffu) &&
                 lastMergedDrawWasTerrain == terrainDraw &&
                 previous.blended == blendedDraw &&
                 previous.blendMode == blendMode &&
@@ -2577,6 +2548,17 @@ ImportedSceneUpload RendererBackend::continueImportedSceneUpload(
         }
         outHeight = boundsMax[1] - boundsMin[1];
     };
+    std::vector<ImportedDrawBounds> fallbackDrawBounds;
+    if (!preparedGeometry ||
+        preparedGeometry->drawBounds.size() != uploadScene.packedDraws.size()) {
+        fallbackDrawBounds.reserve(uploadScene.packedDraws.size());
+        for (const auto& draw : uploadScene.packedDraws)
+            fallbackDrawBounds.push_back(computeImportedShapeBounds(uploadScene, draw));
+    }
+    const auto& sourceBounds = fallbackDrawBounds.empty() && preparedGeometry
+        ? preparedGeometry->drawBounds : fallbackDrawBounds;
+    const auto vegetationBounds =
+        importedVegetationLodBounds(uploadScene.packedDraws, sourceBounds);
     for (std::uint32_t drawIndex = 0; drawIndex < uploadScene.packedDraws.size(); ++drawIndex) {
         if (incremental && drawIndex % 32u == 0u) co_yield ImportedUploadStage::Draws;
         const odai::importer::ImportedScenePackedDraw& srcDraw = uploadScene.packedDraws[drawIndex];
@@ -2596,13 +2578,16 @@ ImportedSceneUpload RendererBackend::continueImportedSceneUpload(
             packedDrawNeedsDistantLodTessellation(srcDraw);
         float drawCenter[3] = {0.0f, 0.0f, 0.0f};
         float vegetationHeight = 0.0f;
-        if (blendedDraw || vegetationDraw || distantLodTessellation) {
+        if (blendedDraw || distantLodTessellation) {
             packedDrawCenter(srcDraw, drawCenter, vegetationHeight);
         }
-        const ImportedDrawBounds shapeBounds = preparedGeometry &&
-            preparedGeometry->drawBounds.size() == uploadScene.packedDraws.size()
-            ? preparedGeometry->drawBounds[drawIndex]
-            : computeImportedShapeBounds(uploadScene, srcDraw);
+        const ImportedDrawBounds& shapeBounds = sourceBounds[drawIndex];
+        if (vegetationDraw && vegetationBounds[drawIndex].valid) {
+            const auto& bounds = vegetationBounds[drawIndex];
+            for (int axis = 0; axis < 3; ++axis)
+                drawCenter[axis] = (bounds.min[axis] + bounds.max[axis]) * 0.5f;
+            vegetationHeight = bounds.max[1] - bounds.min[1];
+        }
         appendMergedDraw(
             srcDraw.firstIndex,
             srcDraw.indexCount,
@@ -2814,6 +2799,9 @@ ImportedSceneUpload RendererBackend::continueImportedSceneUpload(
     // left no single range big enough.
     const std::uint64_t chunkVertexCount = vertices.size();
     const std::uint64_t chunkIndexCount = indices.size();
+    // End draw/water preparation before arena allocation. The next resume
+    // measures growth separately from the first geometry staging allocation.
+    if (incremental) co_yield ImportedUploadStage::Draws;
     if (!ensureImportedArenaCapacity(chunkVertexCount, chunkIndexCount)) {
         co_return false;
     }
@@ -2872,6 +2860,7 @@ ImportedSceneUpload RendererBackend::continueImportedSceneUpload(
     } arenaGuard{m_importedVertexArena, m_importedIndexArena,
                  firstVertex, chunkVertexCount, firstIndexSlot, chunkIndexCount, false,
                  m_importedSceneGeneration, m_importedSceneGeneration};
+    if (incremental) co_yield ImportedUploadStage::Arena;
     struct GeometrySource { const void* data; VkDeviceSize size, offset; };
     const GeometrySource sources[] = {
         {vertices.data(), vertices.size() * sizeof(ImportedMeshVertex), firstVertex * sizeof(ImportedMeshVertex)},

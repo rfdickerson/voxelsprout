@@ -1,0 +1,65 @@
+{
+  "status": "Static asset and assembly audit passed for documented local repair profile; integrated visual and traversal acceptance pending",
+  "local_report": "captures/anvil-tes4/repairs/assembly-audit.json",
+  "load_order_fingerprint": "1p_2df3422c91b62492",
+  "asset_layer_fingerprint": "2b6eec127a72a6e4280cfd7ead373a0a-b46d002f86c5da3f-91cfca1d3bb379ff",
+  "summary": {
+    "assets": 2269,
+    "cells": 177,
+    "exclusions": 1274,
+    "issues": 0
+  },
+  "passed": true,
+  "terrain": {
+    "previously_dropped_layers": 71,
+    "affected_cells": 14,
+    "repair": "Preserve authored order in coplanar continuation draws of at most four layers; unchanged vertex/cooked layout",
+    "optional_tessellation": "Flat terrain fallback when visible terrain contains continuation draws"
+  },
+  "reference_classification": {
+    "initially_disabled_references": 195,
+    "particle_cloud": {
+      "reference": "0x18d4c1",
+      "enable_parent_chain": [
+        "0x18b24a",
+        "0x18d4b6"
+      ],
+      "terminal_parent_flags": "0xc00",
+      "result": "Initially disabled; dependencies still audited"
+    },
+    "editor_marker_placements": 7,
+    "editor_marker_model": "Dungeons/Misc/CollisionBox01.NIF",
+    "collision_limitation": "Preserves available decoded collision triangles; this TES4 editor model emits zero decoded collision triangles. TES4 Havok collision is not certified."
+  },
+  "verification": {
+    "revision": "ec9a8e320a47710cce0b5153daf514135c62e210",
+    "dirty_worktree": true,
+    "synthetic_audit_cases": 39,
+    "gpu_terrain_reference_rgb": [
+      185,
+      96,
+      226
+    ],
+    "gpu_terrain_continuation_rgb": [
+      185,
+      97,
+      226
+    ],
+    "vulkan_validation_errors": 0,
+    "implementation_sha256": {
+      "src/import/bethesda/cell_builder.cc": "50cd8bd09e1cf4f6dc1d7dbb6b96fe44b07c5d7da3fcb05dbd35dd1032e971f9",
+      "src/import/imported_scene.cc": "b4270425aa9dad1b6b7e49a2c0ad798d8c6b17f367bd716fea8d7d925df9ab64",
+      "src/tools/scene_asset_audit.cc": "88c76e7331697579d118271c46765c935f49c74890e94ed8ee5b54fe3b04b050",
+      "src/render/backend/vulkan/chunk_upload.cc": "4da670af81e0c0018f2249df29f18216e49b6db4dde9808c6c03cf03c0cdc720",
+      "src/render/backend/vulkan/frame_run.cc": "281ea43c8022240d1c0bcf4079da44b7b8fcda766e590aa8cd6d019f3583e7ea",
+      "src/render/backend/vulkan/frame_pass_main.cc": "c1f46cd7afd1cf10264bcb3ae378452bfb64775639bee1375d93b41eb6856cc4",
+      "src/render/backend/vulkan/frame_pass_prepass.cc": "2b721d32c798a9d9db059ad3a409c36f8e60ca946ee8a86d2cb009cbb83e5174",
+      "src/render/shaders/imported_static.frag.slang": "83d48b1f61672013500b9184b25d140e41c146bcb3cf673d2c3c1f1f16f2a3be",
+      "tests/bethesda_import_tests.cc": "5cda8acefab80348431a6d0ab18fd12e6923bdbf41d071309e0cb69b30de795d",
+      "tests/tes4_scene_asset_audit_tests.py": "55870dc992a4d21ecd46e03bd9e9409c98bd75a6616d6c0545798ec9076639f9",
+      "tests/imported_scene_vulkan_smoke.cc": "b55d151a931924c190a4118a27a79ee3c5cdb88d21700275b37328c54817d0dd"
+    },
+    "ctest_targets_passed": 69,
+    "serialization_roundtrip": "Dense continuation flags preserved"
+  }
+}

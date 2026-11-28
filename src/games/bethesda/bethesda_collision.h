@@ -24,6 +24,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <utility>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -47,7 +49,27 @@ struct CollisionTuning {
 };
 
 class CollisionWorld {
+    struct CellCollision;
 public:
+    // Private worker-built buckets. Discarding a preparation never changes the
+    // resident world; installation consumes it on the owning thread.
+    class PreparedCell {
+    public:
+        PreparedCell() = default;
+        PreparedCell(PreparedCell&&) = default;
+        PreparedCell& operator=(PreparedCell&&) = default;
+        [[nodiscard]] bool valid() const { return bool(m_data); }
+        [[nodiscard]] bool matchesDisabledReferences(
+            const std::unordered_set<std::uint32_t>& disabled) const;
+    private:
+        friend class CollisionWorld;
+        std::shared_ptr<CellCollision> m_data;
+        std::vector<std::pair<std::uint32_t, bool>> m_referenceStates;
+    };
+    static PreparedCell prepareCell(const importer::ImportedScene& scene,
+        const std::unordered_set<std::uint32_t>& disabledSourceReferences);
+    void installPreparedCell(const importer::CellCoord& cell, PreparedCell prepared);
+
     void setTuning(const CollisionTuning& tuning) { m_tuning = tuning; }
     [[nodiscard]] const CollisionTuning& tuning() const { return m_tuning; }
 
@@ -136,6 +158,9 @@ private:
         std::vector<Triangle> triangles;
         std::vector<std::vector<std::uint32_t>> buckets;
     };
+
+    static CellCollision buildCell(const importer::ImportedScene& scene,
+        const std::unordered_set<std::uint32_t>& disabledSourceReferences);
 
     CollisionTuning m_tuning{};
     std::unordered_map<importer::CellCoord, CellCollision, importer::CellCoordHash> m_cells;

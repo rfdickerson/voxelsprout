@@ -11,7 +11,7 @@ namespace odai::core {
 // callback overruns remain visible even when surrounding work is resumable.
 enum class PublicationStage : std::uint8_t {
     None, Cell, Retirement, ActorTextures, ActorMesh, ActorAvatar,
-    CellTextures, CellVertices, CellDraws, CellGeometry, CellPublish, CellActivation, CellAwaitGpu
+    CellTextures, CellVertices, CellDraws, CellGeometry, CellPublish, CellActivation, CellAwaitGpu, CellArena
 };
 
 inline constexpr const char* publicationStageName(PublicationStage stage) {
@@ -21,6 +21,7 @@ inline constexpr const char* publicationStageName(PublicationStage stage) {
     case PublicationStage::CellVertices: return "cell_vertices";
     case PublicationStage::CellDraws: return "cell_draws";
     case PublicationStage::CellGeometry: return "cell_geometry";
+    case PublicationStage::CellArena: return "cell_arena";
     case PublicationStage::CellPublish: return "cell_publish";
     case PublicationStage::CellActivation: return "cell_activation";
     case PublicationStage::CellAwaitGpu: return "cell_await_gpu";

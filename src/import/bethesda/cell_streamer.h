@@ -282,7 +282,12 @@ public:
         m_onCellEvicted = std::move(onEvicted);
     }
 
-    struct PreparedCellData { virtual ~PreparedCellData() = default; };
+    struct PreparedCellData {
+        virtual ~PreparedCellData() = default;
+        // An owning-thread presentation override invalidates scene-derived
+        // worker payloads; consumers must rebuild those against the new scene.
+        bool scenePresentationChanged = false;
+    };
     using CellPreparation = std::function<std::shared_ptr<PreparedCellData>(
         const ImportedScene&, const FalloutCellRecord&, std::string&)>;
     using PreparedCellCallback = std::function<void(const CellCoord&, std::shared_ptr<PreparedCellData>)>;
@@ -292,6 +297,11 @@ public:
         m_prepareCell = std::move(prepare);
         m_publishPreparedCell = std::move(publish);
     }
+
+    // Return false while private activation dependencies are being prepared.
+    // No residency or gameplay callback runs until this prerequisite is ready.
+    using ActivationPreparation = std::function<bool(const CellCoord&, const std::shared_ptr<PreparedCellData>&)>;
+    void setActivationPreparation(ActivationPreparation prepare) { m_prepareActivation = std::move(prepare); }
 
     // A presentation may adjust transient scene visibility after cache load
     // and before upload. The callback never participates in cache writes, so
@@ -542,8 +552,26 @@ private:
     FalloutCellIndex m_cellIndex;
     std::string m_currentWorldspaceEditorId;
     std::uint32_t m_currentWorldspaceFormId = 0u;
+    std::vector<std::string> m_composedWorldspaceNames;
+    std::vector<std::string> m_composedProxyModels;
+    std::unordered_map<std::string, std::vector<std::string>> m_composedExcludedShapes;
+    std::unordered_map<std::string, ModelAperture> m_composedApertures;
+    std::unordered_set<std::uint32_t> m_composedWorldspaces;
+    std::unordered_set<std::uint32_t> m_composedSuppressedReferences;
+    std::unordered_set<CellCoord, CellCoordHash> m_composedCoordinates;
+    std::unordered_map<CellCoord, std::vector<std::size_t>, CellCoordHash> m_composedCells;
 
 public:
+    // Configure before open. Sources must be direct children of the active
+    // worldspace; proxy model exclusions are content policy, not engine rules.
+    void setWorldspaceComposition(std::vector<std::string> children, std::vector<std::string> proxies,
+        std::unordered_map<std::string, std::vector<std::string>> excludedShapes = {},
+        std::unordered_map<std::string, ModelAperture> apertures = {}) {
+        m_composedWorldspaceNames = std::move(children);
+        m_composedProxyModels = std::move(proxies);
+        m_composedExcludedShapes = std::move(excludedShapes);
+        m_composedApertures = std::move(apertures);
+    }
     // World units one exterior cell covers in the plugin being streamed. The
     // caller sizes its residency grid from this rather than assuming 4096:
     // Morrowind's cells are 8192, and a grid built on the wrong figure loads a
@@ -562,6 +590,7 @@ private:
     std::shared_ptr<Pending> m_pending;
     CellPreparation m_prepareCell;
     PreparedCellCallback m_publishPreparedCell;
+    ActivationPreparation m_prepareActivation;
     CellResidentCallback m_onCellResident;
     ScenePresentationOverride m_scenePresentationOverride;
     CellEvictedCallback m_onCellEvicted;

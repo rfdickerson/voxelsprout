@@ -1702,8 +1702,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     m_waterReflectionPlaneValid = false;
     float nearestWaterDistanceSquared = std::numeric_limits<float>::max();
     if (m_waterRenderingEnabled && s_planarWaterReflections &&
-        !m_importedSceneInteriorMode &&
-        m_colorSampleCount == VK_SAMPLE_COUNT_1_BIT) {
+        !m_importedSceneInteriorMode) {
         for (const ImportedSceneChunk& chunk : m_importedSceneChunks) {
             if (!chunk.alive) {
                 continue;
@@ -1733,8 +1732,29 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     }
     mvpUniform.waterReflectionConfig[0] = m_waterReflectionPlaneHeight;
     mvpUniform.waterReflectionConfig[1] = m_waterReflectionPlaneValid ? 1.0f : 0.0f;
-    mvpUniform.waterReflectionConfig[2] = 0.0f;
-    mvpUniform.waterReflectionConfig[3] = 0.0f;
+    // Optional photographic water density; zero retains authored transmission.
+    static const float waterTransmissionDistance = [] {
+        const char* setting = std::getenv("ODAI_WATER_TRANSMISSION_DISTANCE");
+        if (!setting) return 0.0f;
+        char* end = nullptr;
+        const float value = std::strtof(setting, &end);
+        if (end != setting && *end == '\0' && std::isfinite(value) &&
+            value >= 0.0f && value <= 4096.0f) return value;
+        VOX_LOGW("render") << "invalid ODAI_WATER_TRANSMISSION_DISTANCE; expected 0..4096";
+        return 0.0f;
+    }();
+    mvpUniform.waterReflectionConfig[2] = waterTransmissionDistance;
+    static const float waterReflectionBlurPixels = [] {
+        const char* setting = std::getenv("ODAI_WATER_REFLECTION_BLUR_PIXELS");
+        if (!setting) return 0.0f;
+        char* end = nullptr;
+        const float value = std::strtof(setting, &end);
+        if (end != setting && *end == '\0' && std::isfinite(value) &&
+            value >= 0.0f && value <= 4.0f) return value;
+        VOX_LOGW("render") << "invalid ODAI_WATER_REFLECTION_BLUR_PIXELS; expected 0..4";
+        return 0.0f;
+    }();
+    mvpUniform.waterReflectionConfig[3] = waterReflectionBlurPixels;
     const bool reflectionPlaneChanged =
         m_waterReflectionPlaneValid != m_waterReflectionPreviousPlaneValid ||
         (m_waterReflectionPlaneValid &&
@@ -1747,7 +1767,6 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     m_waterReflectionPreviousPlaneValid = m_waterReflectionPlaneValid;
     const bool reflectionResourcesAvailable =
         m_waterReflectionPlaneValid &&
-        m_colorSampleCount == VK_SAMPLE_COUNT_1_BIT &&
         m_importedWaterPipeline != VK_NULL_HANDLE &&
         m_importedWaterVertexBufferHandle != kInvalidBufferHandle &&
         m_importedWaterIndexBufferHandle != kInvalidBufferHandle &&
@@ -1768,8 +1787,9 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         m_waterReflectionImageViews[aoFrameIndex] != VK_NULL_HANDLE &&
         m_waterReflectionDepthImages[aoFrameIndex] != VK_NULL_HANDLE &&
         m_waterReflectionDepthImageViews[aoFrameIndex] != VK_NULL_HANDLE &&
-        m_importedStaticPipelineTwoSided != VK_NULL_HANDLE &&
-        m_importedStaticDepthPrewritePipelineTwoSided != VK_NULL_HANDLE &&
+        m_importedStaticReflectionPipelineTwoSided != VK_NULL_HANDLE &&
+        m_importedStaticReflectionPipelineBlended != VK_NULL_HANDLE &&
+        m_skyboxReflectionPipeline != VK_NULL_HANDLE &&
         m_bufferAllocator.getBuffer(m_importedVertexBufferHandle) != VK_NULL_HANDLE &&
         m_bufferAllocator.getBuffer(m_importedIndexBufferHandle) != VK_NULL_HANDLE &&
         !m_importedMeshDraws.empty();
@@ -2823,7 +2843,8 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     diagnosticStage("reflection-visibility");
     const odai::math::Vector3 blendSortEye = eye;
     auto buildBlendedDrawOrder = [&](std::span<const ImportedMeshDraw> draws,
-                                     std::vector<std::uint32_t>& outOrder) {
+                                     std::vector<std::uint32_t>& outOrder,
+                                     std::size_t terrainCount = 0) {
         outOrder.clear();
         for (std::size_t drawIndex = 0; drawIndex < draws.size(); ++drawIndex) {
             if (draws[drawIndex].blended) {
@@ -2833,10 +2854,16 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         if (outOrder.size() <= 1u) {
             return;
         }
-        std::sort(
+        std::stable_sort(
             outOrder.begin(),
             outOrder.end(),
             [&](std::uint32_t lhs, std::uint32_t rhs) {
+                // LAND continuation passes precede transparent scene objects
+                // and retain authored stack order on their coplanar surface.
+                if (lhs < terrainCount || rhs < terrainCount) {
+                    if (lhs < terrainCount && rhs < terrainCount) return lhs < rhs;
+                    return lhs < terrainCount;
+                }
                 auto distanceSquared = [&](std::uint32_t index) {
                     const float* center = draws[index].center;
                     const float dx = center[0] - blendSortEye.x;
@@ -2847,7 +2874,8 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
                 return distanceSquared(lhs) > distanceSquared(rhs);
             });
     };
-    buildBlendedDrawOrder(importedMeshDrawsForFrame, m_importedBlendedDrawOrder);
+    buildBlendedDrawOrder(importedMeshDrawsForFrame, m_importedBlendedDrawOrder,
+        m_visibleImportedTerrainDrawCount);
     // Actors get the same treatment. They are a separate vertex/index buffer and
     // a separate draw list, so they need their own order -- one list cannot
     // index into two buffers.
@@ -3295,6 +3323,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     // compiled in, so a scene with AO off, shafts off and no water skips a full
     // re-render of its geometry every frame.
     prepassInputs.normalDepthNeeded =
+        (!useMergedDepthPrepass() && !m_skinningMeshDraws.empty()) ||
         m_debugEnableSsao ||
         m_contactShadowActive ||
         m_screenSpaceGiActive ||
@@ -4002,7 +4031,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
 #if defined(VK_KHR_present_wait2) && defined(VK_KHR_present_id2)
     VkPresentId2KHR presentIdInfo{};
     std::uint64_t completionPresentId = 0;
-    if (m_presentCompletionEnabled) {
+    if (m_presentCompletionEnabled || m_presentTimingSurfaceEnabled) {
         completionPresentId = m_presentCompletionQueue.allocateId();
         presentIdInfo.sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR;
         presentIdInfo.swapchainCount = 1;
@@ -4011,11 +4040,32 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         presentInfo.pNext = &presentIdInfo;
     }
 #endif
+#if defined(VK_EXT_present_timing) && defined(VK_KHR_present_id2)
+    VkPresentTimingInfoEXT timingInfo{};
+    timingInfo.sType = VK_STRUCTURE_TYPE_PRESENT_TIMING_INFO_EXT;
+    VkPresentTimingsInfoEXT timingsInfo{};
+    timingsInfo.sType = VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT;
+    bool timingRequested = false;
+    if (m_presentTimingSurfaceEnabled) {
+        m_presentTimingCapture->poll();
+        timingRequested = m_presentTimingCapture->prepare(timingInfo);
+        if (timingRequested) {
+            timingsInfo.swapchainCount = 1;
+            timingsInfo.pTimingInfos = &timingInfo;
+            timingsInfo.pNext = presentInfo.pNext;
+            presentInfo.pNext = &timingsInfo;
+        }
+    }
+#endif
     const auto presentStartTime = std::chrono::steady_clock::now();
     const VkResult presentResult = vkQueuePresentKHR(m_graphicsQueue, &presentInfo);
+#if defined(VK_EXT_present_timing)
+    if (timingRequested) m_presentTimingCapture->submitted(presentResult, completionPresentId);
+#endif
     if (presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR) {
         m_framePacingStats.presentAccepted = true;
 #if defined(VK_KHR_present_wait2) && defined(VK_KHR_present_id2)
+        if (m_presentCompletionEnabled || m_presentTimingSurfaceEnabled) m_framePacingStats.presentId = completionPresentId;
         if (m_presentCompletionEnabled) {
             m_presentCompletionQueue.accept(completionPresentId);
             m_framePacingStats.presentId = completionPresentId;

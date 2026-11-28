@@ -54,9 +54,9 @@ void RendererBackend::recordNormalDepthPrepass(const FrameExecutionContext& cont
     // resolution and writes the main pass's depth buffer. See
     // useMergedDepthPrepass in renderer_backend.h for why.
     const bool merged = useMergedDepthPrepass();
-    const VkExtent2D aoExtent = merged ? m_renderExtent : context.aoExtent;
-    const VkViewport& aoViewport = merged ? context.viewport : context.aoViewport;
-    const VkRect2D& aoScissor = merged ? context.scissor : context.aoScissor;
+    const VkExtent2D aoExtent = m_normalDepthExtent;
+    const VkViewport& aoViewport = context.viewport;
+    const VkRect2D& aoScissor = context.scissor;
     const VkBuffer importedVertexBuffer = inputs.importedVertexBuffer;
     const VkBuffer importedIndexBuffer = inputs.importedIndexBuffer;
     const std::span<const ImportedMeshDraw> importedMeshDraws = inputs.importedMeshDraws;
@@ -121,8 +121,8 @@ void RendererBackend::recordNormalDepthPrepass(const FrameExecutionContext& cont
     aoDepthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     // STORE, not DONT_CARE: merged, this depth is what the main pass tests
     // against. Discarding it is exactly what forced the second rasterization.
-    aoDepthAttachment.storeOp =
-        merged ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    // The separate single-sample depth is also consumed by the velocity pass.
+    aoDepthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     aoDepthAttachment.clearValue = aoDepthClearValue;
 
     VkRenderingInfo normalDepthRenderingInfo{};
@@ -220,7 +220,9 @@ void RendererBackend::recordNormalDepthPrepass(const FrameExecutionContext& cont
                 m_visibleImportedNearTerrainDrawCount, terrainDrawCount);
             const bool tessellateTerrain =
                 m_importedTerrainTessNormalDepthPipeline != VK_NULL_HANDLE &&
-                m_debugShowImportedTerrain && tessTerrainDrawCount > 0u;
+                m_debugShowImportedTerrain && tessTerrainDrawCount > 0u &&
+                std::none_of(importedMeshDraws.begin(), importedMeshDraws.begin() + terrainDrawCount,
+                    [](const ImportedMeshDraw& draw) { return draw.blended; });
             if (tessellateTerrain) {
                 const auto includeTerrainDraw = [&](std::size_t drawIndex) {
                     return drawIndex < tessTerrainDrawCount;
@@ -420,14 +422,14 @@ void RendererBackend::recordNormalDepthPrepass(const FrameExecutionContext& cont
     endDebugLabel(commandBuffer);
     writeGpuTimestampBottom(kGpuTimestampQueryPrepassEnd);
 
-    if (merged) {
+    {
         // Depth stays in DEPTH_ATTACHMENT_OPTIMAL -- this is an execution and
         // memory dependency, not a layout change. Without it the main pass's
         // early depth test may read what this pass's late depth writes have not
         // yet made visible.
         transitionImageLayout(
             commandBuffer,
-            m_depthImages[imageIndex],
+            merged ? m_depthImages[imageIndex] : m_aoDepthImages[imageIndex],
             VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
             VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,

@@ -15,8 +15,8 @@
 //
 // THREADING: open() and addModDirectory() are single-threaded setup. Once they
 // have returned, resolveMesh() and resolveTexture() are const and safe to call
-// concurrently from any number of worker threads -- BsaArchive::extract() opens
-// its own ifstream per call, and neither the archive list nor the mod index is
+// concurrently from any number of worker threads -- BsaArchive::extract() uses
+// independent positional reads/streams, and neither the archive list nor the mod index is
 // mutated afterwards. This is the property the background asset pipeline
 // depends on.
 

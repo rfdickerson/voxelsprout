@@ -1,5 +1,17 @@
 # Third-party notices
 
+## Aether Milestone 0
+
+Aether foundation source uses the repository MIT license. Production core and CLI
+use only the C++ standard library. Tests use Catch2 3.8.1 under the Boost Software
+License 1.0: https://github.com/catchorg/Catch2/blob/v3.8.1/LICENSE.txt . Catch2 is
+fetched with an archive hash or supplied by the builder; it is not vendored or
+linked into production targets. Preserve its license and copyright notices when
+redistributing source. See docs/REFERENCES.md and ADR 0003 for the explicit adoption
+decision. No external engine/parser implementation was copied for this milestone.
+
+## Preserved legacy ODAI dependencies
+
 ODAI source is MIT licensed; see LICENSE. Dependencies retain their own licenses.
 The vcpkg manifest and baseline identify the dependency set. Installed packages
 include vcpkg port copyright/license texts under `share/doc/odai/dependencies`.

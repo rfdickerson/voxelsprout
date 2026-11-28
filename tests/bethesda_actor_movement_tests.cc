@@ -75,6 +75,65 @@ std::uint64_t replayHash(const std::vector<double>& frameDeltas) {
 
 int main() {
     {
+        // TES4 previews use the runtime controller even without a gameplay
+        // scenario. Falling, grounded locomotion and loss of support must all
+        // come from physics rather than presentation ground snapping.
+        using namespace odai::bethesda;
+        BethesdaSession session;
+        BethesdaSessionConfig config;
+        config.game = odai::importer::bethesda::BethesdaGame::Oblivion;
+        config.contentFingerprint = "tes4-actor-physics-fixture";
+        config.livingWorldEnabled = false;
+        std::string error;
+        assert(session.configure(config, error));
+        const std::vector<odai::math::Vector3> floor{
+            {-500, 0, -500}, {500, 0, -500}, {500, 0, 500}, {-500, 0, 500}};
+        const std::vector<std::uint32_t> triangles{0, 1, 2, 0, 2, 3};
+        assert(session.physics().addStreamedStaticCollision(1u, floor, triangles, error));
+        RuntimeObject object;
+        object.id = ObjectId::persistent(makeRecordKey("Oblivion.esm", 0x1234u));
+        object.base = makeRecordKey("Oblivion.esm", 0x7u);
+        object.kind = RuntimeObjectKind::Actor;
+        object.transform.position = {0, 100, 0};
+        assert(session.world().addInitialObject(object, error));
+        PhysicsCharacterConfig body;
+        body.position = {0, 100, 0};
+        assert(session.registerActorController(object.id, body, error));
+        auto actor = walkingActor(true);
+        actor.position[1] = 100;
+        actor.wanders = false;
+        std::vector<SkinnedActor> actors{actor};
+        const auto snapGround = [](float, float, float, float& height) { height = 0; return true; };
+        const auto noWalls = [](float&, float&, float, float, float) {};
+        auto step = [&] {
+            (void)session.advance(1.0 / 60.0, [&](std::uint64_t, double dt) {
+                const auto state = session.physics().characterState(object.id);
+                actors[0].position[0] = state->position.x;
+                actors[0].position[1] = state->position.y;
+                actors[0].position[2] = state->position.z;
+                updateActorWandering(actors, static_cast<float>(dt), nullptr, snapGround, noWalls, -1);
+                assert(actors[0].position[1] == state->position.y);
+                assert(!actors[0].runtimeControllerNeedsRelocation);
+                PhysicsCharacterInput input;
+                input.desiredVelocity = actors[0].runtimeRequestedVelocity;
+                assert(session.setActorControllerInput(object.id, input));
+            });
+        };
+        step();
+        assert(session.physics().characterState(object.id)->velocity.y < 0);
+        for (int tick = 0; tick < 120; ++tick) step();
+        const auto landed = session.physics().characterState(object.id);
+        assert(landed->grounded && std::abs(landed->position.y) < 1.0f);
+        actors[0].wanders = true;
+        for (int tick = 0; tick < 60; ++tick) step();
+        const auto walked = session.physics().characterState(object.id);
+        assert(walked->grounded && walked->position.x > 50);
+        assert(session.physics().removeStreamedStaticCollision(1u));
+        for (int tick = 0; tick < 30; ++tick) step();
+        const auto falling = session.physics().characterState(object.id);
+        assert(!falling->grounded && falling->position.y < -10 && falling->velocity.y < 0);
+    }
+    {
         auto actor = walkingActor(false);
         actor.position[0] = 200;
         actor.standingHeightUnits = 128;

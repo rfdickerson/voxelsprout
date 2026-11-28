@@ -125,7 +125,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         float2(1.0 / float(pushConstants.width), 1.0 / float(pushConstants.height));
     const float2 uv = (float2(dispatchThreadId.xy) + 0.5) * texelSize;
 
-    const float3 current = currentColorTexture.SampleLevel(uv, 0.0).rgb;
+    const float4 currentSample = currentColorTexture.SampleLevel(uv, 0.0);
+    const bool reactive = taaIsReactive(currentSample.a);
+    const float3 current = currentSample.rgb;
     float3 result = current;
 
     const float historyWeight = taa.params.x * taa.params.y;
@@ -138,7 +140,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     // Sky (depth cleared to 0) takes no history: it was measured stable
     // without TAA, and reprojecting it needs a rotation-only path this pass
     // does not carry.
-    if (historyWeight > 0.0 && viewDepth > 0.0001)
+    if (!reactive && historyWeight > 0.0 && viewDepth > 0.0001)
     {
         const float3 viewPosition = reconstructViewPosition(uv, viewDepth);
         const float3 worldPosition = mul(taa.invView, float4(viewPosition, 1.0)).xyz;
@@ -255,5 +257,5 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     // Native TAA history alpha holds logarithmic view depth (sky = zero).
     // Log encoding retains useful FP16 precision beyond 65,504 world units.
-    outputTexture[dispatchThreadId.xy] = float4(result, log2(1.0 + max(viewDepth, 0.0)));
+    outputTexture[dispatchThreadId.xy] = float4(result, reactive ? 0.0 : log2(1.0 + max(viewDepth, 0.0)));
 }

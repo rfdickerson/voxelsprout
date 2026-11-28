@@ -434,6 +434,9 @@ void demoteFalseAlphaBlendFlags(ImportedScene& scene) {
         return textureIndex < perTexture.size() ? perTexture[textureIndex] : BlendDemotion::Keep;
     };
     for (ImportedSceneMesh& mesh : scene.meshes) {
+        // Terrain continuation coverage comes from LAND layer opacities,
+        // independently of the diffuse image's alpha.
+        if (mesh.name == "terrain") continue;
         for (ImportedSceneMeshPart& part : mesh.parts) {
             if (!part.alphaBlend) {
                 continue;
@@ -455,6 +458,7 @@ void demoteFalseAlphaBlendFlags(ImportedScene& scene) {
     // cache is corrected the same way -- the flags are packed into the vertex
     // there, which is the only copy that survives.
     for (ImportedScenePackedVertex& vertex : scene.packedVertices) {
+        if ((vertex.flags & kImportedSceneMaterialFlagTerrainSlopeBlend) != 0u) continue;
         if ((vertex.flags & kImportedSceneMaterialFlagAlphaBlend) == 0u) {
             continue;
         }
@@ -1446,6 +1450,7 @@ void buildImportedScenePackedRenderData(ImportedScene& scene) {
                         dstVertex.uv[1] = srcVertex.uv[1];
                         dstVertex.textureIndex = part.textureIndex;
                         dstVertex.flags = kImportedSceneMaterialFlagTerrainSlopeBlend;
+                        if (part.alphaBlend) dstVertex.flags |= kImportedSceneMaterialFlagAlphaBlend;
                         if (hasAuthoredColor) {
                             dstVertex.flags |= kImportedSceneMaterialFlagVertexColorTint;
                         }

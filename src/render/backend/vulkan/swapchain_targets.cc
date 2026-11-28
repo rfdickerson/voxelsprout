@@ -214,7 +214,9 @@ bool RendererBackend::createAoTargets() {
     m_ssaoRawExtent.width = std::max(1u, m_aoExtent.width / m_aoDownscale);
     m_ssaoRawExtent.height = std::max(1u, m_aoExtent.height / m_aoDownscale);
 
-    m_normalDepthExtent = useMergedDepthPrepass() ? m_renderExtent : m_aoExtent;
+    // Velocity and refraction need pixel-aligned single-sample depth even
+    // when the main scene is multisampled. AO may still evaluate at half size.
+    m_normalDepthExtent = m_renderExtent;
 
     // The cluster grid is a function of the render extent, so it is rebuilt
     // here rather than at init: a resize that left it stale would have every
@@ -345,7 +347,7 @@ bool RendererBackend::createAoTargets() {
         depthDesc.imageType = VK_IMAGE_TYPE_2D;
         depthDesc.viewType = VK_IMAGE_VIEW_TYPE_2D;
         depthDesc.format = m_depthFormat;
-        depthDesc.extent = {m_aoExtent.width, m_aoExtent.height, 1u};
+        depthDesc.extent = {m_normalDepthExtent.width, m_normalDepthExtent.height, 1u};
         depthDesc.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         depthDesc.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
         depthDesc.mipLevels = 1;
@@ -354,7 +356,7 @@ bool RendererBackend::createAoTargets() {
         depthDesc.tiling = VK_IMAGE_TILING_OPTIMAL;
         depthDesc.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         depthDesc.firstPass = FrameArenaPass::Ssao;
-        depthDesc.lastPass = FrameArenaPass::Ssao;
+        depthDesc.lastPass = FrameArenaPass::Post;
         depthDesc.debugName = "ao.depth[" + std::to_string(i) + "]";
         const TransientImageHandle depthHandle = m_frameArena.createTransientImage(
             depthDesc,

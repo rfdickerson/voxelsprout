@@ -1,0 +1,99 @@
+# Aether compatibility matrix
+
+This matrix describes the new Aether targets only. Existing legacy source and
+`PARITY.md` are not evidence of Aether support. **No game is playable.** M1 inspects file envelopes only; it does not load
+content into a runtime. Planned means unimplemented and unverified.
+
+| Capability | Morrowind | Oblivion (2006) | Skyrim |
+| --- | --- | --- | --- |
+| Bounded integer/float byte primitives | Shared core tested | Shared core tested | Shared core tested |
+| Automatic game/patch detection | Unsupported; explicit profile required | Unsupported; explicit profile required | Unsupported; explicit profile required |
+| Versioned BSA header/index extents | Implemented: 0x100 | Implemented: 103 | Implemented: classic 104 |
+| Plugin framing and HEDR | Implemented: 1.2/1.3 | Implemented: 0.8/1.0 | Implemented: 0.94/1.70 |
+| Full archive validation/extraction | Unsupported | Unsupported | Unsupported |
+| Record semantics / content loading | Unsupported | Unsupported | Unsupported |
+| Master graph/order validation and provenance | Implemented, synthetic | Implemented, synthetic | Implemented, synthetic |
+| Identities, override history and tombstones | Partial: typed STAT/SPEL/NPC_/SCPT/RACE/CLAS/FACT/BODY | Full-plugin identities; opaque semantics | Full-plugin identities; opaque semantics |
+| Reference audit | Partial: NPC_/RACE spells; NPC_ script/race/class/faction/head/hair; FACT reactions; BODY race | Partial: REFR.NAME | Partial: REFR.NAME |
+| Standalone DDS to neutral image | Partial: legacy 2D subset | Partial: same DDS subset | Partial: same DDS subset |
+| NIF mesh conversion | Partial: 4.0.0.2 root NiTriShape subset | Unsupported | Unsupported |
+| Material conversion | Unsupported | Unsupported | Unsupported |
+| Runtime game mechanics | Unsupported | Unsupported | Unsupported |
+| Scripts, dialogue and quests | Unsupported | Unsupported | Unsupported |
+| Vulkan rendering | Unsupported | Unsupported | Unsupported |
+| Original saves / script-extender binaries | Not committed | Not committed | Not committed |
+
+Verification: the core, inspection and content suites use synthetic bytes only; these are
+not retail-game compliance tests. [M1 validation](validation/AETHER-M1.md) records
+Debug, Release, ASan/UBSan and headless library builds. The exact accepted subset,
+commands, diagnostics and limitations are in [INSPECTION](INSPECTION.md).
+[M2 validation](validation/AETHER-M2.md) records the resolution checks;
+[CONTENT](CONTENT.md) defines supported identities, fields, ordering and limits.
+
+Archive inspection validates header/index extents only, not entries, names,
+hashes or asset payloads. Plugin inspection validates uncompressed framing and
+HEDR only; the separate M2 metadata decoder interprets the fields listed in CONTENT. Compressed plugin records, XXXX lengths,
+TES3 saves, unsupported versions and post-classic Skyrim forms are rejected. The
+CLI caps regular-file input at 256 MiB. No extraction or decompression is provided.
+
+Linux CPU execution is locally verified. Windows has CI definitions but still
+requires a successful remote run before a verified-platform claim. No GPU API,
+retail game files, or original-engine behavior was exercised for M1.
+
+## Selected inspection profiles
+
+- Morrowind: PC GOTY 1.6.1820 with Tribunal/Bloodmoon as the future retail baseline.
+- Oblivion: original PC 1.2.0416 with Shivering Isles; other DLC remains unaccepted.
+- Skyrim: original 2011 PC line at 1.9.32.0.8 with Dawnguard/Hearthfire/Dragonborn
+  as the future retail baseline. SE/AE/VR and Remastered are not selected profiles.
+
+These selections settle the intended scope for later evidence collection. Header
+versions cannot establish executable patch or expansion provenance. No expansion
+or patch compatibility is implied by successful envelope inspection.
+
+Preserve record identity, provenance and load order. Generation-specific readers
+must not share interpretation merely because signatures match. Future format
+inspectors may retain unknown payloads with diagnostics; runtime must fail on
+unsupported required semantics instead of silently substituting script behavior,
+records or materials. Modern gameplay changes must remain opt-in and distinct
+from compatibility mode. The CLI supports inspection and bounded resolution; no game runtime is provided.
+
+Every supported entry must name a tested game version, accepted feature subset,
+verification command and remaining limitations. Optional local probes use
+legally obtained data and publish observations rather than proprietary fixtures.
+
+
+M2 resolution preserves caller order, source bytes/labels, file-local master
+order and every revision. Missing masters, cycles, duplicates, misordering and
+unsupported identities fail explicitly. Selected missing/deleted/null references
+produce diagnostics and CLI exit 4. A successful reference audit does not validate
+opaque fields or all references. TES3 special identities and non-ASCII names,
+injected/light/dynamic IDs, ignored records, Skyrim partial CELL/DIAL/WRLD forms,
+compressed records and XXXX remain unsupported. No real game files were tested.
+
+
+M3 texture coverage is a shared container subset, not material compatibility:
+RGBA/BGRA and DXT1/3/5 mip payloads only, explicit linear/sRGB interpretation.
+DX10, cube/volume/array textures and other layouts fail explicitly. The [minimal NIF subset](formats/nif.md) now converts Morrowind root-shape geometry. No
+material fallback, resolved asset lookup or GPU upload exists. See
+[ASSETS](ASSETS.md) and [M3 verification](validation/AETHER-M3.md).
+
+## Oblivion vegetation inspection
+
+**Partial, headless only:** bounded SPT initial fields, explicit unsupported tails,
+TREE model/leaf paths, full seed arrays, CNAM/BNAM and REFR transforms are retained.
+Existing full-plugin identity, provenance and load order apply. Synthetic tests
+cover overrides/deletion/revival. Retail corpus: 113 prefixes through level-block fields readable,
+113 unsupported tails at tag 3000; no faithful tree-generation claim. The live legacy tree
+approximation remains separate. See [VEGETATION](VEGETATION.md).
+
+SPT 1014 and level-block envelopes/scalars are inspectable; spline payloads are
+preserved as opaque bytes. Hierarchy consistency and spline evaluation are not
+validated. Source offsets, provider provenance and fingerprints remain intact.
+
+
+An opt-in Oblivion billboard preview now draws original texture files with TREE
+bounds and existing reference transforms. It is a partial Phase 3 rendering
+slice; crossed-card/pivot conventions, seed variants and near-tree fidelity are
+not verified. Missing metadata/textures are explicit failures. Normal runtime
+presentation is unchanged. See [VEGETATION](VEGETATION.md).

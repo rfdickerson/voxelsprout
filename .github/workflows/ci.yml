@@ -1,8 +1,7 @@
-name: ci
+name: Legacy ODAI (manual)
 
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   build-and-test-linux:
@@ -81,6 +80,7 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
             -DBUILD_TESTING=ON \
+            -DAETHER_BUILD_LEGACY=ON \
             -DODAI_BUILD_RUNTIME=ON \
             -DODAI_BUILD_TOOLS=ON \
             -DCMAKE_TOOLCHAIN_FILE="${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" \

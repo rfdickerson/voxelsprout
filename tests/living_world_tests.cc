@@ -3,11 +3,13 @@
 #include "bethesda/living_world.h"
 #include "bethesda/save_game.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <future>
 
 #ifdef NDEBUG
 #undef assert
@@ -171,6 +173,33 @@ int main() {
         SystemicScheduleCompiler{}.compile({payload});
     assert(compiled.actors.size() == 3u);
     {
+        auto unsorted = payload;
+        const auto faction = makeTes3RecordKey("FACT", "a_fixture_faction");
+        for (auto& actor : unsorted.actors)
+            actor.factions = {makeTes3RecordKey("FACT", "z_other_faction"), faction};
+        for (auto& anchor : unsorted.anchors) anchor.faction = faction;
+        unsorted.anchors[2].faction = {};
+        unsorted.anchors[2].position = {0, 0, 0};
+        auto preferred = anchor(reference(999u), ActivityAnchorKind::ShopCounter, {100, 0, 0}, 4);
+        preferred.faction = faction;
+        unsorted.anchors.push_back(std::move(preferred));
+        auto sorted = unsorted;
+        for (auto& actor : sorted.actors) std::sort(actor.factions.begin(), actor.factions.end());
+        const auto expected = SystemicScheduleCompiler{}.compile({sorted});
+        const std::vector<GameplayCellPayload> inputs{unsorted};
+        const auto original = inputs;
+        const auto borrowed = SystemicScheduleCompiler{}.compile(inputs);
+        assert(inputs == original); // no mutation of borrowed cell records
+        const auto& merchantEntries = borrowed.actors.at(reference(1u)).entries;
+        assert(std::any_of(merchantEntries.begin(), merchantEntries.end(),
+            [](const auto& entry) { return entry.anchor == reference(999u); }));
+        assert(borrowed.actors == expected.actors && borrowed.diagnostics == expected.diagnostics);
+        std::reverse(unsorted.actors.begin(), unsorted.actors.end());
+        std::reverse(unsorted.anchors.begin(), unsorted.anchors.end());
+        const auto reordered = SystemicScheduleCompiler{}.compile({unsorted, unsorted});
+        assert(reordered.actors == expected.actors && reordered.diagnostics == expected.diagnostics);
+    }
+    {
         LivingWorldSimulation incremental;
         incremental.installCells({payload});
         incremental.upsertCell(payload);
@@ -198,6 +227,75 @@ int main() {
         ignored.reachable = false;
         unreachable.anchors.push_back(ignored);
         assert(SystemicScheduleCompiler{}.compile({unreachable}).actors == compiled.actors);
+    }
+    {
+        LivingWorldSimulation live;
+        live.installCells({payload});
+        auto appended = payload;
+        appended.space.gridX += 1;
+        appended.anchors.front().capacity = 2;
+        const auto snapshot = live.catalogSnapshot();
+        auto worker = std::async(std::launch::async, [snapshot, appended] {
+            return LivingWorldSimulation::prepareUpsert(snapshot, appended);
+        });
+        auto prepared = worker.get();
+        // Private preparation never changes the live catalog or schedule.
+        assert(live.cells() == std::vector<GameplayCellPayload>{payload});
+        assert(live.schedules().actors == compiled.actors);
+        assert(live.canPublish(prepared));
+        assert(live.publishPrepared(prepared));
+        assert(live.cells() == (std::vector<GameplayCellPayload>{payload, appended}));
+        assert(live.schedules().actors == SystemicScheduleCompiler{}.compile({payload, appended}).actors);
+        LivingWorldSimulation baseline;
+        baseline.installCells({payload, appended});
+        BethesdaWorld preparedWorld, baselineWorld;
+        addFixtureObjects(preparedWorld);
+        addFixtureObjects(baselineWorld);
+        for (const auto minutes : {60u, 120u, 720u, 4320u}) {
+            (void)live.advanceGameMinutes(minutes, preparedWorld);
+            (void)baseline.advanceGameMinutes(minutes, baselineWorld);
+            assert(preparedWorld.applyQueuedCommands().diagnostics.empty());
+            assert(baselineWorld.applyQueuedCommands().diagnostics.empty());
+            assert(preparedWorld.deterministicHash() == baselineWorld.deterministicHash());
+        }
+        assert(*prepared.cells == std::vector<GameplayCellPayload>{payload}); // old buffers available for worker retirement
+        assert(!live.publishPrepared(prepared)); // cannot replay a consumed result
+        auto changed = payload;
+        changed.anchors.clear();
+        auto replacement = LivingWorldSimulation::prepareUpsert(live.catalogSnapshot(), changed);
+        assert(live.publishPrepared(replacement));
+        assert(live.cells() == (std::vector<GameplayCellPayload>{changed, appended}));
+        assert(live.schedules().actors == SystemicScheduleCompiler{}.compile({changed, appended}).actors);
+        const auto unchangedSnapshot = live.catalogSnapshot();
+        live.upsertCell(changed);
+        assert(live.catalogSnapshot() == unchangedSnapshot);
+        auto stale = LivingWorldSimulation::prepareUpsert(live.catalogSnapshot(), payload);
+        live.upsertCell(payload); // copy-on-write leaves the worker snapshot unchanged
+        assert(stale.expected->front() == changed);
+        assert(!live.publishPrepared(stale));
+        stale = LivingWorldSimulation::prepareUpsert(live.catalogSnapshot(), appended);
+        live.reset();
+        assert(!live.publishPrepared(stale));
+        assert(live.cells().empty());
+        live.installCells({payload});
+        stale = LivingWorldSimulation::prepareUpsert(live.catalogSnapshot(), appended);
+        live.installCells({payload}); // identical contents still have a new generation
+        assert(!live.publishPrepared(stale));
+        LivingWorldSimulation empty;
+        GameplayCellPayload emptyCell;
+        auto emptyPrepared = LivingWorldSimulation::prepareUpsert(empty.catalogSnapshot(), emptyCell);
+        assert(empty.publishPrepared(emptyPrepared));
+        assert(empty.cells().size() == 1);
+        BethesdaSession configured;
+        assert(configured.configure({odai::importer::bethesda::BethesdaGame::Morrowind,
+            payload.contentFingerprint, "", 11u}, error));
+        auto validated = LivingWorldSimulation::prepareUpsert(configured.livingWorld().catalogSnapshot(), payload);
+        auto invalid = payload;
+        invalid.contentFingerprint = "other-content";
+        assert(!configured.publishPreparedGameplayCell(invalid, validated, error));
+        assert(configured.livingWorld().cells().empty());
+        assert(configured.publishPreparedGameplayCell(payload, validated, error));
+
     }
     {
         GameplayCellPayload shared = payload;

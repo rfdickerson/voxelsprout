@@ -1,0 +1,86 @@
+# Vegetation research and decoding validation
+
+Executed November 28, 2026 on the development Linux host. Scope: Phase 1
+investigation plus the first, limited Phase 2 decoding change.
+
+| Check | Observed result |
+|---|---|
+| Aether Debug build + CTest | Passed, 16/16 CTests, 0.41 s test time |
+| Aether Release build + CTest | Passed, 16/16, 0.60 s |
+| Aether ASan/UBSan build + CTest | Passed, 16/16, 1.65 s; leak detection enabled |
+| Focused Catch2 vegetation tests | Passed, 101 assertions in 5 cases |
+| Legacy `odai_spt_inspector` build | Passed with existing unrelated legacy warnings |
+| Synthetic `odai_spt_corpus` regression | Passed, 1/1, 0.04 s |
+| Installed profile SPT corpus | 113 assets, 750,741 bytes, 55.78 ms total tool work |
+
+The sanitizer test run used the normal preset with `detect_leaks=1`; it ran
+outside the restricted sandbox so LeakSanitizer could execute. The legacy VFS
+corpus executable was tested in RelWithDebInfo, not under sanitizers. The new
+wire parser, metadata integration and single-file JSON CLI were sanitizer-tested.
+No GPU code changed; Vulkan validation, screenshots and frame-rate measurements
+were not run for this headless slice.
+
+The installed corpus report returned **4**, deliberately: 113 unsupported tails,
+all beginning at tag 1014, zero known-prefix errors. This is coverage evidence,
+not 113 supported trees. The timing is one run including profile/VFS setup and
+inspection, before final report serialization; it is not a repeatable performance
+benchmark or a gameplay frame-time measurement. The local report is
+`/tmp/aether-spt-corpus.json`; it contains machine-specific provenance and is not
+committed. No proprietary payload fixtures were added.
+
+Synthetic regression coverage includes signature truncation, unknown versions,
+wrong game profiles, unaligned fields, string/field/byte budgets, nonfinite values,
+unknown tails containing plausible tags, JSON output and exit codes; TREE arrays,
+CNAM's signed integer, malformed/duplicate fields, unknown field retention,
+REFR transforms, overrides/deletion/revival and source provenance. VFS tests
+exercise a winning mod loose file, then a compressed v103 BSA asset.
+
+Commands:
+
+```sh
+cmake --build --preset aether-debug --parallel 4
+ctest --preset aether-debug --output-on-failure
+cmake --build --preset aether-release --parallel 4
+ctest --preset aether-release --output-on-failure
+cmake --build --preset aether-sanitize --parallel 4
+ctest --preset aether-sanitize --output-on-failure
+CCACHE_DIR=/tmp/aether-ccache cmake --build build-linux-relwithdebinfo --target odai_spt_inspector --parallel 4
+ctest --test-dir build-linux-relwithdebinfo -R '^odai_spt_corpus$' --output-on-failure
+build-linux-relwithdebinfo/odai_spt_inspector captures/anvil-tes4/audit/profile.json /tmp/aether-spt-corpus.json
+```
+
+All three Aether builds regenerated CMake successfully. Remaining limits and
+phase boundaries are in [VEGETATION](../VEGETATION.md) and the
+[SPT format notes](../formats/spt.md). Seed selection, hierarchy/splines,
+leaf/frond UV generation, collision and faithful runtime integration remain open.
+
+## Follow-up: tag 1014 and level-block wire fields
+
+Executed November 28, 2026 after extending the parser. These results supersede
+the initial coverage boundary above; the original run remains historical evidence.
+
+- Debug: build passed; 16/16 CTests passed (0.53 s).
+- Release: build passed; 16/16 CTests passed (0.49 s).
+- ASan/UBSan: build passed; 16/16 CTests passed (2.45 s), with leak detection
+  enabled outside the sandbox. No sanitizer diagnostics.
+- Focused vegetation tests: 605 assertions in 7 cases passed.
+- Legacy inspector rebuilt; synthetic VFS/BSA corpus regression passed (1/1).
+- Installed corpus: 113 assets / 750,741 bytes inspected in 45.114 ms (single run,
+  same timing scope as above). Zero malformed known-prefix errors; all stop at
+  unsupported tag **3000**, so the expected exit code remains 4.
+
+Tag 1014 values were 3 (22 assets), 4 (85), or 5 (6). All matched observed
+1016/1017 block counts. The parsed prefixes cover 506,741 source bytes and retain
+3,924 opaque spline payloads (66–300 bytes). All began with `BezierSpline ` in
+this sample. All 113 provider objects, including content fingerprints, matched
+the previous report. The new local report is `/tmp/aether-spt-levels-corpus.json`.
+
+Additional regressions cover every new payload shape's truncated prefixes,
+signed integers, count values that must not drive allocations, nonfinite floats,
+per-payload and field budgets, byte-exact opaque data including NUL/non-ASCII,
+contiguous provenance ranges, JSON's explicit unsupported-semantics flag, and
+embedded tag-looking bytes that must not be treated as framing. Existing
+load-order/provenance tests remain in the full suite.
+
+This validates wire envelopes only. No tree generator, spline interpreter,
+hierarchy validator, rendering or frame-rate claim is introduced.

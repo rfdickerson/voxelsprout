@@ -102,7 +102,7 @@ struct NifShape {
     std::string sourceBlockType;    // BSTriShape/NiTriShape/etc., diagnostics only
     std::vector<float> positions;   // xyz per vertex, world space (parent transforms applied)
     std::vector<float> normals;     // xyz per vertex, world space; empty if the source had none
-    std::vector<float> uvs;         // uv per vertex (set 0); empty if the source had none
+    std::vector<float> uvs;         // selected base-texture UV set per vertex; empty if absent
     // rgba per vertex, 0-1; empty if the source had none, which is the common
     // case. The ALPHA is the load-bearing channel: Bethesda feathers a placed
     // road, path or dirt patch into the ground beneath it with per-vertex

@@ -42,6 +42,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -82,6 +83,32 @@ struct BsaFileEntry {
 // unknown until indexed, and claiming "no meshes here" would skip it entirely.
 bool peekBsaContentFlags(const std::filesystem::path& path, std::uint32_t& outFileFlags);
 
+// Per extraction, independent input/output safety ceilings; these are not
+// aggregate worker admission budgets. Callers may supply measured tighter caps.
+// Optional per-request attribution. Unobserved stages are represented by their
+// observed flags, never by interpreting a default zero duration as a sample.
+struct BsaExtractionMetrics {
+    std::uint64_t requestedBytes = 0;
+    std::uint64_t completedBytes = 0;
+    std::uint64_t readCalls = 0;
+    double readMs = 0;
+    double decodeMs = 0;
+    double serviceMs = 0;
+    double workerCpuMs = 0;
+    std::size_t scratchCapacityBytes = 0;
+    std::size_t retainedScratchBytes = 0;
+    bool workerCpuObserved = false;
+    bool readObserved = false;
+    bool decodeObserved = false;
+    // 0 = stored, 1 = zlib, 2 = LZ4, 3 = not yet identified.
+    unsigned codec = 3;
+};
+
+struct BsaExtractionLimits {
+    std::size_t maxInputBytes = 256u * 1024u * 1024u;
+    std::size_t maxOutputBytes = 256u * 1024u * 1024u;
+};
+
 class BsaArchive {
 public:
     // `folderPrefixFilter` indexes only files whose FOLDER path starts with it
@@ -107,10 +134,12 @@ public:
     // separators both accepted).
     const BsaFileEntry* find(std::string_view virtualPath) const;
 
-    // Reads and (if needed) inflates a file's bytes.
+    // Reads and (if needed) inflates a file's bytes. Limits are checked before
+    // allocation; failure clears output. Empty compressed assets are supported.
     //
-    // THREAD SAFE against other extract() calls on the same archive: it opens
-    // its own ifstream per call and touches no member state, which is what lets
+    // THREAD SAFE against other extract() calls on the same archive: POSIX
+    // positional reads share an immutable handle, with no shared seek cursor.
+    // Other platforms use an independent stream per extraction. This lets
     // several worker threads pull assets out of one archive at once. The error
     // goes through outError rather than lastError() precisely so this stays
     // true -- a shared mutable error string would be a data race, and one that
@@ -120,7 +149,9 @@ public:
     bool extract(
         const BsaFileEntry& entry,
         std::vector<std::uint8_t>& outBytes,
-        std::string& outError) const;
+        std::string& outError,
+        BsaExtractionLimits limits = {},
+        BsaExtractionMetrics* metrics = nullptr) const;
 
     // Convenience overload for single-threaded callers; records the error in
     // lastError(). Do not use from worker threads.
@@ -132,6 +163,9 @@ public:
     const std::string& lastError() const { return m_lastError; }
 
 private:
+    struct ReadFile;
+    std::shared_ptr<const ReadFile> m_readFile;
+    bool indexArchive(const std::filesystem::path& path, std::string_view folderPrefixFilter);
     // Indexes the Morrowind layout. Split out rather than branched inline
     // because the two share no structure at all -- no folders, no flags, no
     // compression -- and only converge again at m_files.

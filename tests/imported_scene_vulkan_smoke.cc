@@ -28,6 +28,17 @@
 // Count actual application-to-loader allocations, rather than a renderer counter
 // that could miss a future allocation site. Driver-internal buffers are excluded.
 static std::atomic<std::uint64_t> commandBufferAllocationCalls{0};
+static std::atomic<unsigned> failSubmissionCountdown{0};
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
+    VkQueue queue, std::uint32_t count, const VkSubmitInfo2* submits, VkFence fence) {
+    static const auto submit = reinterpret_cast<PFN_vkQueueSubmit2>(
+        dlsym(RTLD_NEXT, "vkQueueSubmit2"));
+    if (!submit) std::abort();
+    const auto remaining = failSubmissionCountdown.load(std::memory_order_relaxed);
+    if (remaining && failSubmissionCountdown.fetch_sub(1, std::memory_order_relaxed) == 1)
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    return submit(queue, count, submits, fence);
+}
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkAllocateCommandBuffers(
     VkDevice device, const VkCommandBufferAllocateInfo* info, VkCommandBuffer* buffers) {
     static const auto allocate = reinterpret_cast<PFN_vkAllocateCommandBuffers>(
@@ -39,6 +50,23 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkAllocateCommandBuffers(
 #endif
 
 namespace {
+
+bool verifyFailedArenaGrowth(odai::render::Renderer& renderer) {
+#if defined(__linux__)
+    if (!renderer.reserveImportedSceneGeometry(8192, 8192)) return false;
+    // First stream's copy submits successfully; the next stream fails.
+    // Private destinations must survive that first submission, and the old
+    // arenas must remain usable for a retry and subsequent scene uploads.
+    failSubmissionCountdown.store(2, std::memory_order_relaxed);
+    const bool unexpectedlySucceeded = renderer.reserveImportedSceneGeometry(16384, 16384);
+    const auto remaining = failSubmissionCountdown.exchange(0, std::memory_order_relaxed);
+    if (unexpectedlySucceeded || remaining != 0 || !renderer.waitForImportedSceneUploads()) return false;
+    return renderer.reserveImportedSceneGeometry(16384, 16384);
+#else
+    (void)renderer;
+    return true;
+#endif
+}
 
 bool verifyFrameCommandBufferReuse(odai::render::Renderer& renderer,
                                    const odai::render::CameraPose& camera) {
@@ -259,6 +287,50 @@ bool verifyTes3TerrainQuality(odai::render::Renderer& renderer) {
     }
     renderer.setWaterRenderingEnabled(true);
     return passed;
+}
+
+bool verifyOblivionBillboardPreview(odai::render::Renderer& renderer) {
+    using namespace odai::importer;
+    using namespace odai::importer::bethesda;
+    const auto root=std::filesystem::temp_directory_path()/"odai_billboard_preview_pixels";
+    std::filesystem::remove_all(root);
+    tes3_texture_fixture::write(root/"textures/trees/billboards/synthetic.dds",tes3_texture_fixture::bc1Dds(8));
+    FalloutAssetSource assets;
+    if(!assets.open(root)) return false;
+    FalloutWorldTables tables;
+    tables.oblivionTreeBillboardPreview=true;
+    tables.staticModelPaths.emplace(1,"trees/synthetic.spt");
+    FalloutStaticRecord tree;tree.treeBillboardWidth=4;tree.treeBillboardHeight=4;
+    tables.treesByFormId.emplace(1,tree);
+    FalloutCellRecord cell;FalloutPlacedReference ref;ref.formId=2;ref.baseFormId=1;ref.scale=1;
+    cell.references.push_back(ref);
+    CellSceneBuilder builder(assets,tables);builder.addCellStatics(cell);
+    ImportedScene scene;builder.finish(scene);
+    if(scene.instances.size()!=1 || !builder.stats().textureFailures.empty()) return false;
+    renderer.setDebugView(odai::render::DebugView::Albedo);
+    renderer.setAutoExposureEnabled(false);
+    renderer.setVisualTimeSeconds(0);
+    if(!renderer.uploadImportedScene(scene)||!renderer.waitForImportedSceneUploads()) return false;
+    odai::render::CameraPose camera{};camera.z=8;camera.y=2;camera.yawDegrees=-90;camera.fovDegrees=60;
+    for(int i=0;i<8;++i){glfwPollEvents();renderer.renderFrame(camera);}
+    if(!renderer.prepareFrameCapture()) return false;
+    renderer.renderFrame(camera);
+    std::vector<std::uint8_t> pixels;unsigned width=0,height=0;
+    if(!renderer.captureFrameRgb(pixels,width,height)) return false;
+    std::size_t colored=0;
+    for(unsigned y=height/4;y<height*3/4;++y) for(unsigned x=width/3;x<width*2/3;++x) {
+        const auto at=(std::size_t(y)*width+x)*3;
+        const auto hi=std::max({pixels[at],pixels[at+1],pixels[at+2]});
+        const auto lo=std::min({pixels[at],pixels[at+1],pixels[at+2]});
+        colored+=hi>100 && hi-lo>60;
+    }
+    std::ofstream capture("/tmp/aether-billboard-preview.ppm",std::ios::binary);
+    capture<<"P6\n"<<width<<' '<<height<<"\n255\n";
+    capture.write(reinterpret_cast<const char*>(pixels.data()),static_cast<std::streamsize>(pixels.size()));
+    std::filesystem::remove_all(root);
+    renderer.setDebugView(odai::render::DebugView::Off);
+    std::cout<<"Oblivion billboard preview colored pixels="<<colored<<'\n';
+    return colored>200;
 }
 
 bool verifyTes3TextureMapping(odai::render::Renderer& renderer) {
@@ -536,7 +608,7 @@ bool verifyChunkContinuations(odai::render::Renderer& renderer) {
         scene.packedVertices.resize(8192, scene.packedVertices.front());
         const auto keys = odai::importer::prepareImportedTextureKeys(scene.textures);
         for (const auto cancelAt : {ImportedUploadStage::Textures, ImportedUploadStage::Vertices,
-                                  ImportedUploadStage::Draws, ImportedUploadStage::Geometry,
+                                  ImportedUploadStage::Draws, ImportedUploadStage::Arena, ImportedUploadStage::Geometry,
                                   ImportedUploadStage::Publish}) {
             auto geometry = prepareImportedSceneGeometry(scene, false);
             auto upload = renderer.beginImportedSceneChunk(scene, keys, &geometry);
@@ -598,8 +670,96 @@ bool verifyChunkContinuations(odai::render::Renderer& renderer) {
     return renderer.waitForImportedSceneUploads() && renderer.isImportedSceneChunkReady(0);
 }
 
-int main() {
+bool verifyTerrainContinuation(odai::render::Renderer& renderer) {
+    using namespace odai::importer;
+    const std::array<std::array<std::uint8_t, 3>, 10> colors{{
+        {0,0,0}, {255,0,0}, {0,255,0}, {0,0,255}, {255,255,0},
+        {0,255,255}, {255,0,255}, {255,255,255}, {255,0,0}, {0,0,255}}};
+    const std::array<float, 9> weights{0.2f,0.4f,0.6f,0.2f,0.4f,0.6f,0.2f,0.4f,0.6f};
+    std::array<float,3> expected{};
+    for (std::size_t layer = 0; layer < weights.size(); ++layer)
+        for (int channel = 0; channel < 3; ++channel)
+            expected[channel] = std::lerp(expected[channel], colors[layer+1][channel] / 255.f, weights[layer]);
+    const auto encode = [](float value) -> std::uint8_t {
+        return std::uint8_t(std::lround(255.f * (value <= 0.0031308f ? value * 12.92f :
+            1.055f * std::pow(value, 1.f/2.4f) - 0.055f)));
+    };
+    const auto makeScene = [&](bool continuation) {
+        ImportedScene scene;
+        scene.alphaFlagsAuthored = true;
+        for (std::size_t i = 0; i < (continuation ? colors.size() : 1u); ++i) {
+            ImportedSceneTexture texture;
+            texture.width = texture.height = texture.mipLevelCount = 1;
+            texture.format = TextureFormat::RGBA8Srgb;
+            texture.rgba8 = continuation
+                ? std::vector<std::uint8_t>{colors[i][0],colors[i][1],colors[i][2],255}
+                : std::vector<std::uint8_t>{encode(expected[0]),encode(expected[1]),encode(expected[2]),255};
+            texture.sourcePath = "synthetic/continuation_" + std::to_string(i);
+            scene.textures.push_back(std::move(texture));
+        }
+        ImportedSceneMesh mesh;
+        mesh.name = "terrain";
+        for (int pass = 0; pass < (continuation ? 3 : 1); ++pass) {
+            const auto base = std::uint32_t(mesh.vertices.size());
+            for (const auto& position : std::array<std::array<float,3>,4>{{
+                    {-4,0,4}, {4,0,4}, {4,0,-4}, {-4,0,-4}}}) {
+                ImportedSceneVertex vertex;
+                std::copy(position.begin(),position.end(),vertex.position);
+                vertex.normal[1] = 1;
+                vertex.color[0] = vertex.color[1] = vertex.color[2] = 1;
+                if (continuation)
+                    for (int slot = 0; slot < 4 && pass*4+slot < 9; ++slot) {
+                        vertex.layerTextureIndex[slot] = pass*4+slot+1;
+                        vertex.layerWeight[slot] = weights[pass*4+slot];
+                    }
+                mesh.vertices.push_back(vertex);
+            }
+            ImportedSceneMeshPart part;
+            part.firstIndex = std::uint32_t(mesh.indices.size());
+            part.indexCount = 6;
+            part.textureIndex = 0;
+            part.alphaBlend = pass > 0;
+            mesh.indices.insert(mesh.indices.end(), {base,base+1,base+2,base,base+2,base+3});
+            mesh.parts.push_back(part);
+        }
+        scene.meshes.push_back(std::move(mesh));
+        buildImportedScenePackedRenderData(scene);
+        for (auto& vertex : scene.packedVertices) vertex.flags |= kImportedSceneMaterialFlagUnlit;
+        return scene;
+    };
+    renderer.setDebugView(odai::render::DebugView::Off);
+    renderer.setAutoExposureEnabled(false);
+    renderer.setImportedSceneInteriorMode(true);
+    std::array<std::array<int,3>,2> samples{};
+    for (int mode = 0; mode < 2; ++mode) {
+        auto scene = makeScene(mode == 1);
+        if (!renderer.uploadImportedScene(scene) || !renderer.waitForImportedSceneUploads()) return false;
+        odai::render::CameraPose camera;
+        camera.y = 8;
+        camera.yawDegrees = -90;
+        camera.pitchDegrees = -89.9f;
+        for (int frame = 0; frame < 8; ++frame) renderer.renderFrame(camera);
+        if (!renderer.prepareFrameCapture()) return false;
+        renderer.renderFrame(camera);
+        std::vector<std::uint8_t> pixels; unsigned width=0,height=0;
+        if (!renderer.captureFrameRgb(pixels,width,height)) return false;
+        for (int channel=0;channel<3;++channel)
+            samples[mode][channel]=pixels[((height/2)*width+width/2)*3+channel];
+    }
+    renderer.setImportedSceneInteriorMode(false);
+    bool passed = true;
+    for (int channel=0;channel<3;++channel)
+        passed &= std::abs(samples[0][channel]-samples[1][channel]) <= 5;
+    std::cerr << "terrain nine-layer reference=" << samples[0][0] << ',' << samples[0][1] << ',' << samples[0][2]
+              << " continuation=" << samples[1][0] << ',' << samples[1][1] << ',' << samples[1][2] << '\n';
+    return passed;
+}
+
+int main(int argc, char** argv) {
+    const bool reflectionMsaa4 = argc == 2 && std::string(argv[1]) == "--reflection-msaa4";
+    if (argc > 1 && !reflectionMsaa4) return 2;
 #if defined(__linux__)
+    setenv("ODAI_FNV_TERRAIN_BLEND", "0,520,170,0", 1);
     // CI supplies an Xvfb display; prefer it even when a stale Wayland
     // environment variable is inherited by the test process.
     glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
@@ -620,11 +780,23 @@ int main() {
     bool passed = false;
     {
         odai::render::Renderer renderer;
-        renderer.setMsaaSamples(1);
+        renderer.setMsaaSamples(reflectionMsaa4 ? 4 : 1);
+        renderer.setTaaEnabled(reflectionMsaa4);
         if (!renderer.init(window)) {
             std::cerr << "Vulkan renderer initialization failed\n";
         } else if (!renderer.waterNormalAssetReady()) {
             std::cerr << "Packaged water normal asset was not loaded\n";
+        } else if (reflectionMsaa4) {
+            passed = runReflectionSidednessFixture(renderer) &&
+                     runReflectionSidednessFixture(renderer, true);
+            const auto timings = renderer.benchmarkGpuPassTimings();
+            const auto reflection = timings[25]; // gpu_reflection_ms
+            if (!reflection.has_value() || *reflection <= 0.0f) {
+                std::cerr << "4x MSAA did not execute a planar reflection pass\n";
+                passed = false;
+            }
+        } else if (!verifyFailedArenaGrowth(renderer)) {
+            std::cerr << "failed arena growth retirement/retry failed\n";
         } else if (!renderer.uploadImportedScene(makeSyntheticScene())) {
             std::cerr << "synthetic ImportedScene upload failed\n";
         } else {
@@ -751,10 +923,38 @@ int main() {
                 if (!passed) std::cerr << "chunk continuation/cancellation failed\n";
             }
             if (passed) passed = verifyFrameCommandBufferReuse(renderer, camera);
+            if (passed) passed = verifyOblivionBillboardPreview(renderer);
             if (passed) passed = verifyTes3TextureMapping(renderer);
             if (passed) passed = verifyTes3TerrainQuality(renderer);
-            if (passed) {
+            if (passed) passed = verifyTerrainContinuation(renderer);
+            for (const bool tes4Optics : {false, true}) if (passed) {
+                renderer.setVisualTimeSeconds(0.0f);
                 auto terrain = makeMorrowindTerrainScene();
+                if (tes4Optics) {
+                    // TES4 supplies DATA optics without a Skyrim normal map.
+                    // Exercise fallback animation, repeatability and depth
+                    // with authored material selection enabled as well.
+                    for (auto& patch : terrain.waterPatches) {
+                        patch.appearance.shallow[0] = 0.01f;
+                        patch.appearance.shallow[1] = 0.03f;
+                        patch.appearance.shallow[2] = 0.05f;
+                        patch.appearance.shallow[3] = 1.0f;
+                        patch.appearance.deep[0] = 0.02f;
+                        patch.appearance.deep[1] = 0.04f;
+                        patch.appearance.deep[2] = 0.06f;
+                        patch.appearance.deep[3] = 1.0f;
+                        std::fill_n(patch.appearance.reflection, 3, 1.0f);
+                        patch.appearance.reflection[3] = 0.15f;
+                        patch.appearance.optics[0] = -8192;
+                        patch.appearance.optics[1] = 1024;
+                        patch.appearance.optics[2] = 1;
+                        patch.appearance.optics[3] = 0.9f;
+                        patch.appearance.lighting[0] = 15;
+                        patch.appearance.lighting[1] = 15;
+                        patch.appearance.lighting[2] = 1;
+                        patch.appearance.lighting[3] = 0.1f;
+                    }
+                }
                 const bool materialIndicesValid = std::all_of(
                     terrain.packedVertices.begin(), terrain.packedVertices.end(),
                     [&](const odai::importer::ImportedScenePackedVertex& vertex) {
@@ -895,9 +1095,9 @@ int main() {
                 }
             }
         }
-        if (passed) passed = runReflectionSidednessFixture(renderer);
-        if (passed) passed = runReflectionSidednessFixture(renderer, true);
-        if (passed) passed = runImportedGiFixture(renderer);
+        if (passed && !reflectionMsaa4) passed = runReflectionSidednessFixture(renderer);
+        if (passed && !reflectionMsaa4) passed = runReflectionSidednessFixture(renderer, true);
+        if (passed && !reflectionMsaa4) passed = runImportedGiFixture(renderer);
     }
 
     glfwDestroyWindow(window);

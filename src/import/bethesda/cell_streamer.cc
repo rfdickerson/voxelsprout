@@ -1,10 +1,12 @@
 #include "render/imported_scene_preparation.h"
 #include "import/imported_texture_key.h"
 #include "import/bethesda/cell_streamer.h"
+#include "import/bethesda/worldspace_composition.h"
 
 #include <algorithm>
 #include <limits>
 #include <cctype>
+#include <cstdlib>
 #include <condition_variable>
 #include <iterator>
 #include <mutex>
@@ -241,7 +243,10 @@ std::string toLowerAscii(std::string value) {
 // 112: authored LAND boundary weights and local overflow layer stacks.
 // 113: Skyrim compound REFR rotations match NiMatrix3::SetEulerAnglesXYZ.
 // 115: TES3 legacy formats, authored UV selection/tint, and full-resolution textures.
-constexpr int kCellBuildVersion = 115;
+// 116: TES4 effect and legacy block sizing; old cached cells retain missing
+// models even after their formerly unsupported NIF blocks can be decoded.
+// 117: TES4 DATA optics replace generic water appearance in cached patches.
+constexpr int kCellBuildVersion = 120;
 
 // Counts blended packed draws by inspecting the first vertex of each, matching
 // how the renderer decides which pipeline a draw goes through. Runs on the
@@ -340,7 +345,7 @@ std::string pluginFingerprint(
     const std::filesystem::path& esmPath,
     const std::string& modFingerprint,
     std::uint32_t maxTextureSize,
-    const std::string& loadOrderFingerprint) {
+    const std::string& loadOrderFingerprint, bool treeBillboardPreview) {
     std::error_code sizeError;
     const auto size = std::filesystem::file_size(esmPath, sizeError);
     std::error_code timeError;
@@ -362,6 +367,7 @@ std::string pluginFingerprint(
     if (!loadOrderFingerprint.empty()) {
         fingerprint += "_l" + loadOrderFingerprint;
     }
+    if (treeBillboardPreview) fingerprint += "_tree-billboard-preview-v1";
     return fingerprint;
 }
 
@@ -420,6 +426,9 @@ bool CellStreamer::open(
     std::string& outError) {
     outError.clear();
     m_availableCells.clear();
+    m_composedCells.clear();
+    m_composedWorldspaces.clear();
+    m_composedSuppressedReferences.clear();
     m_residentChunks.clear();
     m_planner.reset();
     m_jobs = nullptr;
@@ -494,6 +503,10 @@ bool CellStreamer::configureWorldspace(
     const std::string& worldspaceEditorId, std::string& outError) {
     outError.clear();
     m_availableCells.clear();
+    m_composedCells.clear();
+    m_composedWorldspaces.clear();
+    m_composedSuppressedReferences.clear();
+    m_composedCoordinates.clear();
     m_planner.reset();
 
     std::string loweredWorldspace = worldspaceEditorId;
@@ -523,6 +536,118 @@ bool CellStreamer::configureWorldspace(
         }
     }
 
+    // Version the composition policy independently of ordinary cell caches.
+    std::string compositionIdentity = m_composedWorldspaceNames.empty() ? "" : "composition-v2\n";
+    std::vector<FalloutPlacedReference> childPlacements;
+    std::unordered_set<CellCoord, CellCoordHash> compositionCoordinates;
+    for (const auto& name : m_composedWorldspaceNames) {
+        const auto found = m_worldTables.worldspaceFormIdsByEditorId.find(toLowerAscii(name));
+        const auto* world = found == m_worldTables.worldspaceFormIdsByEditorId.end()
+            ? nullptr : m_worldTables.findWorldspace(found->second);
+        if (!world || world->parentWorldspaceFormId != m_currentWorldspaceFormId) {
+            outError = "composition source is not a direct child of " + worldspaceEditorId + ": " + name;
+            return false;
+        }
+        if (!m_composedWorldspaces.insert(world->formId).second) continue;
+        compositionIdentity += toLowerAscii(name) + "\n";
+        for (std::size_t i = 0; i < m_cellIndex.cells.size(); ++i) {
+            const auto& entry = m_cellIndex.cells[i];
+            if (entry.isInterior || entry.worldspaceFormId != world->formId || entry.childrenGroupSize == 0u) continue;
+            const CellCoord coord = entry.hasGridCoords ? CellCoord{entry.gridX, entry.gridZ}
+                                                       : persistentExteriorCellCoord();
+            if (entry.hasGridCoords) compositionCoordinates.insert(coord);
+            const bool inserted = m_availableCells.emplace(coord, i).second;
+            if (!inserted) m_composedCells[coord].push_back(i);
+            EsmReader reader;
+            FalloutCellRecord record;
+            if (!(m_useLoadOrder ? extractFalloutCellMerged(m_cellIndex, m_loadOrder, entry, record, outError)
+                : (reader.open(m_esmPath) && extractFalloutCellAt(reader, entry, record, outError)))) {
+                if (outError.empty()) outError = reader.lastError();
+                return false;
+            }
+            for (const auto& ref : record.references) {
+                if (!ref.isDeleted && initialReferenceEnabled(m_cellIndex, ref.formId)) {
+                    childPlacements.push_back(ref);
+                    compositionCoordinates.insert({
+                        static_cast<std::int32_t>(std::floor(ref.position[0] / m_cellIndex.cellWorldSize)),
+                        static_cast<std::int32_t>(std::floor(ref.position[1] / m_cellIndex.cellWorldSize))});
+                }
+                if (ref.hasTeleport) {
+                    const auto owner = m_cellIndex.cellIndexByReferenceFormId.find(ref.teleportTargetRefFormId);
+                    if (owner != m_cellIndex.cellIndexByReferenceFormId.end() &&
+                        owner->second < m_cellIndex.cells.size() &&
+                        isComposedCityGate(ref, entry, m_cellIndex.cells[owner->second],
+                                           m_currentWorldspaceFormId)) {
+                        m_composedSuppressedReferences.insert(ref.formId);
+                        m_composedSuppressedReferences.insert(ref.teleportTargetRefFormId);
+                        if (std::getenv("ODAI_STREAMING_CELL_EVIDENCE") != nullptr) {
+                            VOX_LOGI("streamer") << "composition-suppression reason=city-gate world="
+                                << entry.worldspaceFormId << " cell=" << entry.cellFormId
+                                << " ref=" << ref.formId << " pairedRef=" << ref.teleportTargetRefFormId;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (!m_composedWorldspaces.empty()) {
+        // Stable cache identity includes every content-policy shape exclusion.
+        std::vector<std::string> shapeIdentity;
+        for (const auto& [model, shapes] : m_composedExcludedShapes) {
+            for (const auto& shape : shapes) shapeIdentity.push_back(model + ":" + shape);
+        }
+        std::sort(shapeIdentity.begin(), shapeIdentity.end());
+        for (const auto& identity : shapeIdentity) compositionIdentity += identity + "\n";
+        std::vector<std::string> apertureIdentity;
+        for (const auto& [model, box] : m_composedApertures) {
+            std::string identity = model;
+            for (const auto value : box) identity += ":" + std::to_string(value);
+            apertureIdentity.push_back(identity);
+        }
+        std::sort(apertureIdentity.begin(), apertureIdentity.end());
+        for (const auto& identity : apertureIdentity) compositionIdentity += identity + "\n";
+        std::unordered_set<std::string> proxyModels;
+        for (auto path : m_composedProxyModels) {
+            std::replace(path.begin(), path.end(), '/', '\\');
+            path = toLowerAscii(path);
+            proxyModels.insert(path);
+            compositionIdentity += path + "\n";
+        }
+        // Survey parent placements once, including persistent architecture.
+        // Exact duplicate source placements and explicitly inventoried proxy
+        // models are omitted before geometry, collision or door publication.
+        for (const auto& entry : m_cellIndex.cells) {
+            if (entry.isInterior || entry.worldspaceFormId != m_currentWorldspaceFormId || entry.childrenGroupSize == 0u) continue;
+            if (entry.hasGridCoords && !compositionCoordinates.contains({entry.gridX, entry.gridZ})) continue;
+            EsmReader reader;
+            FalloutCellRecord record;
+            if (!(m_useLoadOrder ? extractFalloutCellMerged(m_cellIndex, m_loadOrder, entry, record, outError)
+                : (reader.open(m_esmPath) && extractFalloutCellAt(reader, entry, record, outError)))) {
+                if (outError.empty()) outError = reader.lastError();
+                return false;
+            }
+            for (const auto& ref : record.references) {
+                const auto model = m_worldTables.staticModelPaths.find(ref.baseFormId);
+                const bool proxy = model != m_worldTables.staticModelPaths.end() &&
+                    proxyModels.contains(toLowerAscii(model->second));
+                const bool duplicate = std::any_of(childPlacements.begin(), childPlacements.end(),
+                    [&](const auto& child) { return sameWorldspacePlacement(ref, child); });
+                if (proxy || duplicate) {
+                    m_composedSuppressedReferences.insert(ref.formId);
+                    if (std::getenv("ODAI_STREAMING_CELL_EVIDENCE") != nullptr) {
+                        VOX_LOGI("streamer") << "composition-suppression reason=" << (proxy ? "proxy" : "duplicate")
+                            << " world=" << entry.worldspaceFormId << " cell=" << entry.cellFormId
+                            << " ref=" << ref.formId << " base=" << ref.baseFormId;
+                    }
+                }
+            }
+        }
+        VOX_LOGI("streamer") << "worldspace composition: children=" << m_composedWorldspaces.size()
+            << " childPlacements=" << childPlacements.size()
+            << " suppressedRefs=" << m_composedSuppressedReferences.size();
+        m_composedCoordinates = std::move(compositionCoordinates);
+    }
+
     // Child-world persistent architecture has no grid coordinate and cannot
     // enter the distance-based load ring. Keep it resident on ordinary launches
     // and door transitions as well as showcase launches.
@@ -530,11 +655,21 @@ bool CellStreamer::configureWorldspace(
 
     m_resolvedCacheDirectory.clear();
     if (!m_cacheDirectory.empty()) {
+        // Composition has its own cache namespace; ordinary source-world
+        // caches and serialized scene layouts remain untouched.
+        std::uint64_t compositionHash = 14695981039346656037ull;
+        for (const unsigned char byte : compositionIdentity) {
+            compositionHash ^= byte;
+            compositionHash *= 1099511628211ull;
+        }
+        const std::string cacheWorld = loweredWorldspace + (compositionIdentity.empty()
+            ? std::string() : "-composed-" + std::to_string(compositionHash));
         const std::filesystem::path candidate =
             m_cacheDirectory /
             pluginFingerprint(m_esmPath, m_assets.modFingerprint(), m_maxTextureSize,
-                              m_useLoadOrder ? m_loadOrder.fingerprint() : std::string()) /
-            loweredWorldspace;
+                              m_useLoadOrder ? m_loadOrder.fingerprint() : std::string(),
+                              m_worldTables.oblivionTreeBillboardPreview) /
+            cacheWorld;
         std::error_code createError;
         std::filesystem::create_directories(candidate, createError);
         if (createError) {
@@ -604,7 +739,7 @@ void CellStreamer::setPinnedCells(const std::vector<CellCoord>& cells) {
     std::vector<CellCoord> pinned = cells;
     const FalloutWorldspaceRecord* world =
         m_worldTables.findWorldspace(m_currentWorldspaceFormId);
-    if (world != nullptr && world->parentWorldspaceFormId != 0u &&
+    if (world != nullptr && (world->parentWorldspaceFormId != 0u || !m_composedWorldspaces.empty()) &&
         m_availableCells.contains(persistentExteriorCellCoord())) {
         pinned.push_back(persistentExteriorCellCoord());
     }
@@ -646,7 +781,8 @@ bool CellStreamer::referenceBelongsToCurrentWorldspace(
         return false;
     }
     const FalloutCellIndexEntry& cell = m_cellIndex.cells[owner->second];
-    return !cell.isInterior && cell.worldspaceFormId == m_currentWorldspaceFormId;
+    return !cell.isInterior && !m_composedSuppressedReferences.contains(referenceFormId) &&
+        (cell.worldspaceFormId == m_currentWorldspaceFormId || m_composedWorldspaces.contains(cell.worldspaceFormId));
 }
 
 bool CellStreamer::referenceBelongsToResidentExteriorCell(
@@ -657,9 +793,11 @@ bool CellStreamer::referenceBelongsToResidentExteriorCell(
         return false;
     }
     const FalloutCellIndexEntry& cell = m_cellIndex.cells[owner->second];
-    return !cell.isInterior && cell.hasGridCoords &&
-           cell.worldspaceFormId == m_currentWorldspaceFormId &&
-           m_planner.isResident(CellCoord{cell.gridX, cell.gridZ});
+    return !cell.isInterior &&
+           (cell.worldspaceFormId == m_currentWorldspaceFormId || m_composedWorldspaces.contains(cell.worldspaceFormId)) &&
+           !m_composedSuppressedReferences.contains(referenceFormId) &&
+           m_planner.isResident(cell.hasGridCoords ? CellCoord{cell.gridX, cell.gridZ}
+                                                 : persistentExteriorCellCoord());
 }
 
 bool CellStreamer::referenceBelongsToInterior(
@@ -888,6 +1026,21 @@ void CellStreamer::update(
         }
         m_stats.lastEvictionCallbacksMs += callbackTimer.elapsedMs();
         m_planner.markEvicted(cell);
+        if (std::getenv("ODAI_STREAMING_CELL_EVIDENCE") != nullptr) {
+            const auto available = m_availableCells.find(cell);
+            if (available != m_availableCells.end()) {
+                const auto& entry = m_cellIndex.cells[available->second];
+                VOX_LOGI("streamer") << "cell-evidence event=evicted world=" << entry.worldspaceFormId
+                                     << " cell=" << entry.cellFormId << " x=" << cell.x << " z=" << cell.z;
+                if (const auto sources = m_composedCells.find(cell); sources != m_composedCells.end()) {
+                    for (const auto index : sources->second) {
+                        const auto& source = m_cellIndex.cells[index];
+                        VOX_LOGI("streamer") << "cell-evidence event=evicted world=" << source.worldspaceFormId
+                            << " cell=" << source.cellFormId << " x=" << cell.x << " z=" << cell.z;
+                    }
+                }
+            }
+        }
     }
     m_stats.lastEvictionMs = evictionTimer.elapsedMs();
 
@@ -907,6 +1060,16 @@ void CellStreamer::update(
 
         m_planner.markLoadStarted(cell);
         const FalloutCellIndexEntry entry = m_cellIndex.cells[available->second];
+        std::vector<FalloutCellIndexEntry> compositionEntries;
+        if (const auto extra = m_composedCells.find(cell); extra != m_composedCells.end()) {
+            for (const auto index : extra->second) compositionEntries.push_back(m_cellIndex.cells[index]);
+        }
+        const auto suppressedReferences = m_composedSuppressedReferences;
+        const auto excludedShapes = m_composedExcludedShapes;
+        const auto modelApertures = m_composedApertures;
+        const auto publicationWorldspace = m_currentWorldspaceFormId;
+        const auto compositionCoordinates = m_composedCoordinates;
+        const auto cellWorldSize = m_cellIndex.cellWorldSize;
         const std::filesystem::path esmPath = m_esmPath;
         // Both are copied per job rather than referenced: the streamer can be
         // destroyed while jobs are still in flight, and these are small (a path
@@ -929,8 +1092,9 @@ void CellStreamer::update(
         const std::uint32_t maxTextureSize = m_maxTextureSize;
         const CellPreparation prepareCell = m_prepareCell;
         const auto sequence = m_pending->nextRequest++;
-        m_jobs->enqueue([sequence, prepareCell, pending, esmPath, entry, cell, assets, tables, cachePath, textureCache,
-                         maxTextureSize, cellIndex, loadOrder]() {
+        m_jobs->enqueue([sequence, prepareCell, pending, esmPath, entry, compositionEntries,
+                         suppressedReferences, publicationWorldspace, cell, assets, tables, cachePath, textureCache,
+                         compositionCoordinates, excludedShapes, modelApertures, cellWorldSize, maxTextureSize, cellIndex, loadOrder]() {
             const core::Stopwatch buildTimer;
             Pending::Result result;
             result.cell = cell;
@@ -952,6 +1116,32 @@ void CellStreamer::update(
                           *cellIndex, *loadOrder, entry, record, result.error)
                     : extractFalloutCellAt(reader, entry, record, result.error);
             }
+            if (extracted && !suppressedReferences.empty()) {
+                filterComposedWorldspaceReferences(record, suppressedReferences);
+            }
+            if (extracted && !compositionCoordinates.empty() && !entry.hasGridCoords &&
+                entry.worldspaceFormId == publicationWorldspace) {
+                // Parent persistent references span the whole province. Only
+                // carry those in the composed child's footprint into its
+                // pinned persistent chunk, rather than preloading all Tamriel.
+                std::erase_if(record.references, [&](const auto& ref) {
+                    return !compositionCoordinates.contains({
+                        static_cast<std::int32_t>(std::floor(ref.position[0] / cellWorldSize)),
+                        static_cast<std::int32_t>(std::floor(ref.position[1] / cellWorldSize))});
+                });
+            }
+            for (const auto& extra : compositionEntries) {
+                if (!extracted) break;
+                FalloutCellRecord child;
+                extracted = loadOrder != nullptr
+                    ? extractFalloutCellMerged(*cellIndex, *loadOrder, extra, child, result.error)
+                    : extractFalloutCellAt(reader, extra, child, result.error);
+                if (extracted) {
+                    filterComposedWorldspaceReferences(child, suppressedReferences);
+                    appendComposedWorldspaceCell(record, std::move(child));
+                }
+            }
+            record.worldspaceFormId = publicationWorldspace;
             if (extracted) {
                 result.soundEmitters = extractSoundEmitters(record, *tables);
             }
@@ -1012,6 +1202,8 @@ void CellStreamer::update(
             if (extracted) {
                     CellSceneBuilder builder(*assets, *tables, textureCache);
                     builder.setMaxTextureSize(maxTextureSize);
+                    builder.setExcludedModelShapes(excludedShapes);
+                    builder.setModelApertures(modelApertures);
                     const std::vector<const FalloutCellRecord*> single{&record};
                     // A single cell is all the evidence there is for what the
                     // worldspace default ground texture should be; the cooker
@@ -1115,6 +1307,7 @@ void CellStreamer::applyCompletedLoads(render::Renderer& renderer, core::Publica
             m_stats.cacheWriteFailures += result.cacheWriteFailed;
             if (m_scenePresentationOverride) {
                 m_scenePresentationOverride(result.scene);
+                if (result.prepared) result.prepared->scenePresentationChanged = true;
                 result.textureKeys.clear();
                 result.geometry.reset();
                 result.presentation = scenePresentationCounts(result.scene);
@@ -1139,6 +1332,7 @@ void CellStreamer::applyCompletedLoads(render::Renderer& renderer, core::Publica
             case render::ImportedUploadStage::Vertices: slice.setStage(Stage::CellVertices); break;
             case render::ImportedUploadStage::Draws: slice.setStage(Stage::CellDraws); break;
             case render::ImportedUploadStage::Geometry: slice.setStage(Stage::CellGeometry); break;
+            case render::ImportedUploadStage::Arena: slice.setStage(Stage::CellArena); break;
             case render::ImportedUploadStage::AwaitGpu: slice.setStage(Stage::CellAwaitGpu); break;
             case render::ImportedUploadStage::Publish: slice.setStage(Stage::CellPublish); break;
             }
@@ -1159,12 +1353,33 @@ void CellStreamer::applyCompletedLoads(render::Renderer& renderer, core::Publica
         // remains measured even when an indivisible callback overruns its slice.
         slice.setStage(core::PublicationStage::CellActivation);
         const core::Stopwatch callbackTimer;
+        if (m_prepareActivation && !m_prepareActivation(result.cell, result.prepared)) {
+            m_stats.lastCallbacksMs += callbackTimer.elapsedMs();
+            break;
+        }
         if (m_publishPreparedCell && result.prepared)
             m_publishPreparedCell(result.cell, std::move(result.prepared));
         if (m_onCellResident) m_onCellResident(result.cell, result.scene, result.navMeshes);
         if (m_onAmbientEmittersResident) m_onAmbientEmittersResident(result.cell, result.soundEmitters);
         m_stats.lastCallbacksMs += callbackTimer.elapsedMs();
         m_planner.markLoadFinished(result.cell);
+        if (std::getenv("ODAI_STREAMING_CELL_EVIDENCE") != nullptr) {
+            const auto available = m_availableCells.find(result.cell);
+            if (available != m_availableCells.end()) {
+                const auto& entry = m_cellIndex.cells[available->second];
+                VOX_LOGI("streamer") << "cell-evidence event=resident world=" << entry.worldspaceFormId
+                                     << " cell=" << entry.cellFormId << " x=" << result.cell.x << " z=" << result.cell.z
+                                     << " renderable=" << (result.chunkIndex != render::Renderer::kInvalidImportedChunkIndex);
+                if (const auto sources = m_composedCells.find(result.cell); sources != m_composedCells.end()) {
+                    for (const auto index : sources->second) {
+                        const auto& source = m_cellIndex.cells[index];
+                        VOX_LOGI("streamer") << "cell-evidence event=resident world=" << source.worldspaceFormId
+                            << " cell=" << source.cellFormId << " x=" << result.cell.x << " z=" << result.cell.z
+                            << " renderable=" << (result.chunkIndex != render::Renderer::kInvalidImportedChunkIndex);
+                    }
+                }
+            }
+        }
         if (result.chunkIndex != render::Renderer::kInvalidImportedChunkIndex) {
             m_residentChunks.emplace(result.cell, result.chunkIndex);
             ++m_stats.scenesLoaded;
@@ -1525,8 +1740,7 @@ bool CellStreamer::buildWaterGuardScene(
         static_cast<std::int32_t>(std::floor(fallout[0] / m_cellIndex.cellWorldSize)),
         static_cast<std::int32_t>(std::floor(fallout[1] / m_cellIndex.cellWorldSize))};
     const int innerRadius = std::max(0, m_planner.config().loadRadius);
-    const FalloutWorldspaceRecord* worldspace =
-        m_worldTables.findWorldspace(m_currentWorldspaceFormId);
+    CellSceneBuilder waterBuilder(m_assets, m_worldTables);
     std::size_t extractedCells = 0u;
     for (int dz = -outerRadius; dz <= outerRadius; ++dz) {
         for (int dx = -outerRadius; dx <= outerRadius; ++dx) {
@@ -1551,9 +1765,11 @@ bool CellStreamer::buildWaterGuardScene(
                 return false;
             }
             ++extractedCells;
-            appendCellWaterPatch(outScene, record, worldspace);
+            waterBuilder.addCellWater(record);
         }
     }
+    waterBuilder.finish(outScene);
+    outScene.sourceTag = "water-guard:" + m_currentWorldspaceEditorId;
     if (outScene.waterPatches.empty()) {
         outError = "water guard found no authored wet cells in " +
             std::to_string(extractedCells) + " candidates";

@@ -1,6 +1,28 @@
 #pragma once
 
+#include <cstdint>
+#include <string_view>
+
 namespace odai::bethesda {
+
+struct OblivionWeatherAmbience {
+    std::string_view rain;
+    std::string_view wind;
+};
+
+// TES4 DATA flags: pleasant=1, cloudy=2, rain=4, snow=8. Snow must not
+// acquire a rain bed merely because both types have visual precipitation.
+inline constexpr OblivionWeatherAmbience oblivionWeatherAmbience(
+    std::uint8_t classification, std::uint8_t windSpeed, bool storm) {
+    return {
+        (classification & 4u) != 0u
+            ? (storm ? "sound\\fx\\ambient\\amb_rainstorm_lp.wav"
+                     : "sound\\fx\\ambient\\amb_rain_lp.wav") : std::string_view{},
+        windSpeed > 40u
+            ? (windSpeed > 80u ? "sound\\fx\\ambient\\amb_windheavy_lp.wav"
+                              : "sound\\fx\\ambient\\amb_windlight_lp.wav")
+            : std::string_view{}};
+}
 
 // Fixed in the Imperial City Market District's authored coordinate system.
 // Oblivion's child-city door links do not carry a stable district-local frame,

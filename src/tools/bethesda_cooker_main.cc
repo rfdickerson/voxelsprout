@@ -29,10 +29,13 @@
 #include "import/bethesda/content_profile.h"
 #include "import/bethesda/fallout_records.h"
 #include "import/bethesda/land_lod.h"
+#include "import/bethesda/morrowind_terrain_lod.h"
 #include "import/bethesda/nif_scene.h"
 #include "import/imported_scene.h"
 
 #include <algorithm>
+#include <charconv>
+#include <nlohmann/json.hpp>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -41,6 +44,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <functional>
 #include <optional>
 #include <sstream>
@@ -1421,7 +1425,8 @@ int cookResolvedProfile(int argc, char** argv) {
                      "--cell <EditorID>\n"
                      "   or: odai_bethesda_cooker --profile <profile> <output.bin> "
                      "[--data <Data>] [--mods-root <dir>] "
-                     "--worldspace <EditorID> <x0> <z0> <x1> <z1>\n";
+                     "--worldspace <EditorID> <x0> <z0> <x1> <z1> "
+                     "[--terrain-preview <centerX> <centerZ> <nearRadius>]\n";
         return 1;
     }
     const std::filesystem::path profilePath = argv[2];
@@ -1430,6 +1435,8 @@ int cookResolvedProfile(int argc, char** argv) {
     std::optional<std::string> cellEditorId;
     std::optional<std::string> worldspaceEditorId;
     std::int32_t x0 = 0, z0 = 0, x1 = 0, z1 = 0;
+    bool terrainPreview = false;
+    int previewX = 0, previewZ = 0, nearRadius = 0;
     for (int i = 4; i < argc; ++i) {
         if (std::strcmp(argv[i], "--data") == 0 && i + 1 < argc) {
             options.dataRootOverride = std::filesystem::path(argv[++i]);
@@ -1437,6 +1444,16 @@ int cookResolvedProfile(int argc, char** argv) {
             options.modsRoot = std::filesystem::path(argv[++i]);
         } else if (std::strcmp(argv[i], "--reindex-content") == 0) {
             options.forceContentReindex = true;
+        } else if (std::strcmp(argv[i], "--terrain-preview") == 0 && i + 3 < argc) {
+            terrainPreview = true;
+            for (int* value : {&previewX, &previewZ, &nearRadius}) {
+                const char* text = argv[++i];
+                const auto parsed = std::from_chars(text, text + std::strlen(text), *value);
+                if (parsed.ec != std::errc{} || *parsed.ptr != '\0' || *value < -1000000 || *value > 1000000) {
+                    std::cerr << "error: invalid terrain preview coordinate/radius\n";
+                    return 1;
+                }
+            }
         } else if (std::strcmp(argv[i], "--cell") == 0 && i + 1 < argc) {
             cellEditorId = argv[++i];
         } else if (std::strcmp(argv[i], "--worldspace") == 0 && i + 5 < argc) {
@@ -1451,11 +1468,23 @@ int cookResolvedProfile(int argc, char** argv) {
         std::cerr << "error: choose exactly one of --cell or --worldspace\n";
         return 1;
     }
+    if (terrainPreview && (!worldspaceEditorId || nearRadius < 0 || nearRadius > 16 ||
+        previewX < x0 || previewX > x1 || previewZ < z0 || previewZ > z1 ||
+        x0 < previewX - 16 || x1 > previewX + 16 ||
+        z0 < previewZ - 16 || z1 > previewZ + 16)) {
+        std::cerr << "error: --terrain-preview <centerX> <centerZ> <nearRadius> "
+                     "requires an exterior region within 16 cells of its center\n";
+        return 1;
+    }
 
     ResolvedContentProfile profile;
     std::string error;
     if (!resolveContentProfile(profilePath, options, profile, error)) {
         std::cerr << "error: " << error << '\n';
+        return 1;
+    }
+    if (terrainPreview && profile.game != BethesdaGame::Morrowind) {
+        std::cerr << "error: terrain preview currently requires TES3 LAND\n";
         return 1;
     }
     FalloutLoadOrder order;
@@ -1512,26 +1541,100 @@ int cookResolvedProfile(int argc, char** argv) {
         return 1;
     }
 
+    float maxSharedEdgeDifference = 0;
+    std::size_t sharedEdges = 0;
+    if (terrainPreview) {
+        std::map<std::pair<int,int>, const FalloutCellRecord*> cells;
+        for (const auto& record : records) if (record.land) cells[{record.gridX,record.gridZ}]=&record;
+        for (const auto& [coords, cell] : cells) {
+            const auto surface = morrowindTerrainSurface(*cell);
+            if (!surface.valid()) { std::cerr << "error: invalid preview LAND\n"; return 1; }
+            for (int axis = 0; axis < 2; ++axis) {
+                const auto next = cells.find({coords.first+(axis==0),coords.second+(axis==1)});
+                if (next==cells.end()) continue;
+                const auto neighbor = morrowindTerrainSurface(*next->second);
+                if (!neighbor.valid()) { std::cerr << "error: invalid adjacent preview LAND\n"; return 1; }
+                ++sharedEdges;
+                for (int post=0; post<65; ++post) {
+                    const int a=axis==0 ? post*65+64 : 64*65+post;
+                    const int b=axis==0 ? post*65 : post;
+                    maxSharedEdgeDifference=std::max(maxSharedEdgeDifference,
+                        std::abs(surface.heights[a]-neighbor.heights[b]));
+                }
+            }
+        }
+        if (maxSharedEdgeDifference>.001f) {
+            std::cerr << "error: preview source LAND has mismatched shared edges (max "
+                      << maxSharedEdgeDifference << "); reconcile authored heights before cooking\n";
+            return 1;
+        }
+    }
+
     DecodedTextureCache textureCache;
     CellSceneBuilder builder(assets, tables, &textureCache);
     std::vector<const FalloutCellRecord*> recordPointers;
     recordPointers.reserve(records.size());
     for (const FalloutCellRecord& record : records) recordPointers.push_back(&record);
+    const auto distant = [&](const FalloutCellRecord& record) {
+        return terrainPreview && (std::abs(record.gridX - previewX) > nearRadius ||
+                                  std::abs(record.gridZ - previewZ) > nearRadius);
+    };
+    nlohmann::json inventory = nlohmann::json::array();
     if (!cellEditorId) {
         builder.setFallbackLandTexture(builder.dominantLandTexture(recordPointers));
-        for (const FalloutCellRecord& record : records) builder.addCellTerrain(record);
+        for (const FalloutCellRecord& record : records) {
+            if (terrainPreview && record.land && !morrowindTerrainSurface(record).valid()) {
+                std::cerr << "error: invalid preview LAND at " << record.gridX << ',' << record.gridZ << '\n';
+                return 1;
+            }
+            auto reduced = terrainPreview
+                ? reduceMorrowindTerrain(morrowindTerrainSurface(record), distant(record) ? 2 : 1)
+                : MorrowindTerrainLod{};
+            // Conservative preview quality bound: retain original geometry
+            // on cells whose source-post error exceeds one LAND post spacing.
+            // This is a world-height bound, not the future projected-error LOD policy.
+            const int stride = distant(record) && reduced.maxHeightError <= kLandPostSpacing ? 2 : 1;
+            if (terrainPreview && distant(record) && stride==1)
+                reduced = reduceMorrowindTerrain(morrowindTerrainSurface(record), 1);
+            builder.addCellTerrain(record, stride);
+            if (terrainPreview) {
+                inventory.push_back({{"x",record.gridX},{"z",record.gridZ},{"has_land",bool(record.land)},
+                    {"distant",distant(record)},{"stride",stride},{"triangles",reduced.indices.size()/3},
+                    {"max_post_height_error",reduced.maxHeightError}});
+            }
+        }
     }
     for (const FalloutCellRecord& record : records) {
+        if (distant(record)) continue;
         builder.addCellStatics(record);
         appendResolvedDoors(record, index, builder.scene());
     }
     ImportedScene scene;
+    if (terrainPreview && (!builder.stats().textureFailures.empty() || builder.stats().textureBudgetExceeded)) {
+        std::cerr << "error: terrain preview has unresolved textures or exhausted its texture budget\n";
+        return 1;
+    }
     builder.finish(scene);
     scene.sourceTag = profile.name + ":" + profile.fingerprint;
+    if (terrainPreview) scene.sourceTag += ":terrain-preview-v2:error128:" + std::to_string(previewX) + ":" +
+        std::to_string(previewZ) + ":near=" + std::to_string(nearRadius) + ":bounds=" +
+        std::to_string(x0) + "," + std::to_string(z0) + "," + std::to_string(x1) + "," + std::to_string(z1);
     if (!saveImportedScene(scene, outputPath)) {
         std::cerr << "error: failed to write " << outputPath << ": "
                   << getImportedSceneLastError() << '\n';
         return 1;
+    }
+    if (terrainPreview) {
+        nlohmann::json report{{"version",2},{"mode","fixed-offline-terrain-preview"},
+            {"max_post_height_error_limit",kLandPostSpacing},
+            {"profile_fingerprint",profile.fingerprint},{"source_tag",scene.sourceTag},
+            {"center",{previewX,previewZ}},{"near_radius",nearRadius},{"bounds",{x0,z0,x1,z1}},
+            {"packed_vertices",scene.packedVertices.size()},{"textures",scene.textures.size()},
+            {"shared_edges_checked",sharedEdges},{"max_shared_edge_difference",maxSharedEdgeDifference},
+            {"cells",inventory}};
+        std::ofstream manifest(outputPath.string()+".json");
+        manifest << report.dump(2) << '\n';
+        if (!manifest) { std::cerr << "error: cannot write terrain preview manifest\n"; return 1; }
     }
     std::cout << "Wrote " << outputPath << " from " << profile.name << " ("
               << records.size() << " merged cells, " << scene.instances.size()

@@ -243,9 +243,11 @@ void GameApp::run() {
             (value == 0 || (value >= 1 && value <= 1000))) maxFps = value;
         else VOX_LOGW("engine") << "invalid ODAI_MAX_FPS; expected 0 or 1..1000";
     }
+    const char* feedbackSetting = std::getenv("ODAI_PRESENT_PACING");
+    const bool feedbackRequested = feedbackSetting && std::string_view(feedbackSetting) == "1";
     FrameDeadline deadline(maxFps, clockUs());
     VOX_LOGI("engine") << "frame limiter: maxFps=" << maxFps
-        << " strategy=" << (deadline.enabled() ? "deadline" : "uncapped");
+        << " strategy=" << (feedbackRequested ? "present-feedback" : deadline.enabled() ? "deadline" : "uncapped");
     double prevTime = glfwGetTime();
     std::ofstream frameCsv;
     std::optional<FrameTimingCsv> timingCsv;
@@ -266,6 +268,9 @@ void GameApp::run() {
     std::unique_ptr<X11PresentationFeedback> presentationFeedback;
     if (const char* path = std::getenv("ODAI_PRESENT_FEEDBACK_CSV"))
         presentationFeedback = X11PresentationFeedback::open(m_window, path);
+    bool previousFeedbackLocked = false;
+    double previousFeedbackPeriodMs = 0;
+    std::int64_t previousFeedbackStartUs = 0;
     std::uint64_t measuredFrame = 0;
     bool benchmarkStartLogged = false;
 
@@ -300,6 +305,22 @@ void GameApp::run() {
     core::Stopwatch frameWatch;
 
     while (m_window && glfwWindowShouldClose(m_window) == GLFW_FALSE) {
+        auto feedbackPacing = feedbackRequested ? m_renderer.paceFrameFromPresentFeedback(maxFps)
+            : render::PresentFeedbackPacingStats{};
+        if (feedbackRequested && !feedbackPacing.locked && previousFeedbackLocked) {
+            const auto beforeUs = clockUs();
+            const auto targetUs = previousFeedbackStartUs + static_cast<std::int64_t>(previousFeedbackPeriodMs * 1000);
+            if (targetUs > beforeUs) std::this_thread::sleep_until(PacingClock::time_point(
+                std::chrono::duration_cast<PacingClock::duration>(std::chrono::microseconds(targetUs))));
+            feedbackPacing.waitMs = (clockUs() - beforeUs) / 1000.0;
+            deadline.rebase(clockUs());
+        }
+        previousFeedbackLocked = feedbackPacing.locked;
+        if (feedbackPacing.locked) {
+            previousFeedbackPeriodMs = feedbackPacing.periodMs;
+            previousFeedbackStartUs = clockUs();
+            deadline.rebase(previousFeedbackStartUs);
+        }
         const double now = glfwGetTime();
         if (benchmarkCsv && std::getenv("ODAI_BENCHMARK_PRELOAD") &&
             !benchmarkStartLogged && benchmarkMeasurementReady()) {
@@ -435,7 +456,7 @@ void GameApp::run() {
 #endif
         m_publicationBudget.endFrame();
         double pacingWaitMs = 0, pacingLateMs = 0;
-        if (deadline.enabled() && !glfwWindowShouldClose(m_window)) {
+        if (deadline.enabled() && !feedbackPacing.locked && !glfwWindowShouldClose(m_window)) {
             const auto targetUs = deadline.advance();
             const auto beforeUs = clockUs();
             if (beforeUs < targetUs) {
@@ -450,6 +471,8 @@ void GameApp::run() {
         }
         if (timingCsv) {
             FrameTimingSample sample;
+            sample.presentPacingRequested = feedbackRequested;
+            sample.presentPacing = feedbackPacing;
             sample.maxFps = maxFps;
             sample.pacingWaitMs = pacingWaitMs;
             sample.pacingLateMs = pacingLateMs;

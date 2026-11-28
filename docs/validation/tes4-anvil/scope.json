@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "regions": [
+    {
+      "worldspace": "AnvilWorld"
+    },
+    {
+      "worldspace": "Tamriel",
+      "grid": [
+        -50,
+        -42,
+        -10,
+        -4
+      ]
+    }
+  ],
+  "interior_prefixes": [
+    "Anvil"
+  ],
+  "extra_assets": [
+    "textures/menus/hud/hud_frame.dds",
+    "textures/menus/hud/hud_back.dds",
+    "textures/menus/hud/hud_compass_face.dds",
+    "textures/menus/misc/hud_reticle.dds",
+    "textures/menus/icons/icon_hud_default_weapon.dds",
+    "textures/menus/icons/icon_hud_default_magic.dds",
+    "textures/menus/hud/hud_ribbon_health_empty.dds",
+    "textures/menus/hud/hud_ribbon_health_full.dds",
+    "textures/menus/hud/hud_ribbon_magic_empty.dds",
+    "textures/menus/hud/hud_ribbon_magic_full.dds",
+    "textures/menus/hud/hud_ribbon_fatigue_empty.dds",
+    "textures/menus/hud/hud_ribbon_fatigue_full.dds"
+  ]
+}

@@ -253,6 +253,10 @@ bool Renderer::isFrameStatsVisible() const {
     return m_backend->isFrameStatsVisible();
 }
 
+PresentFeedbackPacingStats Renderer::paceFrameFromPresentFeedback(double maxFps) {
+    return m_backend->paceFrameFromPresentFeedback(maxFps);
+}
+
 void Renderer::setFramePacingSettings(const FramePacingSettings& settings) {
     m_backend->setFramePacingSettings(settings);
 }

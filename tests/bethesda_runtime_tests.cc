@@ -401,6 +401,16 @@ int main() {
         assert(std::cos(yaw) < -0.4f && std::sin(yaw) < -0.85f);
     }
     {
+        constexpr auto clear = oblivionWeatherAmbience(1u, 40u, false);
+        constexpr auto rain = oblivionWeatherAmbience(4u, 60u, false);
+        constexpr auto storm = oblivionWeatherAmbience(4u, 100u, true);
+        constexpr auto snow = oblivionWeatherAmbience(8u, 80u, false);
+        static_assert(clear.rain.empty() && clear.wind.empty());
+        static_assert(rain.rain == "sound\\fx\\ambient\\amb_rain_lp.wav");
+        static_assert(rain.wind == "sound\\fx\\ambient\\amb_windlight_lp.wav");
+        static_assert(storm.rain == "sound\\fx\\ambient\\amb_rainstorm_lp.wav");
+        static_assert(storm.wind == "sound\\fx\\ambient\\amb_windheavy_lp.wav");
+        static_assert(snow.rain.empty() && snow.wind == rain.wind);
         constexpr OblivionReferenceCamera camera = anvilHarborReferenceCamera();
         assert(std::abs(camera.horizontalFovDegrees - 72.0f) < 0.001f);
         assert(static_cast<int>(std::floor(camera.position[0] / 4096.0f)) == -48);

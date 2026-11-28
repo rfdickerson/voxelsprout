@@ -313,6 +313,8 @@ public:
     bool installGameplayCells(
         std::vector<GameplayCellPayload> cells, std::string& outError);
     bool upsertGameplayCell(GameplayCellPayload cell, std::string& outError);
+    bool publishPreparedGameplayCell(const GameplayCellPayload& cell,
+        LivingWorldSimulation::PreparedPublication& prepared, std::string& outError);
     void setGameplayResidentSpaces(std::vector<RuntimeSpaceState> spaces) {
         m_livingWorld.setResidentSpaces(std::move(spaces));
     }

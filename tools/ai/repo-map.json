@@ -1,7 +1,7 @@
 {
-  "build": "build-linux",
-  "cmake_sha256": "906aaa42b51910e6b4ab7f21d9532ae1dde65961b0a7fdfa96ea9753cee5ecf1",
-  "configuration": "Debug",
+  "build": "build-linux-relwithdebinfo",
+  "cmake_sha256": "cd8ea360276af6dfb5721ca2c1598a8efe4ba9642b38f17f2968c8ba34f93696",
+  "configuration": "RelWithDebInfo",
   "schema_version": 1,
   "scope": "Configured targets only; include closure is textual, test association is not coverage.",
   "source_owners": {
@@ -180,6 +180,9 @@
       "odai_dialogue"
     ],
     "src/engine/game_app.cc": [
+      "odai"
+    ],
+    "src/engine/x11_presentation_feedback.cc": [
       "odai"
     ],
     "src/games/bethesda/audio_decode.cc": [
@@ -396,6 +399,9 @@
     "src/render/backend/vulkan/post_compute.cc": [
       "odai_renderer"
     ],
+    "src/render/backend/vulkan/present_timing_capture.cc": [
+      "odai_renderer"
+    ],
     "src/render/backend/vulkan/screen_space_gi.cc": [
       "odai_renderer"
     ],
@@ -442,6 +448,9 @@
     "src/render/video_writer.cc": [
       "odai_renderer"
     ],
+    "src/tools/archive_io_probe_main.cc": [
+      "odai_archive_io_probe"
+    ],
     "src/tools/asset_coverage.cc": [
       "odai_bethesda_probe"
     ],
@@ -467,6 +476,9 @@
     ],
     "src/tools/odai_headless_ui_main.cc": [
       "odai_headless_ui"
+    ],
+    "src/tools/scene_asset_audit.cc": [
+      "odai_bethesda_probe"
     ],
     "src/tools/texture_pack_main.cc": [
       "odai_texture_pack"
@@ -654,6 +666,9 @@
     "tests/mod_check_tests.cc": [
       "odai_mod_check_tests"
     ],
+    "tests/morrowind_terrain_lod_tests.cc": [
+      "odai_morrowind_terrain_lod_tests"
+    ],
     "tests/native_animation_tests.cc": [
       "odai_native_animation_tests"
     ],
@@ -740,7 +755,7 @@
       ],
       "generated": [],
       "link_fragments": [
-        "-Wl,-rpath,<repo>/build-linux/vcpkg_installed/x64-linux/debug/lib:",
+        "-Wl,-rpath,/home/rfdickerson/vulkan/1.4.363.0/x86_64/lib/VulkanLoader/lib:",
         "libodai_renderer.a",
         "libodai_audio.a",
         "libodai_traversal.a",
@@ -748,22 +763,23 @@
         "-ldl",
         "libodai_ui.a",
         "libodai_upscale.a",
-        "vcpkg_installed/x64-linux/debug/lib/libimguid.a",
-        "vcpkg_installed/x64-linux/debug/lib/libvulkan.so",
-        "vcpkg_installed/x64-linux/debug/lib/libglfw3.a",
+        "vcpkg_installed/x64-linux/lib/libimgui.a",
+        "/home/rfdickerson/vulkan/1.4.363.0/x86_64/lib/VulkanLoader/lib/libvulkan.so",
+        "vcpkg_installed/x64-linux/lib/libglfw3.a",
         "/usr/lib64/librt.a",
         "-lm",
         "-ldl",
         "libodai_bethesda_import.a",
         "libodai_core.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libz.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "src/bethesda/navigation_world.cc",
         "src/engine/game_app.cc",
+        "src/engine/x11_presentation_feedback.cc",
         "src/games/bethesda/audio_decode.cc",
         "src/games/bethesda/bethesda_actors.cc",
         "src/games/bethesda/bethesda_app.cc",
@@ -792,8 +808,8 @@
         "libodai_bethesda_import.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a",
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a",
         "libodai_core.a",
         "-ldl"
       ],
@@ -837,6 +853,27 @@
       ],
       "type": "EXECUTABLE"
     },
+    "odai_archive_io_probe": {
+      "dependencies": [
+        "odai_anim",
+        "odai_bethesda_import",
+        "odai_core",
+        "odai_dialogue"
+      ],
+      "generated": [],
+      "link_fragments": [
+        "libodai_bethesda_import.a",
+        "libodai_core.a",
+        "libodai_anim.a",
+        "libodai_dialogue.a",
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
+      ],
+      "sources": [
+        "src/tools/archive_io_probe_main.cc"
+      ],
+      "type": "EXECUTABLE"
+    },
     "odai_asset_coverage_tests": {
       "dependencies": [
         "odai_anim",
@@ -850,8 +887,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "src/tools/asset_coverage_report.cc",
@@ -913,8 +950,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "src/tools/bethesda_cooker_main.cc"
@@ -984,8 +1021,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/bethesda_import_tests.cc"
@@ -1008,8 +1045,8 @@
         "libodai_bethesda_import.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a",
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a",
         "libodai_core.a"
       ],
       "sources": [
@@ -1017,6 +1054,7 @@
         "src/tools/asset_coverage_report.cc",
         "src/tools/bethesda_probe_main.cc",
         "src/tools/character_coverage.cc",
+        "src/tools/scene_asset_audit.cc",
         "src/tools/tri_probe.cc"
       ],
       "type": "EXECUTABLE"
@@ -1081,8 +1119,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/bethesda_runtime_tests.cc"
@@ -1111,8 +1149,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/cell_residency_planner_tests.cc"
@@ -1132,8 +1170,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "src/tools/character_coverage.cc",
@@ -1167,8 +1205,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/content_profile_tests.cc"
@@ -1267,8 +1305,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "src/tools/odai_headless_main.cc"
@@ -1290,8 +1328,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "src/tools/odai_headless_ui_main.cc"
@@ -1312,8 +1350,8 @@
         "libodai_anim.a",
         "libodai_core.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/humanoid_rig_tests.cc"
@@ -1333,8 +1371,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/image_space_tests.cc"
@@ -1363,8 +1401,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/imported_scene_tests.cc"
@@ -1383,19 +1421,20 @@
       ],
       "generated": [],
       "link_fragments": [
-        "-Wl,-rpath,<repo>/build-linux/vcpkg_installed/x64-linux/debug/lib",
+        "-Wl,-rpath,/home/rfdickerson/vulkan/1.4.363.0/x86_64/lib/VulkanLoader/lib",
         "libodai_renderer.a",
+        "-ldl",
         "libodai_ui.a",
         "libodai_upscale.a",
         "libodai_bethesda_import.a",
         "libodai_core.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libz.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a",
-        "vcpkg_installed/x64-linux/debug/lib/libimguid.a",
-        "vcpkg_installed/x64-linux/debug/lib/libvulkan.so",
-        "vcpkg_installed/x64-linux/debug/lib/libglfw3.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a",
+        "vcpkg_installed/x64-linux/lib/libimgui.a",
+        "/home/rfdickerson/vulkan/1.4.363.0/x86_64/lib/VulkanLoader/lib/libvulkan.so",
+        "vcpkg_installed/x64-linux/lib/libglfw3.a",
         "/usr/lib64/librt.a",
         "-lm",
         "-ldl"
@@ -1433,8 +1472,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/living_world_tests.cc"
@@ -1454,8 +1493,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/material_animation_tests.cc"
@@ -1475,11 +1514,20 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/mod_check_tests.cc"
+      ],
+      "type": "EXECUTABLE"
+    },
+    "odai_morrowind_terrain_lod_tests": {
+      "dependencies": [],
+      "generated": [],
+      "link_fragments": [],
+      "sources": [
+        "tests/morrowind_terrain_lod_tests.cc"
       ],
       "type": "EXECUTABLE"
     },
@@ -1497,8 +1545,8 @@
         "libodai_anim.a",
         "libodai_core.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/native_animation_tests.cc"
@@ -1518,8 +1566,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "src/bethesda/navigation_world.cc",
@@ -1540,8 +1588,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/nif_particle_tests.cc"
@@ -1563,8 +1611,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/papyrus_vm_tests.cc"
@@ -1584,8 +1632,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/pbr_material_tests.cc"
@@ -1599,9 +1647,9 @@
       ],
       "generated": [],
       "link_fragments": [
-        "-Wl,-rpath,<repo>/build-linux/vcpkg_installed/x64-linux/debug/lib",
+        "-Wl,-rpath,/home/rfdickerson/vulkan/1.4.363.0/x86_64/lib/VulkanLoader/lib",
         "libodai_anim.a",
-        "vcpkg_installed/x64-linux/debug/lib/libvulkan.so"
+        "/home/rfdickerson/vulkan/1.4.363.0/x86_64/lib/VulkanLoader/lib/libvulkan.so"
       ],
       "sources": [
         "src/render/tests/pose_compute_tests.cc"
@@ -1660,6 +1708,7 @@
         "src/render/backend/vulkan/pass_pipelines.cc",
         "src/render/backend/vulkan/pose_compute.cc",
         "src/render/backend/vulkan/post_compute.cc",
+        "src/render/backend/vulkan/present_timing_capture.cc",
         "src/render/backend/vulkan/screen_space_gi.cc",
         "src/render/backend/vulkan/skinning_resources.cc",
         "src/render/backend/vulkan/swapchain_targets.cc",
@@ -1690,8 +1739,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/route_checkpoint_tests.cc"
@@ -1713,8 +1762,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/odai_save_tests.cc"
@@ -1737,8 +1786,8 @@
         "libodai_bethesda_import.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a",
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a",
         "libodai_core.a"
       ],
       "sources": [
@@ -1761,8 +1810,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/skyrim_inventory_tests.cc"
@@ -1784,8 +1833,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/skyrim_persistent_reference_tests.cc"
@@ -1801,7 +1850,7 @@
       "link_fragments": [
         "libodai_ui.a",
         "libodai_core.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a"
+        "vcpkg_installed/x64-linux/lib/libz.a"
       ],
       "sources": [
         "tests/swf_font_tests.cc"
@@ -1832,8 +1881,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/tes3_content_tests.cc"
@@ -1855,8 +1904,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "src/bethesda/navigation_simulation.cc",
@@ -1881,8 +1930,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/tes3_progression_tests.cc"
@@ -1904,8 +1953,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/tes3_runtime_tests.cc"
@@ -1927,8 +1976,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/tes3_script_tests.cc"
@@ -1949,8 +1998,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "src/tools/texture_pack_main.cc"
@@ -1992,8 +2041,8 @@
         "libodai_core.a",
         "libodai_anim.a",
         "libodai_dialogue.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a",
-        "vcpkg_installed/x64-linux/debug/lib/libJolt.a"
+        "vcpkg_installed/x64-linux/lib/libz.a",
+        "vcpkg_installed/x64-linux/lib/libJolt.a"
       ],
       "sources": [
         "tests/tri_morph_tests.cc"
@@ -2054,7 +2103,7 @@
       "link_fragments": [
         "libodai_ui.a",
         "libodai_core.a",
-        "vcpkg_installed/x64-linux/debug/lib/libz.a"
+        "vcpkg_installed/x64-linux/lib/libz.a"
       ],
       "sources": [
         "tests/ui_tests.cc"
@@ -2096,65 +2145,65 @@
     "slang_shaders": {
       "dependencies": [],
       "generated": [
-        "build-linux/CMakeFiles/slang_shaders",
-        "build-linux/CMakeFiles/slang_shaders.rule",
-        "build-linux/share/odai/shaders/auto_exposure_histogram.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/auto_exposure_update.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/contact_shadow_depth.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/contact_shadow_resolve.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/contact_shadow_trace.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_fire_particle.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_fire_particle.vert.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_mist_particle.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_mist_particle.vert.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_static.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_static.vert.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_static_depthonly.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_static_normaldepth.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_static_rt.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_static_shadow.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_static_shadow.vert.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_terrain.tesc.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_terrain.tese.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_water.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_water.vert.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_water_normaldepth.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/imported_water_rt.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/light_cluster_cull.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/pose_evaluate.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/screen_space_gi.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/skinned_velocity.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/skinned_velocity.vert.slang.spv.rule",
-        "build-linux/share/odai/shaders/skinning.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/sky_cloud.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/sky_cloud.vert.slang.spv.rule",
-        "build-linux/share/odai/shaders/skybox.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/skybox.vert.slang.spv.rule",
-        "build-linux/share/odai/shaders/ssao.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/ssao_blur.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/ssao_gtao.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/ssao_hbao.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/sun_shafts.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/taa.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/temporal_upscale.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/tone_map.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/tone_map.vert.slang.spv.rule",
-        "build-linux/share/odai/shaders/ui.frag.slang.spv.rule",
-        "build-linux/share/odai/shaders/ui.vert.slang.spv.rule",
-        "build-linux/share/odai/shaders/voxel_gi_inject.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/voxel_gi_occupancy.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/voxel_gi_propagate.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/voxel_gi_restir_candidate.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/voxel_gi_restir_resolve.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/voxel_gi_restir_spatial.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/voxel_gi_restir_temporal.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/voxel_gi_sky_exposure.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/voxel_gi_surface.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/voxel_gi_surface_rt.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/water_reflection_resolve.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/xegtao_denoise.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/xegtao_main.comp.slang.spv.rule",
-        "build-linux/share/odai/shaders/xegtao_prefilter.comp.slang.spv.rule"
+        "build-linux-relwithdebinfo/CMakeFiles/slang_shaders",
+        "build-linux-relwithdebinfo/CMakeFiles/slang_shaders.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/auto_exposure_histogram.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/auto_exposure_update.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/contact_shadow_depth.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/contact_shadow_resolve.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/contact_shadow_trace.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_fire_particle.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_fire_particle.vert.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_mist_particle.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_mist_particle.vert.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_static.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_static.vert.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_static_depthonly.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_static_normaldepth.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_static_rt.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_static_shadow.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_static_shadow.vert.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_terrain.tesc.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_terrain.tese.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_water.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_water.vert.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_water_normaldepth.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/imported_water_rt.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/light_cluster_cull.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/pose_evaluate.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/screen_space_gi.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/skinned_velocity.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/skinned_velocity.vert.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/skinning.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/sky_cloud.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/sky_cloud.vert.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/skybox.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/skybox.vert.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/ssao.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/ssao_blur.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/ssao_gtao.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/ssao_hbao.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/sun_shafts.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/taa.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/temporal_upscale.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/tone_map.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/tone_map.vert.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/ui.frag.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/ui.vert.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/voxel_gi_inject.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/voxel_gi_occupancy.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/voxel_gi_propagate.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/voxel_gi_restir_candidate.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/voxel_gi_restir_resolve.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/voxel_gi_restir_spatial.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/voxel_gi_restir_temporal.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/voxel_gi_sky_exposure.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/voxel_gi_surface.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/voxel_gi_surface_rt.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/water_reflection_resolve.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/xegtao_denoise.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/xegtao_main.comp.slang.spv.rule",
+        "build-linux-relwithdebinfo/share/odai/shaders/xegtao_prefilter.comp.slang.spv.rule"
       ],
       "link_fragments": [],
       "sources": [],

@@ -302,3 +302,252 @@ checks. Three matched pairs reduce schedule resolve maxima from 2.23–2.38 ms t
 pacing still fails p95, and callbacks remain indivisible and over budget. See
 [PERF-001](PERF-001-120hz-frame-pacing.md#cell-activation-telemetry-and-schedule-overlap-optimization-2026-10-05)
 for controls, limitations and verification. PERF-003 remains Partial.
+
+
+## Activation cost reduction — 2026-10-06
+
+Present-ID correlation identifies CPU publication as a contributor to some missed
+refreshes even when frame starts stay near 16.7 ms. The largest activation costs
+are lightweight collision bucket construction and copying/sorting the complete
+actor/anchor catalog during schedule publication.
+
+The existing worker-prepared cell payload now contains private CollisionWorld
+buckets. Publication consumes the prepared result on the owning thread rather
+than building triangle normals and spatial buckets there. Preparation/discard
+has no residency side effects; planner residency still commits after callbacks.
+The snapshot includes both enabled and disabled collision references. Enable/
+disable changes while preparation is in flight, or a foreground scene override,
+reject the new prepared buckets and retain current-state synchronous collision.
+Those exceptional rebuilds remain accounted and can overrun; they are not hard
+bounded. Cells outside the existing prepared-payload path retain their previous
+synchronous API. Cooked scenes and save formats are unchanged.
+
+Schedule compilation now sorts/deduplicates pointers to immutable cell actors
+and anchors instead of copying their strings, tags, relationships and packages.
+Only a small faction-membership vector is copied/sorted per actor, preserving
+logarithmic membership lookup without mutating cell payloads. Outputs own their
+records; no borrowed pointers escape compilation. Existing schedule ordering,
+reservation/selection rules and synchronous publication are preserved.
+
+Three interleaved old/new optimized pairs use native 1920x1080 windowed
+balanced/TAA, actors-enabled Balmora streaming, Wayland MAILBOX, seven images,
+three GPU slots and present-feedback pacing with a 90 FPS ceiling (effective
+60 FPS on fixed 120 Hz/VRR off). Each has 240 warmup and 1200 measured frames.
+Validation and completion waits are off. Settled AC/performance policy is
+restored to balanced afterward. Every run activates 15 cells and 1769 instances
+in its measured window and has all 1200 complete present timing reports.
+
+| Pair | Callback max before / after ms | Collision max before / after ms | Schedule gather max before / after ms | Frames >1.25 ms total publication before / after |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 3.826 / 1.302 | 1.516 / 0.007 | 1.472 / 0.122 | 15 / 13 |
+| 1 | 2.943 / 1.351 | 1.644 / 0.006 | 0.864 / 0.146 | 20 / 7 |
+| 2 | 3.447 / 1.188 | 1.610 / 0.005 | 0.978 / 0.120 | 32 / 7 |
+
+Total publication maxima after the change are 2.263/2.180/2.055 ms; callback
+slices are admitted after other work has already consumed part of the allowance.
+All three still fail the <=1.25 ms routine-frame publication target and the
+0.25 ms slice target. Before pair 1 retains a 44.272 ms publication outlier;
+that is not its activation callback maximum and is not attributed to this fix.
+No raw outliers are excluded.
+
+Prepared buckets add transient CPU data to pending cell payloads; strict pending-
+byte limits are still required. Observed peak RSS is 1275–1276 MiB before and
+1266–1287 MiB after, without establishing a memory acceptance gate.
+
+Three-refresh gaps between usable first-pixel samples fall from 79 to 49 across
+the matched captures, but first-pixel p99 remains about 25 ms in every run. Long
+sample gaps spanning unavailable timestamps remain ambiguous. This is reduced
+activation cost, not a physical jitter pass or a PERF-001 recalibration.
+
+Verification: 66 optimized CTest targets and 48 reporter tests pass; strengthened
+schedule tests additionally check faction preference over a closer unfactioned
+anchor, unchanged inputs and reordered/duplicate catalogs. Prepared-collision
+tests cover worker ownership, hidden floors, enable/disable invalidation, moved
+handles, replacement, eviction, empty cells and oversized cancellation. A native
+streaming validation run of both changes has no reported Vulkan validation errors.
+Evidence remains local in `/tmp/cell-activation-final-controls/` (raw CSVs, logs,
+binary fingerprints, power snapshots, `activation-summary.json` and
+`jitter-summary.json`) and `/tmp/cell-activation-final-validation/`. The earlier
+collision-only series is in `/tmp/cell-activation-controls/`.
+
+PERF-003 remains **Partial**. Runtime-object registration and global schedule
+resolution still execute within whole-cell callbacks. Explicit resumable private
+activation/commit, exceptional rebuild handling, strict byte/backlog/latency
+limits and reference-host gate enforcement remain required; reducing allocations
+does not establish a bound for arbitrarily large cells or catalogs.
+
+
+## Deferred gameplay activation — 2026-10-06
+
+`CellStreamer` now has a private activation-preparation prerequisite after upload
+readiness. A false readiness result stops publication for that frame; neither
+resident callbacks nor planner residency advance. Empty geometry cells use the
+same prerequisite. Cancellation continues to use the existing planner check and
+worker retirement before any callback runs. Enqueue and readiness-poll time remain
+inside the existing CellActivation slice and callback telemetry.
+
+For streamed Morrowind gameplay payloads, the prerequisite takes a constant-cost
+shared immutable catalog snapshot and queues schedule compilation plus actor,
+anchor and physics-policy index construction on the existing cell job system.
+The worker owns its inputs and never accesses the session or live world. Only
+one catalog preparation belongs to the active ordered cell. A catalog reset,
+replacement or changed upsert gives the catalog a new identity; a stale prepared
+result is retired on a worker and preparation restarts from the current snapshot.
+Unchanged upserts preserve identity. Synchronous catalog mutation uses copy on
+write while a snapshot is pinned.
+
+The final callback validates session content/version and catalog identity, then
+swaps complete catalog, schedule and index buffers. Old buffers are retained by
+the consumed result and released on workers. Existing game clock, residency,
+stimuli and actor state stay live throughout preparation. Runtime objects and
+local scripts still become live together with the final collision/gameplay
+callback. Startup, missing prepared payloads and explicit zero-worker operation
+retain the measured synchronous path.
+
+Foreground schedule gather/resolve/index statistics are zero for a prepared
+publication: its compilation was performed on a worker. This is not a claim that
+compilation is free or that the entire activation callback is bounded. Runtime
+object/script registration, anchor materialization, collision/navigation commit
+and residency updates still require foreground work. The temporary catalog copy
+and rebuilt indexes also need inclusion in strict pending-byte enforcement;
+existing outstanding-cell limits do not establish that gate.
+
+Regression coverage compares prepared publication with synchronous compilation
+and subsequent deterministic gameplay behavior, including duplicate-key
+precedence, replacement, private state before publication, consumed-result
+rejection, pinned snapshot immutability, changed upserts, resets, identical catalog
+reinstallation, empty cells and session fingerprint rejection.
+
+
+Matched native evidence is in `/tmp/activation-callback-controls/`, with three
+interleaved before/after pairs, 240 warmup plus 1200 measured frames per run,
+native 1920x1080 balanced TAA, streamed Balmora actors, MAILBOX with seven images
+and three GPU slots, Wayland present timing/pacing, and completion/validation off.
+The 90 FPS ceiling locks to an effective 60 FPS on the fixed 120 Hz display.
+Every run has 1200 complete timing reports, 100% feedback lock, and the same
+15 activated cells / 1769 instances. Power policy settled before measurement and
+was restored afterward. The before binary already contains the collision-bucket
+and borrowed-schedule-input reductions above; this measures the additional
+activation preparation change.
+
+| Pair | Callback max, before → after (ms) | Gameplay upsert max, before → after (ms) | Frames over 1.25 ms, before → after | Total publication max, before → after (ms) |
+| --- | --- | --- | --- | --- |
+| 0 | 1.082 → 0.911 | 0.694 → 0.016 | 11 → 4 | 18.022 → 2.040 |
+| 1 | 1.214 → 0.845 | 0.719 → 0.015 | 17 → 4 | 56.923 → 54.075 |
+| 2 | 1.305 → 0.538 | 0.785 → 0.010 | 18 → 2 | 2.264 → 1.995 |
+
+Over-budget frames total 46 → 10 across 3600 measured frames per binary. The
+54–57 ms pair-1 spikes are attributed to `cell_geometry`, with zero activated
+cells and zero callback work in those frames; they remain raw failures and are
+not explained or fixed by gameplay preparation. Runtime object registration now
+dominates the worst activation callbacks (after maxima 0.433–0.732 ms). The
+0.25 ms callback slice target and 1.25 ms total gate still fail.
+
+CPU interval p99 is 16.760–16.808 ms before and 16.781–16.798 ms after; GPU median
+is 8.098–8.395 ms before and 8.202–8.286 ms after, with GPU p95 9.505–9.958 ms
+before and 9.425–9.936 ms after. Native first-pixel interval p99 remains about
+25 ms in all runs. These results do not demonstrate a physical jitter fix.
+Zero first-pixel reports remain unavailable observations, so multi-refresh gaps
+must retain the earlier attribution caveat.
+
+Peak RSS increases from 1264–1284 MiB to 1289–1320 MiB (paired increases about
+20–36 MiB). The private catalog/index copy is an explicit memory tradeoff; finite
+pending-byte enforcement remains required before acceptance.
+
+Verification: 66/66 optimized CTest targets and 48/48 reporter tests pass.
+`/tmp/activation-callback-validation/` separately exercises the final native
+streaming binary with Vulkan validation and present completion enabled, with no
+VUID or validation errors. Full evidence also includes the build/test logs at
+`/tmp/activation-callback-final-build.log`, `/tmp/activation-callback-ctest.log`
+and `/tmp/activation-callback-reporter-tests.log`. Status remains Partial.
+
+## Arena isolation and interruption safety — 2026-10-06
+
+Incremental geometry publication now ends draw/water preparation before arena
+allocation and ends arena preparation before the first geometry transfer. Arena
+allocation/growth and range reservation have a distinct `cell_arena` slice in the
+existing publication extension, accepted by the reporter. The 0.25 ms slice and
+1 ms shared allowance are unchanged; arena driver calls remain indivisible and
+their overruns are recorded. Earlier `cell_geometry` outliers cannot be attributed
+retroactively to arena growth, and no new timing improvement is claimed.
+
+Failed arena growth now retires private destination buffers after copies already
+submitted before the failure. Scene replacement also retires shared geometry and
+water buffers after both the last graphics submission and pending uploads, even
+before the first frame. Neither correction adds an owning-thread wait.
+
+Verification: optimized build, 66/66 CTest targets and 48/48 reporter tests pass.
+An injected failure on the second arena-copy submission exercises partial-copy
+retirement, unchanged old arenas, successful retry and immediate scene replacement.
+The first fault-injection run exposed replacement lifetime VUID 00922; the corrected
+final run has no VUIDs or validation errors. Cancellation now includes private arena
+reservations for all five supported game tags. A fake-clock check preserves arena
+overrun attribution. Final logs remain local at `/tmp/perf003-arena-build-verified.log`,
+`/tmp/perf003-arena-ctest-verified.log`, `/tmp/perf003-arena-reporter-tests.log` and
+`/tmp/perf003-arena-vulkan-verified.log`; the expected injected out-of-host-memory
+submission error is present in the successful smoke log.
+
+Status remains Partial. Object/script registration, actor mesh slicing, bounded
+arena growth, strict shared byte/backlog/latency limits, full publication coverage
+and three-run reference-host enforcement remain outstanding.
+
+## Worker archive reads and repeated residency validation — 2026-10-06
+
+POSIX BSA extraction now retains one immutable read handle per indexed archive
+and uses independent positional reads, avoiding per-asset open/seek/close work
+and a shared seek mutex. Copies share handle ownership; reopening one archive
+does not invalidate another copy. Compressed payloads and their original-size
+prefix are read in one request. Windows retains independent extraction streams.
+Decoding remains local to each worker, with unchanged zlib and codec-selection
+semantics. Archive/cooked-scene/save formats are unchanged.
+
+LZ4 overlapping matches now seed a pattern and expand it with non-overlapping
+copies rather than per-byte vector appends. Known nonzero declared output sizes
+bound literal, match and stored-block expansion before allocation. Tests cover
+short/extended patterns, oversized output, retained handles, rename/reopen,
+truncated files and existing concurrent archive extraction.
+
+Three interleaved old/new archive-service pairs read the same 2,000 sampled
+mesh/texture entries per run. Each executable records one warmup and three
+measured runs at one and four workers. Warm OS page-cache medians in milliseconds:
+
+| Archive / codec | One worker before / after | Four workers before / after |
+| --- | ---: | ---: |
+| Morrowind, uncompressed | 27.206 / 13.706 | 6.666 / 3.439 |
+| Skyrim SE meshes, LZ4 | 370.322 / 280.467 | 92.867 / 63.976 |
+| Oblivion meshes, zlib | 860.111 / 835.643 | 210.836 / 210.209 |
+
+These are warm extraction-service results, not cold NVMe throughput or an
+end-to-end cell-latency improvement. The data resides on encrypted Btrfs on the
+local Samsung NVMe device; balanced power policy was retained. All sampled byte
+counts/checksums match with zero extraction failures. A separate full-byte hash
+pass over 2,000 Skyrim mesh payloads matches before/after at both worker counts.
+Raw runs, benchmark sources and binaries remain local under
+`/tmp/perf003-archive-*`; summary: `/tmp/perf003-worker-archive-summary.json`.
+
+Native 1920x1080 balanced/TAA Balmora approach/retreat/revisit diagnostics disable
+cooked-cell caches and use six streaming workers, MAILBOX and three GPU slots.
+Before, after and after-with-validation runs each finish with 45 loads, 10
+evictions, zero wasted/unavailable cells and 35 resident chunks. A longer repeated
+corridor finishes with 60 loads and 25 evictions, again zero wasted/unavailable
+cells and 35 resident chunks. The validation route and synthetic Vulkan smoke
+report no VUIDs/validation errors, and shutdown reports no renderer-owned live
+image handles. Existing actor-residency warnings occur before and after; these
+fly-camera diagnostics do not certify ordinary-input gameplay boundaries.
+
+The longer process-memory trace peaks at 1365.96 MiB RSS. Median sampled RSS is
+1308.27 MiB at 15–25 seconds, 1340.23 MiB at 25–35 seconds and 1345.94 MiB
+thereafter while residency settles. This is a retained working-set observation,
+not a memory-leak proof or finite pending-byte acceptance gate. Raw RSS, routes,
+CSV, captures and logs remain in `/tmp/perf003-stream-{before,after,after-timing,memory}/`;
+publication summaries are in `/tmp/perf003-worker-stream-summary.json`.
+
+Publication targets still fail, including a 2.395 ms measured publication maximum
+in the longer run without chunk timing logs. Other diagnostic runs include debug
+logging, validation or different OS cache history and are not matched reference
+performance controls. No publication or frame-pacing pass is claimed.
+
+Verification: final optimized build, 66/66 CTest and 48/48 reporter tests pass.
+Logs: `/tmp/perf003-worker-io-{build-final,ctest,reporters,vulkan}.log`. PERF-003
+remains Partial; shared upload/backlog/latency limits, foreground slicing and
+reference-host enforcement remain required.

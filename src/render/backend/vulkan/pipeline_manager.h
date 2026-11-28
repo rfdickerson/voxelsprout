@@ -7,6 +7,8 @@ namespace odai::render {
 class PipelineManager {
 public:
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+    VkPipeline skyboxReflectionPipeline = VK_NULL_HANDLE;
+    VkPipeline importedStaticReflectionPipelineBlended = VK_NULL_HANDLE;
     VkPipeline skyboxPipeline = VK_NULL_HANDLE;
     VkPipeline skyCloudPipeline = VK_NULL_HANDLE;
     VkPipeline tonemapPipeline = VK_NULL_HANDLE;
@@ -113,6 +115,14 @@ public:
         if (tonemapPipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(device, tonemapPipeline, nullptr);
             tonemapPipeline = VK_NULL_HANDLE;
+        }
+        if (skyboxReflectionPipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, skyboxReflectionPipeline, nullptr);
+            skyboxReflectionPipeline = VK_NULL_HANDLE;
+        }
+        if (importedStaticReflectionPipelineBlended != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, importedStaticReflectionPipelineBlended, nullptr);
+            importedStaticReflectionPipelineBlended = VK_NULL_HANDLE;
         }
         if (skyboxPipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(device, skyboxPipeline, nullptr);

@@ -70,6 +70,40 @@ class PerformanceReporterTests(unittest.TestCase):
                 cache.write_text(f'CMAKE_BUILD_TYPE:STRING={build}\n')
                 self.assertEqual(bench.optimized_build_configuration(binary), build)
 
+    def test_ext_present_timing_is_explicit_and_wayland_only(self):
+        default = bench.environment(Path('/tmp/frames.csv'))
+        self.assertEqual(default['ODAI_PRESENT_TIMING'], '0')
+        self.assertNotIn('ODAI_PRESENT_TIMING_CSV', default)
+        passive = bench.environment(Path('/tmp/frames.csv'), wsi='wayland', present_timing=True)
+        self.assertEqual(passive['ODAI_PRESENT_TIMING'], '1')
+        self.assertEqual(passive['ODAI_PRESENT_TIMING_CSV'], '/tmp/vulkan-presentation.csv')
+        with self.assertRaises(ValueError):
+            bench.environment(Path('/tmp/frames.csv'), wsi='x11', present_timing=True)
+
+    def test_ext_present_timing_capture_requires_separate_calibration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'budget.json'
+            path.write_text(json.dumps({'route_sha256': 'same', 'present_timing_capture': False}))
+            with self.assertRaisesRegex(ValueError, 'EXT present timing instrumentation'):
+                bench.report_verdict({'route_sha256': 'same', 'present_timing_capture': True}, path)
+
+    def test_feedback_pacing_is_explicit_and_reports_fallback(self):
+        with self.assertRaises(ValueError):
+            bench.environment(Path('/tmp/frames.csv'), present_pacing=True)
+        env = bench.environment(Path('/tmp/frames.csv'), max_fps=90, wsi='wayland', present_pacing=True)
+        self.assertEqual(env['ODAI_PRESENT_PACING'], '1')
+        self.assertEqual(env['ODAI_PRESENT_TIMING'], '1')
+        row = {'present_pacing_version': '1', 'present_pacing_requested': '1', 'present_pacing_locked': '1'}
+        row.update({f'present_pacing_{field}_ms': str(value) for field,value in
+                    [('period',16.667), ('wait',5), ('late',0.04), ('phase_error',-0.01), ('feedback_age',17)]})
+        fallback = dict(row, present_pacing_locked='0')
+        result = bench.summarize_feedback_pacing([row, fallback], True)
+        self.assertEqual(result['lock_coverage'], 0.5)
+        self.assertEqual(result['fallback_frames'], 1)
+        self.assertEqual(result['period_ms']['median'], 16.667)
+        with self.assertRaises(ValueError): bench.summarize_feedback_pacing([fallback], True)
+        with self.assertRaises(ValueError): bench.summarize_feedback_pacing([row], False)
+
     def test_native_feedback_uses_server_clock_and_detects_lost_or_duplicate_presents(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -88,12 +122,23 @@ class PerformanceReporterTests(unittest.TestCase):
             self.assertTrue(summarize(events[1:3] + events[:1] + events[3:])['complete_coverage'])
             self.assertTrue(valid['complete_coverage'])
             self.assertEqual(valid['distinct_presentation_interval_ms']['median'], 10)
+            self.assertEqual(valid['clock_scope'], 'x_server_completion')
+            self.assertEqual(valid['observed_msc_rate_hz'], 100)
+            self.assertEqual(valid['distinct_completion_rate_hz'], 100)
+            self.assertEqual(valid['msc_step_counts'], {'1': 3})
             self.assertEqual(bench.validate_display_90hz({'presentation_feedback_runs': [valid] * 3}), [])
             duplicate = [dict(row) for row in events]
             duplicate[2]['ust_us'] = duplicate[1]['ust_us']
             repeated = summarize(duplicate)
             self.assertEqual(repeated['duplicate_timestamps'], 1)
+            self.assertAlmostEqual(repeated['distinct_completion_rate_hz'], 200 / 3)
             self.assertTrue(bench.validate_display_90hz({'presentation_feedback_runs': [repeated] * 3}))
+            regressed = [dict(row) for row in events]
+            regressed[3]['msc'] = '1'
+            regression = summarize(regressed)
+            self.assertEqual(regression['msc_regressions'], 1)
+            self.assertIsNone(regression['observed_msc_rate_hz'])
+            self.assertTrue(bench.validate_display_90hz({'presentation_feedback_runs': [regression] * 3}))
             skipped = [dict(row) for row in events]
             skipped[2]['mode'] = '2'
             self.assertEqual(summarize(skipped)['skipped_presents'], 1)

@@ -1,4 +1,13 @@
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.24)
+
+option(AETHER_BUILD_LEGACY "Build the preserved ODAI engine instead of Aether." OFF)
+if(NOT AETHER_BUILD_LEGACY)
+    project(Aether VERSION 0.1.0 LANGUAGES CXX)
+    include(cmake/Aether.cmake)
+    return()
+endif()
+
+# Preserved legacy build; independent of the Aether target graph.
 project(odai VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -18,6 +27,10 @@ if(NOT ODAI_HEADLESS_ONLY)
     configure_file(packaging/skyrim-slice.json "${ODAI_RESOURCE_DIR}/skyrim-slice.json" COPYONLY)
     configure_file(scripts/odai-launcher "${CMAKE_BINARY_DIR}/odai-launcher" COPYONLY)
     file(COPY "${CMAKE_SOURCE_DIR}/assets/fonts" DESTINATION "${ODAI_RESOURCE_DIR}/assets")
+    file(COPY "${CMAKE_SOURCE_DIR}/assets/profiles" DESTINATION "${ODAI_RESOURCE_DIR}/assets")
+    # Track the open-city policy so edits cannot leave a stale staged profile.
+    configure_file("${CMAKE_SOURCE_DIR}/assets/profiles/oblivion-open-anvil.json"
+        "${ODAI_RESOURCE_DIR}/assets/profiles/oblivion-open-anvil.json" COPYONLY)
     configure_file(
         assets/textures/morrowind_water_normal.png
         "${ODAI_RESOURCE_DIR}/assets/textures/morrowind_water_normal.png" COPYONLY)
@@ -187,11 +200,14 @@ if(SLANGC_EXECUTABLE)
                  sun_shafts skinning pose_evaluate)
         add_slang_shader("${CMAKE_SOURCE_DIR}/src/render/shaders/${name}.comp.slang" compute)
     endforeach()
-    add_custom_command(OUTPUT "${ODAI_RESOURCE_DIR}/shaders/taa.comp.slang.spv" APPEND
-        DEPENDS "${CMAKE_SOURCE_DIR}/src/render/taa_depth_policy.h")
+    foreach(temporalShader taa temporal_upscale)
+        add_custom_command(OUTPUT "${ODAI_RESOURCE_DIR}/shaders/${temporalShader}.comp.slang.spv" APPEND
+            DEPENDS "${CMAKE_SOURCE_DIR}/src/render/taa_depth_policy.h")
+    endforeach()
     foreach(waterShader imported_water.frag imported_water_rt.frag)
         add_custom_command(OUTPUT "${ODAI_RESOURCE_DIR}/shaders/${waterShader}.slang.spv" APPEND
-            DEPENDS "${CMAKE_SOURCE_DIR}/src/render/water_depth_policy.h")
+            DEPENDS "${CMAKE_SOURCE_DIR}/src/render/water_depth_policy.h"
+                    "${CMAKE_SOURCE_DIR}/src/render/taa_depth_policy.h")
     endforeach()
     add_slang_variant("${CMAKE_SOURCE_DIR}/src/render/shaders/ssao.comp.slang" compute
         "${CMAKE_SOURCE_DIR}/src/render/shaders/ssao_hbao.comp.slang.spv" -DODAI_AO_MODE=1)
@@ -414,6 +430,7 @@ if(BUILD_TESTING)
     target_link_libraries(odai_material_animation_tests PRIVATE odai_bethesda_import)
     odai_plain_test(odai_bethesda_import_tests tests/bethesda_import_tests.cc)
     target_link_libraries(odai_bethesda_import_tests PRIVATE odai_bethesda_runtime)
+    odai_plain_test(odai_morrowind_terrain_lod_tests tests/morrowind_terrain_lod_tests.cc)
 
     odai_plain_test(odai_skyrim_animation_tests tests/skyrim_animation_tests.cc)
     target_link_libraries(odai_skyrim_animation_tests PRIVATE
@@ -452,6 +469,7 @@ if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME odai_launcher_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/launcher_tests.py)
+        add_test(NAME odai_archive_io_bench_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/archive_io_bench_tests.py)
         add_test(NAME odai_iridius_bench_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/iridius_bench_tests.py)
 
         add_test(
@@ -550,7 +568,7 @@ add_library(odai_renderer STATIC
     src/render/backend/vulkan/chunk_upload.cc src/render/backend/vulkan/contact_shadows.cc
     src/render/backend/vulkan/descriptor_buffer.cc src/render/backend/vulkan/descriptors.cc
     src/render/backend/vulkan/device.cc src/render/backend/vulkan/frame.cc
-    src/render/backend/vulkan/frame_capture.cc
+    src/render/backend/vulkan/frame_capture.cc src/render/backend/vulkan/present_timing_capture.cc
     src/render/backend/vulkan/frame_draws.cc src/render/backend/vulkan/frame_graph_core.cc
     src/render/backend/vulkan/frame_graph_runtime.cc
     src/render/backend/vulkan/frame_pass_main.cc src/render/backend/vulkan/frame_pass_prepass.cc
@@ -607,7 +625,27 @@ if(ODAI_BUILD_RUNTIME)
 endif()
 
 if(ODAI_BUILD_TOOLS)
-    add_executable(odai_bethesda_probe src/tools/character_coverage.cc src/tools/tri_probe.cc src/tools/bethesda_probe_main.cc src/tools/asset_coverage.cc src/tools/asset_coverage_report.cc)
+    # Tool-only bridge to the standalone C++23 wire reader; no renderer edge.
+    add_library(aether_spt_wire STATIC src/aether/core/io/binary_reader.cpp
+        src/aether/formats/common/inspection.cpp src/aether/formats/spt/spt.cpp)
+    target_include_directories(aether_spt_wire PUBLIC src/aether/core/include src/aether/formats/include)
+    target_compile_features(aether_spt_wire PUBLIC cxx_std_23)
+    add_executable(odai_spt_inspector src/tools/spt_inspector_main.cc)
+    target_link_libraries(odai_spt_inspector PRIVATE odai_bethesda_import aether_spt_wire)
+    odai_source_includes(odai_spt_inspector)
+    odai_warnings(odai_spt_inspector)
+    if(BUILD_TESTING)
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME odai_spt_corpus COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/aether/integration/spt_cli_test.py corpus $<TARGET_FILE:odai_spt_inspector>)
+        endif()
+    endif()
+    add_executable(odai_archive_io_probe src/tools/archive_io_probe_main.cc)
+    target_link_libraries(odai_archive_io_probe PRIVATE odai_bethesda_import)
+    odai_source_includes(odai_archive_io_probe)
+    odai_warnings(odai_archive_io_probe)
+    add_executable(odai_bethesda_probe src/tools/character_coverage.cc src/tools/tri_probe.cc src/tools/bethesda_probe_main.cc src/tools/asset_coverage.cc src/tools/asset_coverage_report.cc src/tools/scene_asset_audit.cc)
     target_link_libraries(odai_bethesda_probe PRIVATE odai_bethesda_import odai_bethesda_runtime)
     if(BUILD_TESTING)
         find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -625,6 +663,11 @@ if(ODAI_BUILD_TOOLS)
             add_test(NAME odai_tes3_probe_records
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/tes3_probe_record_tests.py
                     $<TARGET_FILE:odai_bethesda_probe>)
+            add_test(NAME odai_tes4_scene_asset_audit
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/tes4_scene_asset_audit_tests.py
+                    $<TARGET_FILE:odai_bethesda_probe>)
+            add_test(NAME odai_tes4_route_evidence
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/tes4_route_evidence_tests.py)
         endif()
     endif()
 
@@ -696,6 +739,11 @@ if(BUILD_TESTING)
     if(XVFB_RUN_EXECUTABLE)
         add_test(NAME odai_imported_scene_vulkan_smoke
             COMMAND "${XVFB_RUN_EXECUTABLE}" -a $<TARGET_FILE:odai_imported_scene_vulkan_smoke>)
+        add_test(NAME odai_reflection_msaa4_vulkan_smoke
+            COMMAND "${XVFB_RUN_EXECUTABLE}" -a $<TARGET_FILE:odai_imported_scene_vulkan_smoke> --reflection-msaa4)
+        set_tests_properties(odai_reflection_msaa4_vulkan_smoke PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_BINARY_DIR}" TIMEOUT 60
+            FAIL_REGULAR_EXPRESSION "Validation Error;VUID-")
         set(ODAI_VULKAN_SMOKE_REGISTERED ON)
     else()
         message(STATUS

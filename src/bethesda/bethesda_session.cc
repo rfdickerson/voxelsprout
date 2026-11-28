@@ -238,6 +238,21 @@ bool BethesdaSession::upsertGameplayCell(
     return true;
 }
 
+bool BethesdaSession::publishPreparedGameplayCell(const GameplayCellPayload& cell,
+    LivingWorldSimulation::PreparedPublication& prepared, std::string& outError) {
+    if (!m_configured || cell.version != kGameplayCellPayloadVersion ||
+        cell.contentFingerprint != m_config.contentFingerprint) {
+        outError = "prepared gameplay cell does not match the configured session";
+        return false;
+    }
+    if (!m_livingWorld.publishPrepared(prepared)) {
+        outError = "prepared gameplay catalog is stale";
+        return false;
+    }
+    outError.clear();
+    return true;
+}
+
 bool BethesdaSession::registerDynamicBody(
     ObjectId objectId, PhysicsDynamicBodyConfig config, std::string& outError) {
     const RuntimeObject* object = m_world.find(objectId);

@@ -1,6 +1,7 @@
 import camera_uniform;
 import chunk_push_constants;
 #include "../water_depth_policy.h"
+#include "../taa_depth_policy.h"
 
 [[vk::binding(0, 1)]]
 Sampler2D<float4> bindlessTextures[];
@@ -364,82 +365,75 @@ ScreenRefractionSample sampleAnimatedSceneRefraction(
         return result;
     }
 
-    // A valid undistorted riverbed is a continuous fallback when the refracted
-    // ray leaves the screen or fails at a bank silhouette. Never replace that
-    // known bottom with an opaque body-color patch on a ray-march miss.
-    const float baseFog = saturate((sceneThickness - authoredOptics.x) /
-        max(authoredOptics.y - authoredOptics.x, 1.0)) * saturate(authoredOptics.z);
-    const float3 baseAttenuation = authored ? float3((1.0 - baseFog) * (1.0 - saturate(authoredDeep.w))) :
-        exp(-kWaterAbsorption * sceneThickness * max(camera.waterConfig.w, 0.01));
-    const float3 baseScatter = authored ? lerp(shallowWater, authoredDeep.rgb, baseFog) :
-        lerp(kWaterDeepTint, shallowWater, shallowFactor);
-    result.color = opaqueSceneColorTexture.SampleLevel(baseUv, 0.0).rgb * baseAttenuation +
-        baseScatter * (1.0 - baseAttenuation) * (authored ? 1.0 : 0.38);
-    result.color = lerp(fallbackColor, result.color, saturate(refractionStrength));
-    result.weight = saturate(refractionStrength);
+    // A ray miss has no validated transmitted image. Keep water-body color,
+    // not the undistorted opaque scene: switching between that scene and a
+    // displaced hit duplicates pylon silhouettes along refraction boundaries.
 
-    // Trace Snell's-law transmission in world space and project each sample.
-    // World normal XZ is not a screen-space displacement (it rotates with the
-    // camera), and a fixed pixel offset cannot refract a submerged piling.
+    // A depth image cannot supply hidden surfaces for a long refracted ray.
+    // Project a short Snell direction, then bound the displacement to the local
+    // pixel footprint. This is conservative raster distortion, not ray tracing.
     const float3 incident = normalize(waterWorldPosition - camera.shadowVoxelGridSize.xyz);
     const float3 direction = refract(incident, normal, kAirToWaterEta);
-    const float maxTravel = min(max(sceneThickness * 1.5, 64.0), 2048.0);
-    const float stepLength = maxTravel / 32.0;
-    float previousTravel = 0.0;
-    float2 hitUv = baseUv;
-    float hitTravel = 0.0;
-    bool hit = false;
-    for (uint i = 1u; i <= 32u; ++i)
-    {
-        const float travel = float(i) * stepLength;
-        const float3 position = waterWorldPosition + direction * travel;
-        const float4 viewPosition = mul(camera.view, float4(position, 1.0));
-        const float4 clip = mul(camera.proj, viewPosition);
-        if (clip.w <= 0.0) break;
-        const float2 uv = clip.xy / clip.w * 0.5 + 0.5;
-        if (any(uv <= 0.0) || any(uv >= 1.0)) break;
-        const float opaqueDepth = normalDepthTexture.SampleLevel(uv, 0.0).w;
-        const float delta = -viewPosition.z - opaqueDepth;
-        if (opaqueDepth > 0.0 && delta >= 0.0)
-        {
-            // Refine the intersection instead of displaying coarse march bands.
-            float lo = previousTravel;
-            float hi = travel;
-            for (uint refinement = 0u; refinement < 5u; ++refinement)
-            {
-                const float mid = (lo + hi) * 0.5;
-                const float4 v = mul(camera.view, float4(waterWorldPosition + direction * mid, 1.0));
-                const float4 c = mul(camera.proj, v);
-                const float2 u = c.xy / c.w * 0.5 + 0.5;
-                const float d = normalDepthTexture.SampleLevel(u, 0.0).w;
-                if (d > 0.0 && -v.z >= d) hi = mid;
-                else lo = mid;
-            }
-            hitTravel = (lo + hi) * 0.5;
-            const float4 v = mul(camera.view, float4(waterWorldPosition + direction * hitTravel, 1.0));
-            const float4 c = mul(camera.proj, v);
-            hitUv = c.xy / c.w * 0.5 + 0.5;
-            const float d = normalDepthTexture.SampleLevel(hitUv, 0.0).w;
-            const float3 ray = viewRayFromUv(hitUv);
-            const float3 worldRay = mul(transpose((float3x3)camera.view), ray);
-            const float3 bottom = camera.shadowVoxelGridSize.xyz + worldRay * (d / max(-ray.z, 1e-4));
-            // Reject foreground geometry and discontinuities, not just sky.
-            hit = d > 0.0 && abs(-v.z - d) < max(3.0, stepLength * 0.5) &&
-                bottom.y < waterWorldPosition.y;
-            break;
-        }
-        previousTravel = travel;
-    }
-    if (!hit) return result;
-    const float fog = saturate((hitTravel - authoredOptics.x) /
-        max(authoredOptics.y - authoredOptics.x, 1.0)) * saturate(authoredOptics.z);
-    const float3 attenuation = authored ? float3((1.0 - fog) * (1.0 - saturate(authoredDeep.w))) :
+    const float3 probe = waterWorldPosition + direction * min(sceneThickness, 24.0);
+    const float4 probeClip = mul(camera.proj, mul(camera.view, float4(probe, 1.0)));
+    if (probeClip.w <= 0.0) return result;
+    const float2 projectedUv = probeClip.xy / probeClip.w * 0.5 + 0.5;
+    float2 offsetPixels = (projectedUv - baseUv) / texelSize;
+    offsetPixels *= waterRefractionOffsetScale(length(offsetPixels), refractionDistortionPixels);
+    const float2 hitUv = baseUv + offsetPixels * texelSize;
+    if (any(hitUv <= 0.0) || any(hitUv >= 1.0)) return result;
+    const float sampledDepth = normalDepthTexture.SampleLevel(hitUv, 0.0).w;
+    const float3 ray = viewRayFromUv(hitUv);
+    const float3 worldRay = mul(transpose((float3x3)camera.view), ray);
+    const float3 bottom = camera.shadowVoxelGridSize.xyz +
+        worldRay * (sampledDepth / max(-ray.z, 1e-4));
+    const float waterViewDepth = -mul(camera.view, float4(waterWorldPosition, 1.0)).z;
+    if (sampledDepth <= waterViewDepth || bottom.y >= waterWorldPosition.y) return result;
+    const float hitTravel = length(bottom - waterWorldPosition);
+    const float hitDisplacement = length(offsetPixels);
+    const float fogNear = max(authoredOptics.x, 0.0);
+    const float fogFar = max(authoredOptics.y, fogNear + 1.0);
+    const float fog = saturate((hitTravel - fogNear) /
+        (fogFar - fogNear)) * saturate(authoredOptics.z);
+    const float hitExtinction = authoredOptics.x < 0.0
+        ? (1.0 - exp(-0.0075 * hitTravel))
+        : (fog * saturate(authoredDeep.w));
+    const float3 attenuation = authored ? float3(1.0 - hitExtinction) :
         exp(-kWaterAbsorption * hitTravel * max(camera.waterConfig.w, 0.01));
-    const float3 opaqueColor = opaqueSceneColorTexture.SampleLevel(hitUv, 0.0).rgb;
-    const float3 volumeScatter = authored ? lerp(shallowWater, authoredDeep.rgb, fog) :
-        lerp(kWaterDeepTint, shallowWater, shallowFactor);
-    result.weight = saturate(refractionStrength);
-    result.distortionPixels = length((hitUv - baseUv) / texelSize);
+    // Color and depth must describe the same submerged surface. A normal
+    // bilinear color lookup can include foreground pylons rejected by depth.
+    const float hitDepth = normalDepthTexture.SampleLevel(hitUv, 0.0).w;
+    const float2 pixel = hitUv * float2(texW, texH) - 0.5;
+    const int2 firstPixel = int2(floor(pixel));
+    const float2 fraction = frac(pixel);
+    float3 transmittedSum = float3(0.0, 0.0, 0.0);
+    float transmittedWeight = 0.0;
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            const int2 tapPixel = clamp(firstPixel + int2(x, y),
+                int2(0, 0), int2(texW, texH) - 1);
+            const float2 tapUv = (float2(tapPixel) + 0.5) * texelSize;
+            const float tapDepth = normalDepthTexture.SampleLevel(tapUv, 0.0).w;
+            const float3 tapRay = viewRayFromUv(tapUv);
+            const float3 tapWorldRay = mul(transpose((float3x3)camera.view), tapRay);
+            const float tapHeight = (camera.shadowVoxelGridSize.xyz +
+                tapWorldRay * (tapDepth / max(-tapRay.z, 1e-4))).y;
+            const float spatialWeight = (x == 0 ? 1.0 - fraction.x : fraction.x) *
+                (y == 0 ? 1.0 - fraction.y : fraction.y);
+            const float weight = waterRefractionTapWeight(tapDepth, hitDepth,
+                tapHeight, waterWorldPosition.y, spatialWeight);
+            transmittedSum += opaqueSceneColorTexture.Load(int3(tapPixel, 0)).rgb * weight;
+            transmittedWeight += weight;
+        }
+    }
+    if (transmittedWeight <= 0.0001) return result;
+    const float3 opaqueColor = transmittedSum / transmittedWeight;
+    const float3 volumeScatter = authored
+        ? lerp(shallowWater, authoredDeep.rgb, authoredOptics.x < 0.0 ? hitExtinction : fog)
+        : lerp(kWaterDeepTint, shallowWater, shallowFactor);
+    result.weight = saturate(refractionStrength) *
+        waterTransmissionVisibility(hitTravel, camera.waterReflectionConfig.z);
+    result.distortionPixels = hitDisplacement;
     result.color = lerp(fallbackColor, opaqueColor * attenuation +
         volumeScatter * (1.0 - attenuation) * (authored ? 1.0 : 0.38), result.weight);
     return result;
@@ -540,15 +534,75 @@ float waterCausticPattern(float3 worldPosition, float depthDistance)
     return (line0 * 0.58 + line1 * 0.42) * breakup * depthFade;
 }
 
+float2 calculateRainRipples(float3 worldPosition, float time, float intensity, float viewDistance)
+{
+    if (intensity <= 0.001)
+    {
+        return float2(0.0, 0.0);
+    }
+    const float rainDistFade = 1.0 - smoothstep(120.0, 1100.0, viewDistance);
+    if (rainDistFade <= 0.001)
+    {
+        return float2(0.0, 0.0);
+    }
+
+    // Procedural concentric raindrop ripples across a 3x3 cell neighborhood.
+    // Bethesda units: cellSize ~48 units (~0.7m).
+    const float cellSize = 48.0;
+    const float2 p = worldPosition.xz / cellSize;
+    const float2 baseCell = floor(p);
+    float2 rippleSlope = float2(0.0, 0.0);
+    const float dropSpeed = 2.6;
+
+    [unroll]
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+        [unroll]
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            const float2 cell = baseCell + float2(float(dx), float(dy));
+            const float2 h = frac(sin(float2(
+                dot(cell, float2(127.1, 311.7)),
+                dot(cell, float2(269.5, 183.3))
+            )) * 43758.5453);
+
+            [unroll]
+            for (int subDrop = 0; subDrop < 2; ++subDrop)
+            {
+                const float timeOffset = (subDrop == 0) ? h.x : frac(h.x + 0.53);
+                const float dropAge = frac((time * dropSpeed * 0.5) + timeOffset);
+                const float2 dropRel = (subDrop == 0) ? h : frac(h * 1.7 + 0.2);
+                const float2 dropCenter = cell + dropRel;
+                const float2 toPixel = (p - dropCenter) * cellSize;
+                const float dist = length(toPixel);
+
+                const float maxRadius = 34.0;
+                const float currentRadius = dropAge * maxRadius;
+                const float ringDist = abs(dist - currentRadius);
+
+                const float waveEnvelope = exp(-ringDist * 0.40) * (1.0 - dropAge) * smoothstep(0.0, 0.06, dropAge);
+                const float wavePhase = (dist - currentRadius) * 0.95;
+                const float slopeVal = cos(wavePhase) * waveEnvelope;
+
+                const float2 dir = dist > 0.01 ? toPixel / dist : float2(0.0, 0.0);
+                rippleSlope += dir * slopeVal;
+            }
+        }
+    }
+    return rippleSlope * (intensity * 0.095 * rainDistFade);
+}
+
 WaterSurfaceSample waterSurface(
     float3 worldPosition,
     float2 uv,
     uint authoredNormalTextureSlot,
-    uint authoredFlowTextureSlot)
+    uint authoredFlowTextureSlot,
+    float4 layer0 = float4(0.0, 0.0, 0.0, 0.0))
 {
     const float time = camera.skyConfig1.z;
     const float animationSpeed = max(camera.waterConfig.x, 0.01);
-    const float normalStrength = max(camera.waterConfig.y, 0.01);
+    const float authoredAmplitudeScale = layer0.w > 0.001 ? clamp(layer0.w * 6.5, 0.8, 2.2) : 1.0;
+    const float normalStrength = max(camera.waterConfig.y, 0.01) * authoredAmplitudeScale;
     const float3 cameraWorld = camera.shadowVoxelGridSize.xyz;
     const float viewDistance = length(cameraWorld - worldPosition);
     const float detailFade = 1.0 - smoothstep(220.0, 1800.0, viewDistance);
@@ -558,8 +612,11 @@ WaterSurfaceSample waterSurface(
     // both advect along it.  The small cross-current octave breaks repetition
     // without destroying the visual direction of travel.
     const bool hasAuthoredFlow = authoredFlowTextureSlot != 0xffffffffu;
-    float2 baseFlow = normalize(float2(0.80, -0.60));
-    float flowSpeed = 0.35;
+    const bool hasAuthoredWind = layer0.w > 0.001 || layer0.z > 0.001;
+    float2 baseFlow = hasAuthoredWind
+        ? float2(cos(layer0.y), -sin(layer0.y))
+        : normalize(float2(0.80, -0.60));
+    float flowSpeed = hasAuthoredWind ? clamp(layer0.z * 0.065, 0.25, 0.85) : 0.35;
     if (hasAuthoredFlow)
     {
         // Skyrim stores a 64x64 ARGB flow-vector field for each exterior
@@ -586,8 +643,9 @@ WaterSurfaceSample waterSurface(
     const float acrossPosition = dot(worldPosition.xz, across);
     const float currentWave0 = sin((acrossPosition * 0.0105) + (alongPosition * 0.0022) - (time * 0.30 * animationSpeed));
     const float currentWave1 = sin((acrossPosition * 0.0210) - (alongPosition * 0.0040) - (time * 0.48 * animationSpeed));
+    const float proceduralWaveScale = (layer0.w > 0.001) ? clamp(layer0.w * 0.035, 0.003, 0.015) : 0.0037;
     const float2 proceduralSlope =
-        across * ((currentWave0 * 0.0025) + (currentWave1 * 0.0012));
+        across * ((currentWave0 * (proceduralWaveScale * 0.68)) + (currentWave1 * (proceduralWaveScale * 0.32)));
 
     const float speedScale = lerp(0.65, 1.15, flowSpeed);
     // Keep the texture metric tied to equal Bethesda world units. Flow is an
@@ -647,13 +705,15 @@ WaterSurfaceSample waterSurface(
     // multiplier bent reflection/refraction rays enough to turn fine normal
     // detail into comb-like bands. This still reads clearly up close without
     // stretching reflected buildings across the foreground.
+    const float slopeScale = (0.18 + (0.14 * detailFade)) * normalStrength;
     const float2 textureSlope =
-        ((broadTextureSlope * 0.29) +
-            (crossTextureSlope * 0.27) +
-            (detailTextureSlope * (0.25 + (0.04 * detailFade)))) *
-        (0.12 + (0.10 * detailFade)) * normalStrength;
+        ((broadTextureSlope * 0.30) +
+            (crossTextureSlope * 0.28) +
+            (detailTextureSlope * (0.26 + (0.04 * detailFade)))) * slopeScale;
+    const float rainIntensity = saturate(camera.weatherSkyLower.w);
+    const float2 rainRipples = calculateRainRipples(worldPosition, time, rainIntensity, viewDistance);
     const float distanceFlattenFactor = 1.0 - smoothstep(500.0, 3500.0, viewDistance) * 0.72;
-    const float2 waveSlope = (textureSlope + (proceduralSlope * normalStrength)) * distanceFlattenFactor;
+    const float2 waveSlope = (textureSlope + (proceduralSlope * normalStrength) + rainRipples) * distanceFlattenFactor;
     WaterSurfaceSample result;
     result.normal = normalize(float3(waveSlope.x, 1.0, waveSlope.y));
     result.flow = flow;
@@ -785,6 +845,10 @@ WaterSurfaceSample authoredWaterSurface(FragmentInput input)
         const float2 xy = bindlessTextures[NonUniformResourceIndex(slots[i])].Sample(uv).xy * 2.0 - 1.0;
         slope += xy * layer.w;
     }
+    const float rainIntensity = saturate(camera.weatherSkyLower.w);
+    const float viewDistance = length(camera.shadowVoxelGridSize.xyz - input.inWorldPosition);
+    const float2 rainRipples = calculateRainRipples(input.inWorldPosition, camera.skyConfig1.z, rainIntensity, viewDistance);
+    slope += float2(rainRipples.x, -rainRipples.y);
     WaterSurfaceSample result;
     result.normal = normalize(float3(slope.x, 1.0, -slope.y));
     result.flow = length(velocity) > 1e-5 ? normalize(float2(velocity.x, -velocity.y)) : float2(1.0, 0.0);
@@ -800,13 +864,20 @@ float4 main(FragmentInput input) : SV_Target0
     }
 
     const float3 cameraWorld = camera.shadowVoxelGridSize.xyz;
+    const float viewDistance = length(cameraWorld - input.inWorldPosition);
     const float3 viewDir = normalize(cameraWorld - input.inWorldPosition);
     const bool authoredWater = input.inshallow.w > 0.5;
-    const WaterSurfaceSample surface = authoredWater && input.inFlowTextureSlot == 0xffffffffu ? authoredWaterSurface(input) : waterSurface(
+    // Authored optics do not imply an authored normal map. TES4 DATA provides
+    // colors/fog/Fresnel but TNAM is a surface texture; keep animated packaged
+    // normals when no compatible normal map is supplied.
+    const WaterSurfaceSample surface = authoredWater &&
+        input.inNormalTextureSlot != 0xffffffffu &&
+        input.inFlowTextureSlot == 0xffffffffu ? authoredWaterSurface(input) : waterSurface(
         input.inWorldPosition,
         input.inUv,
         input.inNormalTextureSlot,
-        input.inFlowTextureSlot);
+        input.inFlowTextureSlot,
+        input.inlayer0);
     const float3 normal = surface.normal;
     const float waterDebugMode = camera.dofConfig2.w;
     if (waterDebugMode > 0.5 && waterDebugMode < 1.5)
@@ -822,7 +893,10 @@ float4 main(FragmentInput input) : SV_Target0
     const float nDotV = saturate(dot(normal, viewDir));
     const float rippleSlope = saturate(length(normal.xz) * 2.25);
     const float overheadView = pow(nDotV, 2.2);
-    const float fresnelBase = authoredWater ? saturate(input.inreflection.w) : 0.020;
+    // Physical dielectric water has F0 around 0.020-0.025. In authored records
+    // (TES4/Skyrim), Fresnel amount scales the base response; keep F0 restrained
+    // so steep view angles clearly reveal the seabed/body rather than mirroring.
+    const float fresnelBase = authoredWater ? clamp(input.inreflection.w * 0.20, 0.020, 0.035) : 0.020;
     const float fresnel = fresnelBase + ((1.0 - fresnelBase) * pow(1.0 - nDotV, 5.0));
     const float fresnelReflect = fresnel;
     if (waterDebugMode > 5.5 && waterDebugMode < 6.5)
@@ -875,21 +949,44 @@ float4 main(FragmentInput input) : SV_Target0
     // The planar target contains the actual authored WTHR sky/clouds and the
     // shaded terrain/statics seen by a camera mirrored across the selected
     // water plane. It therefore owns reflection whenever this patch belongs to
-    // that plane; SSR remains useful as a local high-frequency correction.
+    // that plane; SSR supplies only uncovered water, not a second image underneath it.
     const float planarPlaneDistance = abs(input.inWorldPosition.y - camera.waterReflectionConfig.x);
     const float planarPlaneWeight = camera.waterReflectionConfig.y *
         (1.0 - smoothstep(0.50, 8.0, planarPlaneDistance));
     const float2 reflectionTexel = 1.0 / max(camera.contactShadowConfig.xy, float2(1.0, 1.0));
-    const float2 planarUv = clamp(
-        (input.inPosition.xy * reflectionTexel) +
-            (normal.xz * reflectionTexel * lerp(3.0, 11.0, rippleSlope)),
-        float2(0.001, 0.001),
-        float2(0.999, 0.999));
-    const float4 planarReflectionSample =
-        planarReflectionTexture.SampleLevel(planarUv, 0.0);
-    const float3 planarReflection = planarReflectionSample.rgb;
+    // Wave slope undulation across distances breaks up rigid mirror reflections.
+    const float planarDistortionPixels = lerp(60.0, 180.0, rippleSlope);
+    const float2 disp = normal.xz * reflectionTexel * planarDistortionPixels;
+    const float2 uvA = clamp((input.inPosition.xy * reflectionTexel) + disp, float2(0.001, 0.001), float2(0.999, 0.999));
+    // One distorted lookup: offset copies create multiple silhouettes around
+    // thin pylons even with all temporal history disabled.
+    const float4 planarReflectionSample = planarReflectionTexture.SampleLevel(uvA, 0.0);
+    float3 planarReflection = planarReflectionSample.rgb;
+    // Blur the resolved reflection spatially, after its depth-tested temporal
+    // resolve. Never average history depths or confidence across silhouettes.
+    // A compact binomial kernel softens edges without separated image copies.
+    if (camera.waterReflectionConfig.w > 0.0 && planarPlaneWeight > 0.0) {
+        uint reflectionWidth, reflectionHeight;
+        planarReflectionTexture.GetDimensions(reflectionWidth, reflectionHeight);
+        const float2 blurStep = camera.waterReflectionConfig.w /
+            float2(reflectionWidth, reflectionHeight);
+        const float2 halfTexel = 0.5 / float2(reflectionWidth, reflectionHeight);
+        float3 blurred = float3(0.0);
+        [unroll] for (int y = -1; y <= 1; ++y) {
+            [unroll] for (int x = -1; x <= 1; ++x) {
+                const float weight = (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0);
+                const float2 tapUv = clamp(uvA + float2(x, y) * blurStep,
+                    halfTexel, 1.0 - halfTexel);
+                blurred += planarReflectionTexture.SampleLevel(tapUv, 0.0).rgb * weight;
+            }
+        }
+        planarReflection = blurred / 16.0;
+    }
     const float planarHistoryConfidence = planarReflectionSample.a;
-    reflectionColor = lerp(reflectionColor, planarReflection, planarPlaneWeight * 0.96);
+    reflectionColor = float3(
+        waterReflectionChannel(reflectionColor.r, planarReflection.r, planarPlaneWeight),
+        waterReflectionChannel(reflectionColor.g, planarReflection.g, planarPlaneWeight),
+        waterReflectionChannel(reflectionColor.b, planarReflection.b, planarPlaneWeight));
     if (waterDebugMode > 4.5 && waterDebugMode < 5.5)
     {
         return float4(reflectionColor, 1.0);
@@ -935,9 +1032,13 @@ float4 main(FragmentInput input) : SV_Target0
     refractionColor = lerp(transmittedColor, volumeColor, saturate(murkFactor * 0.22));
 #endif
     if (authoredWater) {
-        const float fog = saturate((refractedHitDistance - input.inoptics.x) /
-            max(input.inoptics.y - input.inoptics.x, 1.0));
-        refractionColor = lerp(shallowWater, deepWater, fog);
+        const float fogNear = max(input.inoptics.x, 0.0);
+        const float fogFar = max(input.inoptics.y, fogNear + 1.0);
+        const float fog = saturate((refractedHitDistance - fogNear) / (fogFar - fogNear));
+        const float ext = input.inoptics.x < 0.0
+            ? (1.0 - exp(-0.0075 * refractedHitDistance))
+            : (fog * saturate(input.indeep.w));
+        refractionColor = lerp(refractionColor * (1.0 - ext), lerp(shallowWater, deepWater, ext), ext);
     }
     if (waterDebugMode > 1.5 && waterDebugMode < 2.5)
     {
@@ -948,6 +1049,10 @@ float4 main(FragmentInput input) : SV_Target0
             1.0);
     }
 
+    // An invalid screen-space ray cannot borrow the unrefracted scene's
+    // bottom normal/depth tint either: that draws flat pylon silhouettes even
+    // after their RGB samples are rejected. Use geometry-independent body color.
+    const float3 missedRefractionColor = lerp(deepWater, largeScaleColor, 0.35);
     const float2 baseScreenUv = waterScreenUv(input.inPosition);
     const ScreenRefractionSample screenRefraction = sampleAnimatedSceneRefraction(
         baseScreenUv,
@@ -959,7 +1064,7 @@ float4 main(FragmentInput input) : SV_Target0
         overheadView,
         sceneWater.contact,
         shallowWater,
-        refractionColor, input.inoptics, input.indeep, authoredWater);
+        missedRefractionColor, input.inoptics, input.indeep, authoredWater);
     refractionColor = screenRefraction.color;
     if (waterDebugMode > 2.5 && waterDebugMode < 3.5)
     {
@@ -1005,10 +1110,18 @@ float4 main(FragmentInput input) : SV_Target0
     // from above—the opposite of the riverbed-readable Skyrim look. Depth now
     // affects only transmission/absorption; Schlick Fresnel and ripple slope
     // decide reflection.
-    const float reflectionWeight = saturate(fresnelReflect * reflectionStrength *
-        (authoredWater ? input.inoptics.w : 1.0));
-    if (authoredWater) reflectionColor *= input.inreflection.rgb;
-    const float3 reflectionBoost = lerp(float3(0.96, 0.98, 0.96), float3(1.08, 1.11, 1.10), angleReflectionFactor);
+    const float reflectionWeight = saturate(fresnelReflect *
+        (authoredWater ? min(reflectionStrength * input.inoptics.w, 0.85) : reflectionStrength));
+    if (authoredWater) {
+        // TES4/Skyrim authored reflection color is stored in linear RGB. In gamma space
+        // (as designed in the Construction Set), it provides the authentic aquatic tone and a
+        // natural reflectance ceiling (~0.28-0.35) instead of an unnatural 100% chrome mirror.
+        const float3 srgbTint = pow(max(input.inreflection.rgb, float3(0.0, 0.0, 0.0)), float3(1.0 / 2.2));
+        reflectionColor *= srgbTint * 1.10;
+    }
+    const float3 reflectionBoost = authoredWater
+        ? float3(1.0, 1.0, 1.0)
+        : lerp(float3(0.96, 0.98, 0.96), float3(1.08, 1.11, 1.10), angleReflectionFactor);
     const float finalReflectionMix = reflectionWeight;
     // One optical split: transmitted scene below the surface versus reflected
     // sky/land above it. screenRefraction.color already contains the fallback
@@ -1074,13 +1187,15 @@ float4 main(FragmentInput input) : SV_Target0
     // of a river and previously flooded whole patches with opaque white foam.
     // Authored Skyrim water already supplies absorption and scattering colors.
     // Keep the legacy green bank wash only for water without WATR appearance.
-    const float shoreBand = sceneWater.valid * sceneWater.contact * (authoredWater ? 0.0 : 1.0);
+    const float shoreBand = sceneWater.valid * sceneWater.contact;
     const float shoreWashA = stableWaterNoise((input.inWorldPosition.xz * 0.085) + float2(camera.skyConfig1.z * 0.020, 0.0));
     const float shoreWashB = stableWaterNoise((input.inWorldPosition.zx * 0.150) - float2(0.0, camera.skyConfig1.z * 0.014));
     const float3 bankShallows = float3(0.050, 0.105, 0.080);
     const float3 shoreFoamColor = float3(0.58, 0.66, 0.61);
     litColor *= 1.0 - (shoreBand * 0.08);
-    litColor = lerp(litColor, bankShallows, shoreBand * shoreBand * 0.10);
+    if (!authoredWater) {
+        litColor = lerp(litColor, bankShallows, shoreBand * shoreBand * 0.10);
+    }
     const float foamCrest = saturate((shoreBand - 0.64) * 2.8) * saturate(shoreWashA - 0.40) * energeticContact;
     const float foamLace = saturate((shoreBand - 0.48) * 1.8) * saturate(shoreWashB - 0.68) * 0.22 * energeticContact;
     litColor = lerp(litColor, shoreFoamColor, saturate(foamMask + foamCrest + foamLace) * 0.22);
@@ -1111,5 +1226,5 @@ float4 main(FragmentInput input) : SV_Target0
     // The copied opaque scene is already lit and fogged. Blend once, after
     // water fog, to avoid double-fogging the exposed shoreline.
     const float3 bankColor = opaqueSceneColorTexture.SampleLevel(waterScreenUv(input.inPosition), 0.0).rgb;
-    return float4(lerp(bankColor, litColor, sceneWater.coverage), 1.0);
+    return float4(lerp(bankColor, litColor, sceneWater.coverage), taaWaterReactiveAlpha());
 }

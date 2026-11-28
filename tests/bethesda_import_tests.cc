@@ -1,4 +1,6 @@
 #include "import/bethesda/decoded_texture_cache.h"
+#include "import/bethesda/worldspace_composition.h"
+#include <cassert>
 #include "tes3_texture_fixture.h"
 #include "import/bethesda/fuz.h"
 #include "import/bethesda/skyrim_lod_handoff.h"
@@ -138,7 +140,8 @@ std::vector<std::uint8_t> buildSyntheticBsa(
     const std::string& compressedContent,
     bool embedFileNames = false,
     std::uint32_t version = 104u,
-    bool declareEmbeddedNames = false
+    bool declareEmbeddedNames = false,
+    const std::vector<std::uint8_t>* encodedPayload = nullptr
 ) {
     constexpr std::uint32_t kFlagHasFolderNames = 0x1u;
     constexpr std::uint32_t kFlagHasFileNames = 0x2u;
@@ -159,6 +162,7 @@ std::vector<std::uint8_t> buildSyntheticBsa(
         reinterpret_cast<const Bytef*>(compressedContent.data()), static_cast<uLong>(compressedContent.size()),
         Z_BEST_COMPRESSION);
     compressedBytes.resize(compressedBound);
+    if (encodedPayload) compressedBytes = *encodedPayload;
 
     const std::uint32_t totalFileNameLength =
         static_cast<std::uint32_t>(fileA.size() + 1 + fileB.size() + 1);
@@ -181,7 +185,7 @@ std::vector<std::uint8_t> buildSyntheticBsa(
     // Layout: header, 2 folder records, folderA block (name + 1 file record),
     // folderB block (name + 1 file record), file name block, file data.
     const std::size_t folderRecordsOffset = sizeof(TestBsaHeader);
-    const std::size_t folderARecordOffset = folderRecordsOffset + 2 * sizeof(TestFolderRecord);
+    const std::size_t folderARecordOffset = folderRecordsOffset + 2 * (version == 105 ? 24u : sizeof(TestFolderRecord));
     const std::size_t folderABlockSize = 1 + folderA.size() + 1 + sizeof(TestFileRecord);
     const std::size_t folderBRecordOffset = folderARecordOffset + folderABlockSize;
     const std::size_t folderBBlockSize = 1 + folderB.size() + 1 + sizeof(TestFileRecord);
@@ -212,13 +216,23 @@ std::vector<std::uint8_t> buildSyntheticBsa(
     folderRecA.nameHash = 0x1111ull;
     folderRecA.fileCount = 1u;
     folderRecA.offset = static_cast<std::uint32_t>(folderARecordOffset + totalFileNameLength);
-    appendPod(out, folderRecA);
+    if (version == 105) {
+        appendPod(out, folderRecA.nameHash);
+        appendPod(out, folderRecA.fileCount);
+        appendPod(out, std::uint32_t{0});
+        appendPod(out, static_cast<std::uint64_t>(folderRecA.offset));
+    } else appendPod(out, folderRecA);
 
     TestFolderRecord folderRecB{};
     folderRecB.nameHash = 0x2222ull;
     folderRecB.fileCount = 1u;
     folderRecB.offset = static_cast<std::uint32_t>(folderBRecordOffset + totalFileNameLength);
-    appendPod(out, folderRecB);
+    if (version == 105) {
+        appendPod(out, folderRecB.nameHash);
+        appendPod(out, folderRecB.fileCount);
+        appendPod(out, std::uint32_t{0});
+        appendPod(out, static_cast<std::uint64_t>(folderRecB.offset));
+    } else appendPod(out, folderRecB);
 
     appendBString(out, folderA);
     TestFileRecord fileRecA{};
@@ -736,6 +750,63 @@ void testLz4FrameDecoding() {
     expectTrue(
         std::string(out.begin(), out.end()) == expected,
         "An overlapping match and a stored block both decode to the right bytes");
+
+    for (const std::size_t offset : {1u, 3u, 16u, 255u}) {
+        std::vector<std::uint8_t> block{static_cast<std::uint8_t>((std::min(offset, std::size_t{15}) << 4u) | 15u)};
+        const auto appendLength = [&](std::size_t length) {
+            while (length >= 255) { block.push_back(255); length -= 255; }
+            block.push_back(static_cast<std::uint8_t>(length));
+        };
+        if (offset >= 15) appendLength(offset - 15);
+        std::string decoded;
+        for (std::size_t i = 0; i < offset; ++i) { block.push_back(i % 251); decoded.push_back(i % 251); }
+        block.push_back(offset & 255); block.push_back(offset >> 8);
+        constexpr std::size_t match = 4097;
+        appendLength(match - 19);
+        for (std::size_t i = 0; i < match; ++i) decoded.push_back(decoded[i]);
+        block.insert(block.end(), {0x50, 't', 'a', 'i', 'l', '!'});
+        decoded += "tail!";
+        std::vector<std::uint8_t> repeatFrame(frame.begin(), frame.begin() + 7);
+        for (unsigned byte = 0; byte < 4; ++byte) repeatFrame.push_back((block.size() >> (byte * 8)) & 255);
+        repeatFrame.insert(repeatFrame.end(), block.begin(), block.end());
+        repeatFrame.insert(repeatFrame.end(), {0, 0, 0, 0});
+        expectTrue(lz4FrameDecompress(repeatFrame.data(), repeatFrame.size(), decoded.size(), out, error) &&
+                   std::string(out.begin(), out.end()) == decoded,
+                   "long overlapping LZ4 matches repeat short and extended literal patterns");
+        expectTrue(!lz4FrameDecompress(repeatFrame.data(), repeatFrame.size(), offset + 10, out, error) &&
+                   out.size() <= offset + 10,
+                   "oversized LZ4 matches fail before expanding past the declared size");
+    }
+    expectTrue(!lz4FrameDecompress(frame.data(), frame.size(), 2, out, error) && out.size() <= 2,
+               "literal output is bounded by declared size");
+    expectTrue(!lz4FrameDecompress(frame.data(), frame.size(), expected.size() - 1, out, error) &&
+               out.size() <= expected.size() - 1,
+               "stored-block output is bounded by declared size");
+
+    expectTrue(!lz4FrameDecompress(frame.data(), frame.size(), 0, out, error, 8) && out.empty(),
+               "unknown LZ4 output obeys the explicit memory cap and discards partial bytes");
+    expectTrue(!lz4FrameDecompress(frame.data(), frame.size(), 1024, out, error, 8) && out.empty(),
+               "declared LZ4 output above cap is rejected before allocation");
+    auto checksumFrame = frame;
+    checksumFrame[4] |= 4;
+    expectTrue(!lz4FrameDecompress(checksumFrame.data(), checksumFrame.size(), 0, out, error) && out.empty(),
+               "missing LZ4 content checksum is rejected");
+    std::vector<std::uint8_t> emptyFrame{4, 0x22, 0x4d, 0x18, 0x60, 0x70, 0, 0, 0, 0, 0};
+    expectTrue(lz4FrameDecompress(emptyFrame.data(), emptyFrame.size(), 0, out, error, 0) &&
+               out.empty() && error.empty(), "empty LZ4 output succeeds with a zero byte cap");
+
+    for (std::size_t length = 0; length < frame.size(); ++length) {
+        expectTrue(!lz4FrameDecompress(frame.data(), length, expected.size(), out, error) && out.empty(),
+                   "every truncated LZ4 prefix fails without returning partial data");
+    }
+    auto sizedFrame = emptyFrame;
+    sizedFrame[4] |= 8;
+    sizedFrame.insert(sizedFrame.begin() + 6, 8, 0);
+    expectTrue(lz4FrameDecompress(sizedFrame.data(), sizedFrame.size(), 0, out, error, 0),
+               "declared empty LZ4 frame respects zero output cap");
+    sizedFrame[6] = 32;
+    expectTrue(!lz4FrameDecompress(sizedFrame.data(), sizedFrame.size(), 0, out, error, 8) && out.empty(),
+               "LZ4 frame content size is checked before reserve");
 
     // A wrong declared size is corruption, and saying so here beats letting a
     // truncated mesh fail somewhere far downstream.
@@ -1946,6 +2017,70 @@ void testAuthoredWaterRecords() {
         expectTrue(tables.findWaterForCell(cell)->formId == 19u, "CELL XCWT overrides world water");
     }
     fs::remove(path);
+}
+
+void testOblivionWaterRecords() {
+    using namespace odai::importer::bethesda;
+    for (const auto size : {62u, 102u}) {
+        std::vector<std::uint8_t> data(size, 0);
+        const auto value = [&](std::size_t offset, float f) {
+            std::memcpy(data.data() + offset, &f, sizeof(f));
+        };
+        value(16, 15); value(20, 0.9f); value(24, 0.15f);
+        value(36, -8192); value(40, 1024);
+        data[44] = 2; data[45] = 21; data[46] = 30;
+        data[48] = 32; data[49] = 46; data[50] = 53;
+        data[52] = 31; data[53] = 68; data[54] = 75;
+        std::vector<std::uint8_t> body;
+        for (const auto& sub : {buildSubrecord("EDID", stringPayload("TES4Water")),
+             buildSubrecord("DATA", data), buildSubrecord("FNAM", {2u}),
+             buildSubrecord("ANAM", {100u}),
+             buildSubrecord("TNAM", stringPayload("water\\surface.dds"))})
+            body.insert(body.end(), sub.begin(), sub.end());
+        auto bytes = buildTes4Record({}, EsmPluginFormat::kOblivion);
+        const auto group = buildGroup("WATR", 0,
+            buildRecord("WATR", 24u, 0u, body, EsmPluginFormat::kOblivion),
+            EsmPluginFormat::kOblivion);
+        bytes.insert(bytes.end(), group.begin(), group.end());
+        const auto path = std::filesystem::temp_directory_path() / "odai_tes4_water.esm";
+        { std::ofstream file(path, std::ios::binary); file.write(
+            reinterpret_cast<const char*>(bytes.data()), bytes.size()); }
+        FalloutSceneData scene;
+        std::string error;
+        expectTrue(extractFalloutScene(path, scene, error) && scene.waters.size() == 1,
+            "TES4 WATR DATA extracts with optional simulator tail");
+        if (!scene.waters.empty()) {
+            const auto& water = scene.waters.front();
+            expectTrue(water.hasVisualData && water.colors[0] == 0x001e1502u &&
+                water.colors[1] == 0x00352e20u && water.colors[2] == 0x004b441fu,
+                "TES4 colors use DATA offsets rather than Skyrim DNAM offsets");
+            expectTrue(water.visual[8] == -8192 && water.visual[9] == 1024 &&
+                water.visual[6] == 0.15f && water.visual[49] == 0.9f && water.opacity == 100,
+                "TES4 fog, Fresnel, reflectivity and opacity reach engine optics");
+            expectTrue(water.normalTextures[0].empty(), "TES4 TNAM is not misbound as a normal map");
+            FalloutWorldTables tables;
+            tables.watersByFormId.emplace(24u, water);
+            FalloutCellRecord cell;
+            cell.hasGridCoords = true;
+            cell.hasWater = true;
+            cell.waterHeight = 0;
+            cell.waterFormId = 24;
+            const auto assetRoot = std::filesystem::temp_directory_path() / "odai_tes4_water_assets";
+            std::filesystem::create_directories(assetRoot);
+            FalloutAssetSource assets;
+            expectTrue(assets.open(assetRoot), "open TES4 water-only asset root");
+            CellSceneBuilder builder(assets, tables);
+            builder.addCellWater(cell);
+            const auto& built = builder.scene();
+            expectTrue(built.meshes.empty() && built.waterPatches.size() == 1 &&
+                built.waterPatches[0].appearance.shallow[3] == 1 &&
+                built.waterPatches[0].appearance.optics[0] == -8192 &&
+                built.waterPatches[0].appearance.reflection[3] == 0.15f,
+                "water-only guard uses the same authored optics without emitting terrain");
+            std::filesystem::remove_all(assetRoot);
+        }
+        std::filesystem::remove(path);
+    }
 }
 
 void testWorldspaceLodAncestryIsOrderedAndCycleSafe() {
@@ -3432,6 +3567,29 @@ void testBsaArchiveReadsFoldersAndFiles(bool embedFileNames) {
         std::string(textureBytes.begin(), textureBytes.end()) == compressedContent,
         "Inflated entry bytes match the original content" + label);
 
+    auto copiedArchive = archive;
+    const auto copiedEntry = *textureEntry;
+    expectTrue(!archive.open(archivePath.string() + ".missing"), "failed reopen clears the old read handle" + label);
+    std::string readError;
+    expectTrue(copiedArchive.extract(copiedEntry, textureBytes, readError) &&
+               std::string(textureBytes.begin(), textureBytes.end()) == compressedContent,
+               "archive copies retain their immutable read handle after another copy reopens" + label);
+#ifndef _WIN32
+    const auto movedPath = archivePath.string() + ".moved";
+    fs::rename(archivePath, movedPath);
+    expectTrue(copiedArchive.extract(copiedEntry, textureBytes, readError) &&
+               std::string(textureBytes.begin(), textureBytes.end()) == compressedContent,
+               "positional extraction uses the pinned archive without reopening its pathname" + label);
+    fs::rename(movedPath, archivePath);
+#endif
+    auto invalidEntry = copiedEntry;
+    invalidEntry.dataOffset = std::numeric_limits<decltype(invalidEntry.dataOffset)>::max();
+    expectTrue(!copiedArchive.extract(invalidEntry, textureBytes, readError),
+               "out-of-range positional offsets fail safely" + label);
+    fs::resize_file(archivePath, archiveBytes.size() - 1);
+    expectTrue(!copiedArchive.extract(copiedEntry, textureBytes, readError),
+               "a truncated payload fails without a mapped-memory fault" + label);
+
     fs::remove(archivePath);
 }
 
@@ -3485,6 +3643,55 @@ void testBsaArchiveReadsOblivionV103() {
 // both are load-bearing for streaming, so both are proved here rather than
 // asserted: that BsaArchive::extract() is safe to call concurrently on one
 // archive, and that the loader never starts two loads for the same asset.
+void testBsaLz4ExtractionLimits() {
+    namespace fs = std::filesystem;
+    using namespace odai::importer::bethesda;
+    const auto path = fs::temp_directory_path() / "odai_lz4_limits.bsa";
+    const std::vector<std::uint8_t> frame{4, 0x22, 0x4d, 0x18, 0x60, 0x70, 0,
+        3, 0, 0, 0x80, 'a', 'b', 'c', 0, 0, 0, 0};
+    for (const auto& declared : {std::string("abc"), std::string()}) {
+        const auto fixture = buildSyntheticBsa("", declared, true, 105, false, &frame);
+        {
+            std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+            stream.write(reinterpret_cast<const char*>(fixture.data()), fixture.size());
+        }
+        BsaArchive archive;
+        expectTrue(archive.open(path), "v105 bounded extraction fixture opens");
+        for (const auto& entry : archive.files()) {
+            if (!entry.compressed) continue;
+            std::vector<std::uint8_t> bytes;
+            std::string error;
+            expectTrue(!archive.extract(entry, bytes, error, {1024, 2}) && bytes.empty(),
+                       "v105 LZ4 extraction respects output cap");
+            const bool success = archive.extract(entry, bytes, error, {1024, 3});
+            expectTrue(declared.empty() ? (!success && bytes.empty()) :
+                       (success && std::string(bytes.begin(), bytes.end()) == declared),
+                       "v105 validates exact container size including a declared zero");
+        }
+    }
+    fs::remove(path);
+}
+
+void testBsaEmptyCompressedOutput() {
+    namespace fs = std::filesystem;
+    using namespace odai::importer::bethesda;
+    const auto path = fs::temp_directory_path() / "odai_empty_compressed.bsa";
+    const auto fixture = buildSyntheticBsa("", "", false);
+    {
+        std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+        stream.write(reinterpret_cast<const char*>(fixture.data()), fixture.size());
+    }
+    BsaArchive archive;
+    expectTrue(archive.open(path), "empty compressed BSA fixture opens");
+    for (const auto& entry : archive.files()) {
+        std::vector<std::uint8_t> bytes{99};
+        std::string error;
+        expectTrue(archive.extract(entry, bytes, error, {1024, 0}) && bytes.empty() && error.empty(),
+                   "stored and zlib empty assets decode with a zero output cap");
+    }
+    fs::remove(path);
+}
+
 void testAsyncAssetLoaderDeduplicatesAndLoadsConcurrently() {
     namespace fs = std::filesystem;
     using namespace odai::importer::bethesda;
@@ -3536,6 +3743,32 @@ void testAsyncAssetLoaderDeduplicatesAndLoadsConcurrently() {
         !source.resolveMesh("x\\does_not_exist.nif", missingBytes, error),
         "resolving a missing mesh fails");
     expectTrue(!error.empty(), "a failed resolve reports why");
+
+    {
+        BsaArchive archive;
+        expectTrue(archive.open(dataDir / "Test.bsa"), "bounded extraction fixture opens");
+        const BsaFileEntry* entry = nullptr;
+        // Use the indexed compressed entry rather than assuming a fixture path.
+        for (const auto& file : archive.files()) if (file.compressed) entry = &file;
+        std::vector<std::uint8_t> bytes{1, 2, 3};
+        expectTrue(entry && !archive.extract(*entry, bytes, error, {8, 8192}) && bytes.empty(),
+                   "compressed input cap rejects before allocation and clears previous output");
+        expectTrue(entry && !archive.extract(*entry, bytes, error, {8192, 16}) && bytes.empty(),
+                   "zlib declared output above cap is rejected before allocation");
+        expectTrue(entry && archive.extract(*entry, bytes, error, {8192, 4096}) &&
+                   std::string(bytes.begin(), bytes.end()) == compressedContent,
+                   "zlib output at the cap remains byte exact");
+        BsaExtractionMetrics metrics;
+        expectTrue(entry && archive.extract(*entry, bytes, error, {8192, 4096}, &metrics) &&
+                   metrics.readObserved && metrics.decodeObserved && metrics.codec == 1 &&
+                   metrics.requestedBytes == entry->sizeOnDisk &&
+                   metrics.completedBytes == metrics.requestedBytes && metrics.readCalls == 1 &&
+                   metrics.serviceMs >= metrics.readMs && metrics.serviceMs >= metrics.decodeMs,
+                   "compressed extraction accounts complete read bytes separately from decode");
+        expectTrue(entry && !archive.extract(*entry, bytes, error, {8, 4096}, &metrics) &&
+                   !metrics.readObserved && !metrics.decodeObserved && metrics.readCalls == 0,
+                   "pre-admission rejection leaves unobserved stages unavailable");
+    }
 
     // Concurrency: hammer one archive from every worker at once. If extract()
     // were not thread safe this is where it would corrupt bytes or crash --
@@ -7157,10 +7390,11 @@ void testOblivionPathInterpolatorSizing() {
         "truncated Oblivion path interpolator fails with its block type in the diagnostic");
 
     // FireOpenMediumSmoke and FireOpenLargeSmoke are 20.0.0.4 and carry a
-    // collision-query phantom followed by the policy-only SP collision-object
-    // variant. The older phantom has an extra u32 in bhkWorldObject.
-    std::vector<std::uint8_t> phantom(104u, 0u);
-    std::vector<std::uint8_t> spCollision(6u, 0u);
+    // collision-query phantom followed by an SP collision object. The target
+    // link belongs to the collision object: moving it into the phantom kept
+    // the combined byte count correct while corrupting both individual bounds.
+    std::vector<std::uint8_t> phantom(100u, 0u);
+    std::vector<std::uint8_t> spCollision(10u, 0u);
     const std::vector<std::uint8_t> phantomFile = makeFile(
         {"bhkSimpleShapePhantom", "bhkSPCollisionObject", "NiFloatData"},
         {phantom, spCollision, floatData}, 0x14000004u);
@@ -7169,7 +7403,7 @@ void testOblivionPathInterpolatorSizing() {
         parseNifBlockSummary(phantomFile, summary, error),
         ("Oblivion simple-shape phantom keeps following blocks aligned: " + error).c_str());
     expectTrue(
-        summary.blockSizes == std::vector<std::uint32_t>{104u, 6u, 4u} &&
+        summary.blockSizes == std::vector<std::uint32_t>{100u, 10u, 4u} &&
             summary.blockTypeNames.back() == "NiFloatData",
         "Oblivion phantom and SP collision object consume their exact layouts");
 
@@ -7380,6 +7614,41 @@ void testSparseTerrainLayerOverflow() {
             }
         }
     }
+    for (auto& layer : cell.land->textureLayers)
+        std::fill(std::begin(layer.opacity), std::end(layer.opacity), 0.4f);
+    CellSceneBuilder dense(assets, tables);
+    dense.addCellTerrain(cell);
+    odai::importer::ImportedScene denseScene;
+    dense.finish(denseScene);
+    expectTrue(dense.stats().droppedTerrainLayers == 0, "dense six-layer stack loses no paint");
+    const auto& denseMesh = denseScene.meshes.front();
+    const auto continuations = std::count_if(denseMesh.parts.begin(), denseMesh.parts.end(),
+        [](const auto& part) { return part.alphaBlend; });
+    expectTrue(continuations == 256, "each overflowing post square has one continuation pass");
+    std::vector<bool> denseSeen(denseScene.textures.size(), false);
+    for (const auto& vertex : denseMesh.vertices)
+        for (int layer = 0; layer < odai::importer::kImportedSceneMaxTerrainLayers; ++layer)
+            if (vertex.layerWeight[layer] > 0 && vertex.layerTextureIndex[layer] < denseSeen.size())
+                denseSeen[vertex.layerTextureIndex[layer]] = true;
+    expectTrue(std::count(denseSeen.begin(), denseSeen.end(), true) == 6,
+        "all six dense materials survive continuation packing");
+    expectTrue(std::any_of(denseScene.packedVertices.begin(), denseScene.packedVertices.end(),
+        [](const auto& vertex) {
+            return (vertex.flags & odai::importer::kImportedSceneMaterialFlagAlphaBlend) != 0;
+        }), "opaque DDS alpha does not demote LAND continuation coverage");
+    const auto cookedPath = root / "dense.scene";
+    expectTrue(odai::importer::saveImportedScene(denseScene, cookedPath),
+        "dense terrain continuation scene cooks without a layout change");
+    odai::importer::ImportedScene reloaded;
+    expectTrue(odai::importer::loadImportedSceneRuntime(cookedPath, reloaded),
+        "dense terrain continuation scene reloads");
+    expectTrue(std::count_if(reloaded.packedVertices.begin(), reloaded.packedVertices.end(),
+        [](const auto& vertex) {
+            return (vertex.flags & odai::importer::kImportedSceneMaterialFlagAlphaBlend) != 0;
+        }) == std::count_if(denseScene.packedVertices.begin(), denseScene.packedVertices.end(),
+        [](const auto& vertex) {
+            return (vertex.flags & odai::importer::kImportedSceneMaterialFlagAlphaBlend) != 0;
+        }), "cooked terrain preserves continuation coverage flags");
     std::filesystem::remove_all(root);
 }
 
@@ -7581,6 +7850,129 @@ void testOblivionSptImportIsBoundedAndDeterministic() {
                "SPT parser inventories tagged sections and splines");
     expectTrue(tree.barkTexturePath.find("anvilbark.dds") != std::string::npos,
                "SPT parser resolves its bark texture reference");
+    expectTrue(tree.barkTexturePath == "trees\\branches\\anvilbark.dds" &&
+                   tree.leafTexturePath == "trees\\leaves\\treeanvilleaves.dds",
+               "SPT and TREE paths select retail branch and leaf directories");
+    OblivionSptTree leafless;
+    expectTrue(parseOblivionSpt(bytes, "trees\\DeadBush.spt", "trees\\",
+                   1u, 100.f, 150.f, wind, leafless, error) && leafless.leafTexturePath.empty(),
+               "leafless TREE directory is not treated as a texture file");
+    NifModel leaflessModel;
+    expectTrue(buildOblivionSptModel(leafless, leaflessModel, error) &&
+                   leaflessModel.shapes.size() == 3u,
+               "leafless tree emits wood and billboards without an unresolved leaf material");
+    auto exporterBytes = bytes;
+    const std::string exporterMagic = "__IdvSpt_02_";
+    exporterBytes.assign(exporterMagic.begin(), exporterMagic.end());
+    appendNulTerminated(exporterBytes, "c:\\hope\\idv\\forsythia\\shrubboxwoodbark.dds");
+    OblivionSptTree exporterTree;
+    expectTrue(parseOblivionSpt(exporterBytes, "trees\\Forsythia.spt", "trees\\leaf.dds",
+                   1u, 100.f, 150.f, wind, exporterTree, error) &&
+                   exporterTree.barkTexturePath == "trees\\branches\\shrubboxwoodbark.dds",
+               "SPT authoring drive path resolves by branch filename within Data");
+
+    std::vector<std::uint8_t> tgaBytes(exporterMagic.begin(), exporterMagic.end());
+    appendNulTerminated(tgaBytes, "C:\\Author\\Trees\\SyntheticBark_n.TGA");
+    appendNulTerminated(tgaBytes, "C:\\Author\\Trees\\SyntheticBark.TGA");
+    OblivionSptTree tgaTree;
+    expectTrue(parseOblivionSpt(tgaBytes, "trees/synthetic.spt", "SyntheticLeaves.dds",
+                   1u, 240.f, 420.f, wind, tgaTree, error) &&
+                   tgaTree.barkTexturePath == "trees\\branches\\syntheticbark.dds",
+               "SPT authoring TGA maps to shipped DDS and prefers albedo over normal");
+    NifModel tgaModel;
+    expectTrue(buildOblivionSptModel(tgaTree, tgaModel, error) &&
+                   tgaModel.shapes.size() == 4 &&
+                   tgaModel.shapes[0].sourceBlockType == "SPTBranchGeometry" &&
+                   !tgaModel.shapes[0].triangleIndices.empty(),
+               "TGA bark reference retains the opaque trunk alongside the leaves");
+
+    {
+        using namespace odai::importer;
+        const auto root = std::filesystem::temp_directory_path() / "odai-spt-material-contract";
+        std::filesystem::remove_all(root);
+        tes3_texture_fixture::write(root / "trees/synthetic.spt", tgaBytes);
+        for (const auto path : {"textures/trees/branches/syntheticbark.dds",
+                                "textures/trees/leaves/syntheticleaves.dds",
+                                "textures/trees/billboards/synthetic.dds"})
+            tes3_texture_fixture::write(root / path, tes3_texture_fixture::bc1Dds(4));
+        FalloutAssetSource assets;
+        expectTrue(assets.open(root), "synthetic tree assets open");
+        FalloutWorldTables tables;
+        tables.staticModelPaths.emplace(1, "trees/synthetic.spt");
+        FalloutStaticRecord record;
+        record.formId = 1;
+        record.treeLeafTexturePath = "SyntheticLeaves.dds";
+        record.treeBillboardWidth = 240;
+        record.treeBillboardHeight = 420;
+        tables.treesByFormId.emplace(1, record);
+        FalloutCellRecord cell;
+        FalloutPlacedReference ref;
+        ref.formId = 2; ref.baseFormId = 1; ref.scale = 1;
+        cell.references.push_back(ref);
+        CellSceneBuilder builder(assets, tables);
+        builder.addCellStatics(cell);
+        ImportedScene scene;
+        builder.finish(scene);
+        buildImportedScenePackedRenderData(scene);
+        bool sawBillboard = false, sawWood = false;
+        for (const auto& vertex : scene.packedVertices) {
+            sawBillboard |= (vertex.flags & kImportedSceneMaterialFlagTreeLod) != 0;
+            sawWood |= (vertex.flags & kImportedSceneMaterialFlagAlphaTest) == 0;
+        }
+        expectTrue(sawBillboard && sawWood,
+                   "SPT assembly preserves opaque wood and billboard lighting marker");
+        tables.oblivionTreeBillboardPreview = true;
+        std::filesystem::remove(root / "trees/synthetic.spt"); // no procedural decode is implied
+        cell.references[0].scale = 2;
+        cell.references[0].position[0] = 10;
+        CellSceneBuilder preview(assets, tables);
+        preview.addCellStatics(cell);
+        ImportedScene previewScene;
+        preview.finish(previewScene);
+        buildImportedScenePackedRenderData(previewScene);
+        expectTrue(previewScene.instances.size() == 1 && !previewScene.packedVertices.empty(),
+                   "explicit billboard preview renders without pretending to decode SPT");
+        expectTrue(previewScene.instances[0].sourceId == scene.instances[0].sourceId &&
+                   previewScene.instances[0].sourceReferenceFormId == 2,
+                   "billboard preview retains placed reference provenance");
+        ImportedSceneInstance expected;
+        writeBethesdaPlacementTransform(expected, cell.references[0], false);
+        for (unsigned i=0;i<12;++i) expectNear(previewScene.instances[0].transform[i], expected.transform[i], 1e-6f,
+                   "billboard preview preserves authored placement and scale");
+        for (const auto& v : previewScene.packedVertices)
+            expectTrue((v.flags & kImportedSceneMaterialFlagTreeLod) != 0 &&
+                       (v.flags & kImportedSceneMaterialFlagAlphaTest) != 0,
+                       "all preview geometry uses billboard cutout material");
+        std::filesystem::remove(root / "textures/trees/billboards/synthetic.dds");
+        CellSceneBuilder missingTexture(assets, tables);
+        missingTexture.addCellStatics(cell);
+        ImportedScene rejected;
+        missingTexture.finish(rejected);
+        expectTrue(rejected.instances.empty() && !missingTexture.stats().textureFailures.empty(),
+                   "missing preview texture is diagnosed and never replaced with untextured geometry");
+        std::filesystem::remove_all(root);
+    }
+
+    NifModel billboard;
+    expectTrue(buildOblivionTreeBillboard("trees/Test.spt",240,420,billboard,error), "billboard metadata builds");
+    expectTrue(billboard.shapes.size()==1 && billboard.shapes[0].triangleIndices.size()==12 &&
+               billboard.shapes[0].vegetationLod==0 && billboard.collisionTriangles.empty(), "bounded preview geometry without collision");
+    for (auto w:billboard.shapes[0].windWeights) expectTrue(w==0, "preview does not invent animated wind");
+    for(std::size_t i=2;i<billboard.shapes[0].positions.size();i+=3)
+        expectTrue(billboard.shapes[0].positions[i]==0 || billboard.shapes[0].positions[i]==420,
+                   "billboard starts at reference origin and retains BNAM height");
+    expectTrue(!buildOblivionTreeBillboard("tree.spt",0,420,billboard,error), "missing dimensions rejected");
+    expectTrue(!buildOblivionTreeBillboard("tree.spt",240,std::numeric_limits<float>::infinity(),billboard,error), "nonfinite dimensions rejected");
+    expectTrue(!buildOblivionTreeBillboard("tree.nif",240,420,billboard,error), "non-SPT preview rejected");
+
+    auto missingBark = tree;
+    missingBark.barkTexturePath.clear();
+    NifModel completeFallback;
+    expectTrue(buildOblivionSptModel(missingBark, completeFallback, error) &&
+                   completeFallback.shapes.size() == 3u &&
+                   completeFallback.shapes[0].vegetationLod == 1u &&
+                   completeFallback.shapes[0].diffuseTexturePath == tree.billboardTexturePath,
+               "missing bark retains a complete near silhouette instead of floating leaves");
 
     NifModel first;
     NifModel second;
@@ -7598,6 +7990,9 @@ void testOblivionSptImportIsBoundedAndDeterministic() {
                    first.shapes[2].vegetationLod == 2u &&
                    first.shapes[3].vegetationLod == 3u,
                "SPT parts carry the three renderer LOD tags");
+    expectTrue(!first.shapes[0].alphaTest && !first.shapes[0].alphaBlend &&
+                   first.shapes[0].alphaSemantic == NifAlphaSemantic::Opaque,
+               "wood stays opaque independently of leaf cutout alpha");
     expectTrue(first.shapes[1].alphaTest && first.shapes[1].twoSided &&
                    first.shapes[3].alphaTest && first.shapes[3].twoSided &&
                    first.shapes[2].diffuseTexturePath == tree.billboardTexturePath,
@@ -7605,6 +8000,27 @@ void testOblivionSptImportIsBoundedAndDeterministic() {
     expectTrue(first.shapes[1].windWeights.size() ==
                    first.shapes[1].positions.size() / 3u,
                "retail billboard vertices carry wind weights");
+
+    // Leaf and billboard normals must agree with their triangle winding,
+    // including tilted cards; otherwise two-sided lighting flips the wrong side.
+    for (std::size_t shapeIndex = 1; shapeIndex < first.shapes.size(); ++shapeIndex) {
+        const auto& shape = first.shapes[shapeIndex];
+        for (std::size_t t = 0; t < shape.triangleIndices.size(); t += 3) {
+            const auto a = shape.triangleIndices[t] * 3u;
+            const auto b = shape.triangleIndices[t + 1] * 3u;
+            const auto c = shape.triangleIndices[t + 2] * 3u;
+            float ab[3], ac[3];
+            for (int axis = 0; axis < 3; ++axis) {
+                ab[axis] = shape.positions[b + axis] - shape.positions[a + axis];
+                ac[axis] = shape.positions[c + axis] - shape.positions[a + axis];
+            }
+            const float dot =
+                (ab[1]*ac[2] - ab[2]*ac[1]) * shape.normals[a] +
+                (ab[2]*ac[0] - ab[0]*ac[2]) * shape.normals[a+1] +
+                (ab[0]*ac[1] - ab[1]*ac[0]) * shape.normals[a+2];
+            expectTrue(dot > 0, "vegetation card normals agree with emitted winding");
+        }
+    }
 
     bytes[8] = 'X';
     expectTrue(!parseOblivionSpt(
@@ -8109,11 +8525,56 @@ void testTes3TextureResolutionAndMapping() {
     expectTrue(shared.stats().textureFailures.empty() && scene.textures.size()==2 &&
         scene.textures[0].clampMode!=scene.textures[1].clampMode && scene.instances.size()==2,
         "shared image retains separate clamped/repeated materials across transformed instances");
+    const auto originalCollisionCount = scene.collisionTriangles.size();
+    CellSceneBuilder openGate(assets,tables,&cache);
+    openGate.setExcludedModelShapes({{"plane.nif", {mesh.shapes.at(0).name}}});
+    openGate.addCellStatics(cell); openGate.finish(scene);
+    expectTrue(scene.instances.size()==1 && scene.instances[0].sourceReferenceFormId==4,
+        "explicit gate shape exclusion preserves other model and reference identity");
+    expectTrue(scene.collisionTriangles.size()<originalCollisionCount,
+        "excluded baked gate surface also leaves generated collision");
     CellSceneBuilder limited(assets,tables); limited.setTextureBudget(0); limited.addCellStatics(cell); limited.finish(scene);
     expectTrue(limited.stats().textureBudgetExceeded && !limited.stats().textureFailures.empty(),
         "scene texture slot budget reports required material failures");
+    fixture::write(data/"textures/_land_default.bmp",fixture::bmp());
+    assets.open(data); assets.addModDirectory(mod);
+    tables.morrowindLandTexturePaths.emplace(1,"quadrants.bmp");
+    tables.morrowindLandTexturePaths.emplace(2,"_land_default.bmp");
+    FalloutCellRecord landCell; landCell.gridX=-3; landCell.gridZ=-2; landCell.hasGridCoords=true;
+    landCell.land=std::make_unique<FalloutLandRecord>();
+    auto& land=*landCell.land; land.gridSize=65; land.hasHeights=true;
+    land.heights.resize(65*65); land.morrowindTextureGrid.resize(256);
+    land.hasColors=true; land.colors.resize(65*65*3,.75f);
+    for(int y=0;y<65;++y) for(int x=0;x<65;++x) land.heights[y*65+x]=float(x+y);
+    for(int block=0;block<256;++block) land.morrowindTextureGrid[block]=1+(block%2);
+    const auto originalHeights=land.heights;
+    CellSceneBuilder nearTerrain(assets,tables), farTerrain(assets,tables);
+    nearTerrain.addCellTerrain(landCell); farTerrain.addCellTerrain(landCell,2);
+    ImportedScene nearScene,farScene; nearTerrain.finish(nearScene); farTerrain.finish(farScene);
+    expectTrue(nearTerrain.stats().textureFailures.empty() && farTerrain.stats().textureFailures.empty(),
+        "textured near/distant LAND resolves through ordinary provider palette");
+    const auto& nearMesh=nearScene.meshes.at(0); const auto& farMesh=farScene.meshes.at(0);
+    expectTrue(nearMesh.indices.size()==8192*3 && farMesh.indices.size()==4224*3,
+        "material-preserving stride two halves terrain triangles and retains perimeter posts");
+    expectTrue(farMesh.vertices.size()==5248 && nearMesh.vertices.size()==9216,
+        "distant material patches omit unused vertices");
+    expectTrue(nearMesh.parts.size()==farMesh.parts.size() && farScene.collisionTriangles.empty() &&
+        land.heights==originalHeights,"distant geometry keeps draw groups and source collision heights");
+    std::vector<bool> referenced(farMesh.vertices.size());
+    for(auto index:farMesh.indices) referenced.at(index)=true;
+    expectTrue(std::all_of(referenced.begin(),referenced.end(),[](bool used){return used;}),
+        "distant terrain emits no unused material vertices");
+    for(const auto& v:farMesh.vertices) {
+        const auto match=std::find_if(nearMesh.vertices.begin(),nearMesh.vertices.end(),[&](const auto& n){
+            return std::equal(v.position,v.position+3,n.position) && std::equal(v.uv,v.uv+2,n.uv) &&
+                std::equal(v.layerTextureIndex,v.layerTextureIndex+4,n.layerTextureIndex) &&
+                std::equal(v.layerWeight,v.layerWeight+4,n.layerWeight) && std::equal(v.color,v.color+3,n.color);
+        });
+        expectTrue(match!=nearMesh.vertices.end(),"distant posts retain near texture identities, weights, UVs and colors");
+    }
     std::filesystem::remove(mod/"Textures/Quadrants.TGA"); std::filesystem::remove(data/"textures/quadrants.bmp");
     std::filesystem::remove(data/"textures/quadrants.dds");
+    std::filesystem::remove(data/"textures/_land_default.bmp");
     expectTrue(assets.open(data),"missing texture fixture reopens");
     CellSceneBuilder broken(assets,tables); broken.addCellStatics(cell); broken.finish(scene);
     expectTrue(!broken.stats().textureFailures.empty(),"missing object texture is recorded even when fallback could rescue it");
@@ -8129,6 +8590,90 @@ void testTes3TextureResolutionAndMapping() {
 }
 
 int main() {
+    {
+        using namespace odai::importer::bethesda;
+        NifShape wall;
+        wall.positions={-2,0,-2, 2,0,-2, 2,0,2, -2,0,2};
+        wall.normals={0,-1,0, 0,-1,0, 0,-1,0, 0,-1,0};
+        wall.uvs={0,0, 1,0, 1,1, 0,1};
+        wall.colors={0,0,0,1, 1,0,0,1, 1,0,0,1, 0,0,0,1};
+        wall.triangleIndices={0,1,2, 0,2,3};
+        wall.diffuseTexturePath="wall.dds";
+        cutModelAperture(wall, {-1,-1,-1,1,1,1});
+        double area=0;
+        for(std::size_t i=0;i<wall.triangleIndices.size();i+=3) {
+            const auto a=wall.triangleIndices[i]*3, b=wall.triangleIndices[i+1]*3, c=wall.triangleIndices[i+2]*3;
+            const double signedArea=(wall.positions[b]-wall.positions[a])*(wall.positions[c+2]-wall.positions[a+2])
+                -(wall.positions[b+2]-wall.positions[a+2])*(wall.positions[c]-wall.positions[a]);
+            assert(signedArea>0); area+=signedArea*.5;
+        }
+        assert(std::abs(area-12)<1e-5);
+        for(std::size_t v=0;v<wall.positions.size()/3;++v) {
+            assert(std::abs(wall.uvs[v*2]-(wall.positions[v*3]+2)/4)<1e-5);
+            assert(std::abs(wall.uvs[v*2+1]-(wall.positions[v*3+2]+2)/4)<1e-5);
+            assert(wall.normals[v*3+1]==-1 && wall.colors[v*4+3]==1);
+        }
+        assert(wall.diffuseTexturePath=="wall.dds");
+        const auto before=wall.triangleIndices.size();
+        cutModelAperture(wall, {10,10,10,11,11,11});
+        assert(wall.triangleIndices.size()==before);
+        bool rejected=false;
+        try { cutModelAperture(wall, {1,0,0,-1,1,1}); }
+        catch(const std::invalid_argument&) { rejected=true; }
+        assert(rejected);
+    }
+    {
+        using namespace odai::importer::bethesda;
+        FalloutPlacedReference a, b;
+        a.formId = 1; a.baseFormId = 10;
+        b = a; b.formId = 2;
+        assert(sameWorldspacePlacement(a, b));
+        b.position[0] = 1;
+        assert(!sameWorldspacePlacement(a, b));
+        b = a; b.scale = 2;
+        assert(!sameWorldspacePlacement(a, b));
+        b = a; b.position[0] = std::numeric_limits<float>::quiet_NaN();
+        assert(!sameWorldspacePlacement(a, b));
+        b = a; b.baseFormId = 11;
+        assert(!sameWorldspacePlacement(a, b));
+        FalloutCellRecord parent, child;
+        parent.formId = 100; parent.worldspaceFormId = 60;
+        parent.references.push_back(a);
+        child.references.push_back(b);
+        child.land = std::make_unique<FalloutLandRecord>();
+        child.land->heights.resize(65 * 65);
+        child.land->heights[0] = 42;
+        parent.land = std::make_unique<FalloutLandRecord>();
+        parent.land->heights.resize(65 * 65);
+        parent.land->heights[0] = 2;
+        filterComposedWorldspaceReferences(parent, {1});
+        assert(parent.references.empty());
+        appendComposedWorldspaceCell(parent, std::move(child));
+        assert(parent.formId == 100 && parent.worldspaceFormId == 60);
+        assert(parent.references.size() == 1 && parent.references[0].baseFormId == 11);
+        assert(parent.land->heights[0] == 42);
+        assert(parent.references[0].formId == b.formId);
+        FalloutCellIndexEntry city, exterior, interior;
+        city.worldspaceFormId = 61;
+        exterior.worldspaceFormId = 60;
+        interior.isInterior = true;
+        a.hasTeleport = true;
+        assert(isComposedCityGate(a, city, exterior, 60));
+        assert(!isComposedCityGate(a, city, interior, 60));
+        assert(!isComposedCityGate(a, exterior, exterior, 60));
+        interior.worldspaceFormId = 60; // Interior flag is authoritative.
+        assert(!isComposedCityGate(a, city, interior, 60));
+        a.hasTeleport = false;
+        assert(!isComposedCityGate(a, city, exterior, 60));
+        FalloutCellRecord dryChild;
+        parent.hasWater = true; parent.waterHeight = 12; parent.waterFormId = 90;
+        appendComposedWorldspaceCell(parent, std::move(dryChild));
+        assert(parent.hasWater && parent.waterHeight == 12 && parent.waterFormId == 90);
+        FalloutCellRecord wetChild;
+        wetChild.hasWater = true; wetChild.waterHeight = 20; wetChild.waterFormId = 91;
+        appendComposedWorldspaceCell(parent, std::move(wetChild));
+        assert(parent.hasWater && parent.waterHeight == 20 && parent.waterFormId == 91);
+    }
     testTes3TextureResolutionAndMapping();
     testTextureSetSlotsAndOverrides();
     testSkyrimGrassPipeline();
@@ -8140,12 +8685,15 @@ int main() {
     testOblivionLandTextureIconPath();
     testCellWaterPatch();
     testLz4FrameDecoding();
+    testBsaEmptyCompressedOutput();
+    testBsaLz4ExtractionLimits();
     testEsmReaderWalksMorrowindHeaders();
     testEsmReaderToleratesCorruptChecksum();
     testEsmReaderSkipsRecordsByHeader();
     testFalloutRecordExtraction();
     testWorldspaceEntranceUsesPairedDoorArrival();
     testAuthoredWaterRecords();
+    testOblivionWaterRecords();
     testWorldspaceLodAncestryIsOrderedAndCycleSafe();
     testPersistentExteriorDummyGrid();
     testInitialEnableParentState();

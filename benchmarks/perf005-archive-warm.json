@@ -1,0 +1,128 @@
+{
+  "schema": 1,
+  "status": "diagnostic_only_reference_acceptance_incomplete",
+  "date": "2026-10-07",
+  "hardware": {
+    "cpu": "Intel Core Ultra 7 258V",
+    "storage": "Samsung MZAL81T0HFLB-00BL2 NVMe",
+    "filesystem": "Btrfs compress=zstd:1 over LUKS",
+    "power": "balanced / balance_performance"
+  },
+  "workload": {
+    "requests_per_run": 2000,
+    "worker_counts": [
+      1,
+      4
+    ],
+    "process_warmup_runs": 1,
+    "measured_runs": 3,
+    "interleaved_pairs": 3,
+    "selection": "nonempty NIF/DDS entries under 8 MiB; request * 7919 modulo filtered entry count",
+    "cache": "full archive SHA256 read plus mincore residency observation before every process; warm OS page cache only"
+  },
+  "limits": {
+    "bsa_input_ceiling_bytes": 268435456,
+    "bsa_output_ceiling_bytes": 268435456,
+    "trace_record_capacity": 65536,
+    "scratch_experiment_bytes_per_worker": 1048576,
+    "scratch_reuse_enabled_by_default": false
+  },
+  "caveats": [
+    "These are extraction-service diagnostics, not cold NVMe or end-to-end preparation gates.",
+    "Standalone archive controls use O2; runtime traversals use RelWithDebInfo.",
+    "No aggregate read, byte, handle, cache or prepared-result admission gate is certified."
+  ],
+  "results": [
+    {
+      "workload": "morrowind",
+      "workers": 1,
+      "control_median_ms": 11.3207,
+      "current_median_ms": 12.3309,
+      "reduction_percent": -8.923476463469559,
+      "pair_reductions": [
+        37.586936612517455,
+        -18.031570485924007,
+        36.42292938459
+      ]
+    },
+    {
+      "workload": "morrowind",
+      "workers": 4,
+      "control_median_ms": 4.89423,
+      "current_median_ms": 3.89921,
+      "reduction_percent": 20.330470778855926,
+      "pair_reductions": [
+        43.62956629448447,
+        15.588969051311452,
+        32.75728567215811
+      ]
+    },
+    {
+      "workload": "skyrim",
+      "workers": 1,
+      "control_median_ms": 387.68,
+      "current_median_ms": 263.493,
+      "reduction_percent": 32.03337804374742,
+      "pair_reductions": [
+        26.685076278726594,
+        33.08131280936429,
+        32.498968221213374
+      ]
+    },
+    {
+      "workload": "skyrim",
+      "workers": 4,
+      "control_median_ms": 91.5687,
+      "current_median_ms": 62.6773,
+      "reduction_percent": 31.551610976239697,
+      "pair_reductions": [
+        32.415916441726054,
+        31.273022331866674,
+        30.73420703937866
+      ]
+    },
+    {
+      "workload": "oblivion",
+      "workers": 1,
+      "control_median_ms": 836.629,
+      "current_median_ms": 829.065,
+      "reduction_percent": 0.9041044477301141,
+      "pair_reductions": [
+        0.6471145429910785,
+        3.263690206712422,
+        0.72816027175725
+      ]
+    },
+    {
+      "workload": "oblivion",
+      "workers": 4,
+      "control_median_ms": 211.545,
+      "current_median_ms": 211.772,
+      "reduction_percent": -0.1073057741851624,
+      "pair_reductions": [
+        -0.4192961308468579,
+        -0.2134193951381924,
+        0.6962239975881857
+      ]
+    }
+  ],
+  "inputs": [
+    {
+      "workload": "morrowind",
+      "archive_sha256": "3dcd5e6bfa08245521a53374bf733ee5c920df49103898a15aa31144ad64cf48"
+    },
+    {
+      "workload": "skyrim",
+      "archive_sha256": "3bcb3e42edb00aa63a06af43a6a5a092029632e9a3fdd2c90fced0cc07db5c7d"
+    },
+    {
+      "workload": "oblivion",
+      "archive_sha256": "d05bb62f933856105536beb06c26bcdf5fa37f685152a39ece587e7f26b4e99b"
+    }
+  ],
+  "raw_evidence": "/tmp/perf005-positional-{morrowind,skyrim,oblivion}/summary.json",
+  "control_sources": {
+    "perf003-bsa-before.cc": "573f2e780f3b0b1f82c8240f998f826ce53ef2c9354d93bb2d38b665587a4a98",
+    "perf003-lz4-before.cc": "44360b356d535786f6222019e7a6cb3af493bbe41e77530455c511cce16bd71f"
+  }
+}

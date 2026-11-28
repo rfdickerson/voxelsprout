@@ -1,3 +1,4 @@
+#include "../taa_depth_policy.h"
 // Temporal upscaler: reconstructs a target-resolution image from a jittered
 // low-resolution render plus an accumulated history.
 //
@@ -166,7 +167,8 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     // much evidence has landed here, and a cheap approximation is right because
     // it only selects a filter width.
     const float priorAccum = historyColorTexture.SampleLevel(uv, 0.0).a;
-    const float kernelSharpness = saturate(priorAccum / 4.0);
+    bool reactive = taaIsReactive(currentColorTexture.SampleLevel(uv, 0.0).a);
+    const float kernelSharpness = reactive ? 0.0 : saturate(priorAccum / 4.0);
 
     [unroll]
     for (int offsetY = 0; offsetY <= 2; ++offsetY)
@@ -176,7 +178,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             const int2 texel = baseTexel + int2(offsetX, offsetY);
             const float2 tapUv = (float2(texel) + 0.5) / inputExtent;
-            const float3 tap = currentColorTexture.SampleLevel(saturate(tapUv), 0.0).rgb;
+            const float4 tapSample = currentColorTexture.SampleLevel(saturate(tapUv), 0.0);
+            reactive = reactive || taaIsReactive(tapSample.a);
+            const float3 tap = tapSample.rgb;
 
             // Un-jitter the tap's position: the jitter moved the CAMERA, so the
             // scene point this texel saw is offset the other way.
@@ -224,7 +228,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     // Sky takes no history, matching taa.comp.slang: depth is cleared to 0
     // there and reprojecting it needs a rotation-only path this pass does not
     // carry.
-    if (historyWeight > 0.0 && viewDepth > 0.0001)
+    if (!reactive && historyWeight > 0.0 && viewDepth > 0.0001)
     {
         // WHERE THIS PIXEL WAS LAST FRAME.
         //
@@ -266,6 +270,14 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             // .a carries ACCUMULATED SAMPLE WEIGHT, not opacity. See the blend
             // below for why a running weighted average needs it.
             float historyAccum = max(historySample.a, 0.0);
+            // Reject a bilinear footprint touching previously reactive water.
+            const int2 historyBase = int2(floor(previousUv * outputExtent - 0.5));
+            [unroll] for (int y = 0; y < 2; ++y) {
+                [unroll] for (int x = 0; x < 2; ++x) {
+                    const int2 hp = clamp(historyBase + int2(x, y), int2(0), int2(outputExtent) - 1);
+                    if (historyColorTexture.Load(int3(hp, 0)).a <= 0.0) historyAccum = 0.0;
+                }
+            }
 
             // VARIANCE CLIPPING in YCoCg (Salvi 2016), as taa.comp.slang does
             // and for the reasons it gives: a min/max box in RGB is the loosest
@@ -357,5 +369,5 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         }
     }
 
-    outputTexture[dispatchThreadId.xy] = float4(result, resultAccum);
+    outputTexture[dispatchThreadId.xy] = float4(result, reactive ? 0.0 : resultAccum);
 }

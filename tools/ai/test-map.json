@@ -1,13 +1,13 @@
 {
-  "build": "build-linux",
-  "cmake_sha256": "906aaa42b51910e6b4ab7f21d9532ae1dde65961b0a7fdfa96ea9753cee5ecf1",
-  "configuration": "Debug",
+  "build": "build-linux-relwithdebinfo",
+  "cmake_sha256": "cd8ea360276af6dfb5721ca2c1598a8efe4ba9642b38f17f2968c8ba34f93696",
+  "configuration": "RelWithDebInfo",
   "schema_version": 1,
   "scope": "Configured targets only; include closure is textual, test association is not coverage.",
   "tests": [
     {
       "command": [
-        "<repo>/build-linux/odai_headless",
+        "<repo>/build-linux-relwithdebinfo/odai_headless",
         "<repo>/tests/fixtures/harness/one_actor.json"
       ],
       "direct_test_includes": [],
@@ -15,7 +15,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -70,7 +70,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_headless",
+        "<repo>/build-linux-relwithdebinfo/odai_headless",
         "<repo>/tests/fixtures/harness/morrowind_terrain_physics.json"
       ],
       "direct_test_includes": [],
@@ -78,7 +78,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -133,7 +133,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_headless",
+        "<repo>/build-linux-relwithdebinfo/odai_headless",
         "<repo>/tests/fixtures/harness/static_world_physics.json"
       ],
       "direct_test_includes": [],
@@ -141,7 +141,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -196,7 +196,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_headless",
+        "<repo>/build-linux-relwithdebinfo/odai_headless",
         "<repo>/tests/fixtures/harness/player_inventory.json"
       ],
       "direct_test_includes": [],
@@ -204,7 +204,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -259,7 +259,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_headless_ui",
+        "<repo>/build-linux-relwithdebinfo/odai_headless_ui",
         "<repo>/tests/fixtures/harness/player_inventory_ui.json"
       ],
       "direct_test_includes": [],
@@ -267,7 +267,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -327,7 +327,7 @@
     },
     {
       "command": [
-        "/usr/bin/python3.14",
+        "/usr/bin/python3.15",
         "<repo>/tests/tes3_release_audit_tests.py"
       ],
       "direct_test_includes": [],
@@ -335,7 +335,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -345,9 +345,9 @@
     },
     {
       "command": [
-        "/usr/bin/python3.14",
+        "/usr/bin/python3.15",
         "<repo>/tests/headless_ui_tests.py",
-        "<repo>/build-linux/odai_headless_ui",
+        "<repo>/build-linux-relwithdebinfo/odai_headless_ui",
         "<repo>/tests/fixtures/harness/player_inventory_ui.json"
       ],
       "direct_test_includes": [],
@@ -355,7 +355,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -416,9 +416,9 @@
     },
     {
       "command": [
-        "/usr/bin/python3.14",
+        "/usr/bin/python3.15",
         "<repo>/tests/headless_runner_replay_tests.py",
-        "<repo>/build-linux/odai_headless",
+        "<repo>/build-linux-relwithdebinfo/odai_headless",
         "<repo>/tests/fixtures/harness/one_actor.json"
       ],
       "direct_test_includes": [],
@@ -426,7 +426,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -482,9 +482,9 @@
     },
     {
       "command": [
-        "/usr/bin/python3.14",
+        "/usr/bin/python3.15",
         "<repo>/tests/headless_snapshot_tests.py",
-        "<repo>/build-linux/odai_headless",
+        "<repo>/build-linux-relwithdebinfo/odai_headless",
         "<repo>/tests/fixtures/harness/one_actor.json",
         "<repo>/tests/fixtures/harness/player_inventory.json"
       ],
@@ -493,7 +493,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -550,9 +550,9 @@
     },
     {
       "command": [
-        "/usr/bin/python3.14",
+        "/usr/bin/python3.15",
         "<repo>/tests/harness_capability_tests.py",
-        "<repo>/build-linux/odai_headless",
+        "<repo>/build-linux-relwithdebinfo/odai_headless",
         "<repo>/tests/fixtures/harness/one_actor.json",
         "<repo>/scripts/visual_regression.py"
       ],
@@ -561,7 +561,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -618,18 +618,19 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_imported_scene_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_imported_scene_tests"
       ],
       "direct_test_includes": [
         "src/import/dds.h",
         "src/import/imported_scene.h",
-        "src/import/imported_scene_query.h"
+        "src/import/imported_scene_query.h",
+        "src/import/imported_texture_key.h"
       ],
       "name": "odai_imported_scene_tests",
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -639,6 +640,7 @@
         "src/import/imported_material.h",
         "src/import/imported_scene.h",
         "src/import/imported_scene_query.h",
+        "src/import/imported_texture_key.h",
         "src/import/material_animation.h",
         "src/math/geometry.h",
         "src/math/math.h",
@@ -650,7 +652,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_character_coverage_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_character_coverage_tests"
       ],
       "direct_test_includes": [
         "src/import/bethesda/character_asset_manifest.h",
@@ -660,7 +662,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -698,7 +700,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_asset_coverage_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_asset_coverage_tests"
       ],
       "direct_test_includes": [
         "src/import/bethesda/asset_source.h",
@@ -709,7 +711,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -729,7 +731,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_tri_morph_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_tri_morph_tests"
       ],
       "direct_test_includes": [
         "src/import/bethesda/asset_source.h",
@@ -740,7 +742,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -756,7 +758,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_nif_particle_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_nif_particle_tests"
       ],
       "direct_test_includes": [
         "src/import/bethesda/nif_particles.h"
@@ -765,7 +767,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -778,7 +780,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_image_space_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_image_space_tests"
       ],
       "direct_test_includes": [
         "src/import/bethesda/image_space_records.h"
@@ -787,7 +789,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -802,7 +804,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_material_animation_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_material_animation_tests"
       ],
       "direct_test_includes": [
         "src/import/bethesda/nif_effect_sequence.h",
@@ -813,7 +815,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -833,7 +835,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_bethesda_import_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_bethesda_import_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/bethesda_physics_world.h",
@@ -858,13 +860,14 @@
         "src/import/bethesda/skyrim_lod_handoff.h",
         "src/import/bethesda/skyrim_tree_lod.h",
         "src/import/bethesda/spt_scene.h",
-        "src/import/bethesda/weather_records.h"
+        "src/import/bethesda/weather_records.h",
+        "src/import/bethesda/worldspace_composition.h"
       ],
       "name": "odai_bethesda_import_tests",
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -899,6 +902,7 @@
         "src/import/bethesda/kf_animation.h",
         "src/import/bethesda/land_lod.h",
         "src/import/bethesda/lz4_frame.h",
+        "src/import/bethesda/model_aperture.h",
         "src/import/bethesda/morrowind_terrain.h",
         "src/import/bethesda/nif_particles.h",
         "src/import/bethesda/nif_scene.h",
@@ -907,6 +911,7 @@
         "src/import/bethesda/skyrim_tree_lod.h",
         "src/import/bethesda/spt_scene.h",
         "src/import/bethesda/weather_records.h",
+        "src/import/bethesda/worldspace_composition.h",
         "src/import/blend_mode.h",
         "src/import/imported_material.h",
         "src/import/imported_scene.h",
@@ -921,7 +926,34 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_skyrim_animation_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_morrowind_terrain_lod_tests"
+      ],
+      "direct_test_includes": [
+        "src/import/bethesda/morrowind_terrain_lod.h"
+      ],
+      "name": "odai_morrowind_terrain_lod_tests",
+      "properties": [
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "<repo>/build-linux-relwithdebinfo"
+        }
+      ],
+      "source_evidence": [
+        "src/import/bethesda/esm_reader.h",
+        "src/import/bethesda/fallout_records.h",
+        "src/import/bethesda/morrowind_terrain.h",
+        "src/import/bethesda/morrowind_terrain_lod.h",
+        "src/import/bethesda/plugin_load_order.h",
+        "src/math/math.h",
+        "tests/morrowind_terrain_lod_tests.cc"
+      ],
+      "targets": [
+        "odai_morrowind_terrain_lod_tests"
+      ]
+    },
+    {
+      "command": [
+        "<repo>/build-linux-relwithdebinfo/odai_skyrim_animation_tests"
       ],
       "direct_test_includes": [
         "src/anim/hkx_packfile.h",
@@ -938,7 +970,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -994,7 +1026,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_character_dynamics_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_character_dynamics_tests"
       ],
       "direct_test_includes": [
         "src/anim/character_dynamics.h"
@@ -1003,7 +1035,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1017,7 +1049,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_mod_check_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_mod_check_tests"
       ],
       "direct_test_includes": [
         "src/import/bethesda/mod_check.h",
@@ -1027,7 +1059,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1043,7 +1075,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_content_profile_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_content_profile_tests"
       ],
       "direct_test_includes": [
         "src/import/bethesda/asset_source.h",
@@ -1053,7 +1085,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1068,7 +1100,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_traversal_state_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_traversal_state_tests"
       ],
       "direct_test_includes": [
         "src/games/bethesda/traversal_state.h"
@@ -1077,7 +1109,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1090,7 +1122,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_pose_graph_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_pose_graph_tests"
       ],
       "direct_test_includes": [
         "src/anim/native_program.h",
@@ -1102,7 +1134,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1125,7 +1157,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_humanoid_rig_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_humanoid_rig_tests"
       ],
       "direct_test_includes": [
         "src/anim/animation_sampler.h",
@@ -1136,7 +1168,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1169,7 +1201,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_native_animation_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_native_animation_tests"
       ],
       "direct_test_includes": [
         "src/anim/native_program.h",
@@ -1181,7 +1213,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1209,7 +1241,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_animation_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_animation_tests"
       ],
       "direct_test_includes": [
         "src/anim/animation_clip.h",
@@ -1222,7 +1254,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1239,7 +1271,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_taa_depth_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_taa_depth_tests"
       ],
       "direct_test_includes": [
         "src/render/taa_depth_policy.h"
@@ -1248,7 +1280,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1261,7 +1293,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_dialogue_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_dialogue_tests"
       ],
       "direct_test_includes": [
         "src/dialogue/dialogue_context.h",
@@ -1274,7 +1306,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1291,7 +1323,7 @@
     },
     {
       "command": [
-        "/usr/bin/python3.14",
+        "/usr/bin/python3.15",
         "<repo>/tests/launcher_tests.py"
       ],
       "direct_test_includes": [],
@@ -1299,7 +1331,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1309,7 +1341,25 @@
     },
     {
       "command": [
-        "/usr/bin/python3.14",
+        "/usr/bin/python3.15",
+        "<repo>/tests/archive_io_bench_tests.py"
+      ],
+      "direct_test_includes": [],
+      "name": "odai_archive_io_bench_tests",
+      "properties": [
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "<repo>/build-linux-relwithdebinfo"
+        }
+      ],
+      "source_evidence": [
+        "tests/archive_io_bench_tests.py"
+      ],
+      "targets": []
+    },
+    {
+      "command": [
+        "/usr/bin/python3.15",
         "<repo>/tests/iridius_bench_tests.py"
       ],
       "direct_test_includes": [],
@@ -1317,7 +1367,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1327,12 +1377,12 @@
     },
     {
       "command": [
-        "/usr/bin/python3.14",
+        "/usr/bin/python3.15",
         "<repo>/scripts/render_skyrim_showcase.py",
         "--odai",
-        "<repo>/build-linux/odai",
+        "<repo>/build-linux-relwithdebinfo/odai",
         "--data",
-        "<repo>/build-linux/missing-skyrim-data",
+        "<repo>/build-linux-relwithdebinfo/missing-skyrim-data",
         "--dry-run"
       ],
       "direct_test_includes": [],
@@ -1340,7 +1390,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1398,17 +1448,22 @@
         "src/core/job_system.h",
         "src/core/lcg.h",
         "src/core/log.h",
+        "src/core/publication_budget.h",
         "src/core/resource_path.h",
         "src/core/ring_buffer.h",
         "src/core/win_timer_resolution.h",
         "src/dialogue/dialogue_context.h",
         "src/dialogue/dialogue_runtime.h",
         "src/dialogue/dialogue_types.h",
+        "src/engine/benchmark_preload.h",
+        "src/engine/frame_deadline.h",
         "src/engine/frame_timing_csv.h",
         "src/engine/game_app.cc",
         "src/engine/game_app.h",
         "src/engine/game_frame_stats.h",
         "src/engine/tick_timing.h",
+        "src/engine/x11_presentation_feedback.cc",
+        "src/engine/x11_presentation_feedback.h",
         "src/games/bethesda/audio_decode.cc",
         "src/games/bethesda/audio_decode.h",
         "src/games/bethesda/bethesda_actors.cc",
@@ -1441,6 +1496,7 @@
         "src/import/bethesda/kf_animation.h",
         "src/import/bethesda/land_lod.h",
         "src/import/bethesda/mod_check.h",
+        "src/import/bethesda/model_aperture.h",
         "src/import/bethesda/morrowind_terrain.h",
         "src/import/bethesda/nif_particles.h",
         "src/import/bethesda/nif_scene.h",
@@ -1452,13 +1508,21 @@
         "src/import/bethesda/strings_table.h",
         "src/import/bethesda/weather_records.h",
         "src/import/bethesda/world_map_cache.h",
+        "src/import/bethesda/worldspace_composition.h",
         "src/import/blend_mode.h",
         "src/import/cell_residency_planner.h",
         "src/import/dds.h",
         "src/import/imported_material.h",
         "src/import/imported_scene.h",
+        "src/import/imported_texture_key.h",
         "src/import/material_animation.h",
         "src/math/math.h",
+        "src/render/imported_gi.h",
+        "src/render/imported_gi_occupancy.h",
+        "src/render/imported_scene_preparation.h",
+        "src/render/imported_scene_upload.h",
+        "src/render/imported_vertex_stream.h",
+        "src/render/quality_presets.h",
         "src/render/renderer.h",
         "src/render/renderer_types.h",
         "src/render/upscale/upscale_policy.h",
@@ -1482,7 +1546,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_upscaler_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_upscaler_tests"
       ],
       "direct_test_includes": [
         "src/render/upscale/upscale_contract.h",
@@ -1492,7 +1556,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1524,7 +1588,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_cell_residency_planner_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_cell_residency_planner_tests"
       ],
       "direct_test_includes": [
         "src/import/cell_residency_planner.h"
@@ -1533,7 +1597,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1546,7 +1610,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_bindless_slot_table_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_bindless_slot_table_tests"
       ],
       "direct_test_includes": [
         "src/render/bindless_slot_table.h"
@@ -1555,7 +1619,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1568,7 +1632,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_gpu_arena_allocator_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_gpu_arena_allocator_tests"
       ],
       "direct_test_includes": [
         "src/render/gpu_arena_allocator.h"
@@ -1577,7 +1641,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1590,7 +1654,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_job_system_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_job_system_tests"
       ],
       "direct_test_includes": [
         "src/core/job_system.h"
@@ -1599,7 +1663,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1612,9 +1676,11 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_engine_stats_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_engine_stats_tests"
       ],
       "direct_test_includes": [
+        "src/engine/benchmark_preload.h",
+        "src/engine/frame_deadline.h",
         "src/engine/frame_timing_csv.h",
         "src/engine/game_frame_stats.h"
       ],
@@ -1622,15 +1688,36 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
+        "src/anim/animation_clip.h",
+        "src/anim/animation_sampler.h",
+        "src/anim/behavior_program.h",
+        "src/anim/gpu_pose.h",
+        "src/anim/hkx_packfile.h",
+        "src/anim/humanoid_rig.h",
+        "src/anim/native_program.h",
+        "src/anim/pose_graph.h",
+        "src/anim/pose_modifiers.h",
+        "src/anim/skeleton.h",
+        "src/anim/skyrim_animation.h",
         "src/core/frame_profiler.h",
+        "src/core/publication_budget.h",
         "src/core/ring_buffer.h",
+        "src/engine/benchmark_preload.h",
+        "src/engine/frame_deadline.h",
         "src/engine/frame_timing_csv.h",
         "src/engine/game_frame_stats.h",
         "src/engine/tick_timing.h",
+        "src/import/bethesda/nif_particles.h",
+        "src/import/blend_mode.h",
+        "src/import/imported_material.h",
+        "src/import/imported_scene.h",
+        "src/import/material_animation.h",
+        "src/math/math.h",
+        "src/render/renderer_types.h",
         "tests/engine_frame_stats_tests.cc"
       ],
       "targets": [
@@ -1639,13 +1726,14 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_core_types_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_core_types_tests"
       ],
       "direct_test_includes": [
         "src/core/frame_profiler.h",
         "src/core/grid3.h",
         "src/core/hash.h",
         "src/core/lcg.h",
+        "src/core/publication_budget.h",
         "src/core/ring_buffer.h",
         "src/math/geometry.h",
         "src/math/math.h"
@@ -1654,7 +1742,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1662,6 +1750,7 @@
         "src/core/grid3.h",
         "src/core/hash.h",
         "src/core/lcg.h",
+        "src/core/publication_budget.h",
         "src/core/ring_buffer.h",
         "src/math/geometry.h",
         "src/math/math.h",
@@ -1673,7 +1762,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_skyrim_inventory_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_skyrim_inventory_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/bethesda_session.h",
@@ -1683,7 +1772,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1736,7 +1825,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_skyrim_persistent_reference_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_skyrim_persistent_reference_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/skyrim_items.h",
@@ -1746,7 +1835,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1769,7 +1858,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_bethesda_runtime_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_bethesda_runtime_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/bethesda_session.h",
@@ -1791,7 +1880,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1840,6 +1929,7 @@
         "src/import/bethesda/esm_reader.h",
         "src/import/bethesda/fallout_records.h",
         "src/import/bethesda/kf_animation.h",
+        "src/import/bethesda/model_aperture.h",
         "src/import/bethesda/morrowind_terrain.h",
         "src/import/bethesda/nif_particles.h",
         "src/import/bethesda/nif_scene.h",
@@ -1858,7 +1948,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_tes3_content_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_tes3_content_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/gameplay_catalog.h",
@@ -1868,7 +1958,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1888,7 +1978,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_tes3_script_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_tes3_script_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/tes3_script.h"
@@ -1897,7 +1987,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1911,7 +2001,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_tes3_progression_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_tes3_progression_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/bethesda_session.h",
@@ -1923,7 +2013,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -1978,7 +2068,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_tes3_runtime_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_tes3_runtime_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/bethesda_session.h",
@@ -1989,7 +2079,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2042,7 +2132,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_navigation_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_navigation_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/navigation_world.h"
@@ -2051,7 +2141,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2077,7 +2167,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_tes3_navigation_simulation_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_tes3_navigation_simulation_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/navigation_simulation.h",
@@ -2088,7 +2178,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2124,7 +2214,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_papyrus_vm_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_papyrus_vm_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/papyrus_vm.h",
@@ -2134,7 +2224,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2152,7 +2242,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_route_checkpoint_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_route_checkpoint_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/route_checkpoint.h"
@@ -2161,7 +2251,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2214,7 +2304,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_save_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_save_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/bethesda_session.h",
@@ -2224,7 +2314,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2277,7 +2367,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_living_world_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_living_world_tests"
       ],
       "direct_test_includes": [
         "src/bethesda/bethesda_session.h",
@@ -2289,7 +2379,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2342,7 +2432,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_world_map_cache_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_world_map_cache_tests"
       ],
       "direct_test_includes": [
         "src/import/bethesda/world_map_cache.h"
@@ -2351,7 +2441,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2364,7 +2454,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_frame_graph_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_frame_graph_tests"
       ],
       "direct_test_includes": [
         "src/render/backend/vulkan/frame_graph_runtime.h",
@@ -2374,7 +2464,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2392,13 +2482,22 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_imported_render_policy_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_imported_render_policy_tests"
       ],
       "direct_test_includes": [
+        "src/core/publication_budget.h",
         "src/render/backend/vulkan/frame_math.h",
         "src/render/image_space_contrast.h",
         "src/render/imported_gi.h",
+        "src/render/imported_gi_occupancy.h",
+        "src/render/imported_scene_preparation.h",
+        "src/render/imported_scene_upload.h",
+        "src/render/present_completion_queue.h",
+        "src/render/present_feedback_controller.h",
+        "src/render/present_timing_budget.h",
+        "src/render/quality_presets.h",
         "src/render/renderer_types.h",
+        "src/render/swapchain_policy.h",
         "src/render/water_depth_policy.h",
         "src/render/weather_wind_policy.h"
       ],
@@ -2406,7 +2505,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2421,6 +2520,7 @@
         "src/anim/pose_modifiers.h",
         "src/anim/skeleton.h",
         "src/anim/skyrim_animation.h",
+        "src/core/publication_budget.h",
         "src/import/bethesda/nif_particles.h",
         "src/import/blend_mode.h",
         "src/import/imported_material.h",
@@ -2430,7 +2530,16 @@
         "src/render/backend/vulkan/frame_math.h",
         "src/render/image_space_contrast.h",
         "src/render/imported_gi.h",
+        "src/render/imported_gi_occupancy.h",
+        "src/render/imported_scene_preparation.h",
+        "src/render/imported_scene_upload.h",
+        "src/render/imported_vertex_stream.h",
+        "src/render/present_completion_queue.h",
+        "src/render/present_feedback_controller.h",
+        "src/render/present_timing_budget.h",
+        "src/render/quality_presets.h",
         "src/render/renderer_types.h",
+        "src/render/swapchain_policy.h",
         "src/render/water_depth_policy.h",
         "src/render/weather_wind_policy.h",
         "tests/imported_render_policy_tests.cc"
@@ -2441,7 +2550,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_pbr_material_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_pbr_material_tests"
       ],
       "direct_test_includes": [
         "src/import/imported_lighting_material.h",
@@ -2451,7 +2560,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2469,16 +2578,16 @@
     },
     {
       "command": [
-        "/usr/bin/python3.14",
+        "/usr/bin/python3.15",
         "<repo>/tests/tes3_texture_probe_tests.py",
-        "<repo>/build-linux/odai_bethesda_probe"
+        "<repo>/build-linux-relwithdebinfo/odai_bethesda_probe"
       ],
       "direct_test_includes": [],
       "name": "odai_tes3_texture_probe",
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2536,10 +2645,14 @@
         "src/import/bethesda/image_space_records.h",
         "src/import/bethesda/kf_animation.h",
         "src/import/bethesda/mod_check.h",
+        "src/import/bethesda/model_aperture.h",
+        "src/import/bethesda/morrowind_terrain.h",
+        "src/import/bethesda/morrowind_terrain_lod.h",
         "src/import/bethesda/nif_particles.h",
         "src/import/bethesda/nif_scene.h",
         "src/import/bethesda/plugin_load_order.h",
         "src/import/bethesda/skyrim_animation_assets.h",
+        "src/import/bethesda/spt_scene.h",
         "src/import/bethesda/strings_table.h",
         "src/import/bethesda/tri_morph.h",
         "src/import/bethesda/weather_records.h",
@@ -2557,6 +2670,8 @@
         "src/tools/bethesda_probe_main.cc",
         "src/tools/character_coverage.cc",
         "src/tools/character_coverage.h",
+        "src/tools/scene_asset_audit.cc",
+        "src/tools/scene_asset_audit.h",
         "src/tools/tri_probe.cc",
         "src/tools/tri_probe.h",
         "tests/tes3_texture_probe_tests.py"
@@ -2567,16 +2682,16 @@
     },
     {
       "command": [
-        "/usr/bin/python3.14",
+        "/usr/bin/python3.15",
         "<repo>/tests/tes3_probe_record_tests.py",
-        "<repo>/build-linux/odai_bethesda_probe"
+        "<repo>/build-linux-relwithdebinfo/odai_bethesda_probe"
       ],
       "direct_test_includes": [],
       "name": "odai_tes3_probe_records",
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2634,10 +2749,14 @@
         "src/import/bethesda/image_space_records.h",
         "src/import/bethesda/kf_animation.h",
         "src/import/bethesda/mod_check.h",
+        "src/import/bethesda/model_aperture.h",
+        "src/import/bethesda/morrowind_terrain.h",
+        "src/import/bethesda/morrowind_terrain_lod.h",
         "src/import/bethesda/nif_particles.h",
         "src/import/bethesda/nif_scene.h",
         "src/import/bethesda/plugin_load_order.h",
         "src/import/bethesda/skyrim_animation_assets.h",
+        "src/import/bethesda/spt_scene.h",
         "src/import/bethesda/strings_table.h",
         "src/import/bethesda/tri_morph.h",
         "src/import/bethesda/weather_records.h",
@@ -2655,6 +2774,8 @@
         "src/tools/bethesda_probe_main.cc",
         "src/tools/character_coverage.cc",
         "src/tools/character_coverage.h",
+        "src/tools/scene_asset_audit.cc",
+        "src/tools/scene_asset_audit.h",
         "src/tools/tri_probe.cc",
         "src/tools/tri_probe.h",
         "tests/tes3_probe_record_tests.py"
@@ -2665,12 +2786,134 @@
     },
     {
       "command": [
+        "/usr/bin/python3.15",
+        "<repo>/tests/tes4_scene_asset_audit_tests.py",
+        "<repo>/build-linux-relwithdebinfo/odai_bethesda_probe"
+      ],
+      "direct_test_includes": [],
+      "name": "odai_tes4_scene_asset_audit",
+      "properties": [
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "<repo>/build-linux-relwithdebinfo"
+        }
+      ],
+      "source_evidence": [
+        "src/anim/animation_clip.h",
+        "src/anim/animation_sampler.h",
+        "src/anim/behavior_program.h",
+        "src/anim/character_dynamics.h",
+        "src/anim/gpu_pose.h",
+        "src/anim/hkx_packfile.h",
+        "src/anim/humanoid_rig.h",
+        "src/anim/native_program.h",
+        "src/anim/pose_graph.h",
+        "src/anim/pose_modifiers.h",
+        "src/anim/skeleton.h",
+        "src/anim/skyrim_animation.h",
+        "src/bethesda/bethesda_physics_world.h",
+        "src/bethesda/bethesda_session.h",
+        "src/bethesda/character_movement.h",
+        "src/bethesda/condition.h",
+        "src/bethesda/fixed_step_clock.h",
+        "src/bethesda/gameplay_catalog.h",
+        "src/bethesda/living_world.h",
+        "src/bethesda/papyrus_vm.h",
+        "src/bethesda/pex_reader.h",
+        "src/bethesda/route_checkpoint.h",
+        "src/bethesda/runtime_ids.h",
+        "src/bethesda/runtime_render_delta.h",
+        "src/bethesda/runtime_transform.h",
+        "src/bethesda/runtime_world.h",
+        "src/bethesda/save_game.h",
+        "src/bethesda/scenario.h",
+        "src/bethesda/skyrim_dialogue.h",
+        "src/bethesda/skyrim_items.h",
+        "src/bethesda/skyrim_quest.h",
+        "src/bethesda/skyrim_scenario_content.h",
+        "src/bethesda/skyrim_scene.h",
+        "src/bethesda/tes3_content.h",
+        "src/bethesda/tes3_progression.h",
+        "src/bethesda/tes3_runtime.h",
+        "src/bethesda/tes3_script.h",
+        "src/bethesda/vmad_reader.h",
+        "src/dialogue/dialogue_types.h",
+        "src/import/bethesda/actor_records.h",
+        "src/import/bethesda/asset_source.h",
+        "src/import/bethesda/bsa_archive.h",
+        "src/import/bethesda/cell_builder.h",
+        "src/import/bethesda/character_asset_manifest.h",
+        "src/import/bethesda/character_builder.h",
+        "src/import/bethesda/content_profile.h",
+        "src/import/bethesda/content_record_index.h",
+        "src/import/bethesda/decoded_texture_cache.h",
+        "src/import/bethesda/dialogue_records.h",
+        "src/import/bethesda/esm_reader.h",
+        "src/import/bethesda/fallout_records.h",
+        "src/import/bethesda/image_space_records.h",
+        "src/import/bethesda/kf_animation.h",
+        "src/import/bethesda/mod_check.h",
+        "src/import/bethesda/model_aperture.h",
+        "src/import/bethesda/morrowind_terrain.h",
+        "src/import/bethesda/morrowind_terrain_lod.h",
+        "src/import/bethesda/nif_particles.h",
+        "src/import/bethesda/nif_scene.h",
+        "src/import/bethesda/plugin_load_order.h",
+        "src/import/bethesda/skyrim_animation_assets.h",
+        "src/import/bethesda/spt_scene.h",
+        "src/import/bethesda/strings_table.h",
+        "src/import/bethesda/tri_morph.h",
+        "src/import/bethesda/weather_records.h",
+        "src/import/blend_mode.h",
+        "src/import/dds.h",
+        "src/import/imported_material.h",
+        "src/import/imported_scene.h",
+        "src/import/material_animation.h",
+        "src/math/math.h",
+        "src/render/renderer_types.h",
+        "src/tools/asset_coverage.cc",
+        "src/tools/asset_coverage.h",
+        "src/tools/asset_coverage_report.cc",
+        "src/tools/asset_coverage_report.h",
+        "src/tools/bethesda_probe_main.cc",
+        "src/tools/character_coverage.cc",
+        "src/tools/character_coverage.h",
+        "src/tools/scene_asset_audit.cc",
+        "src/tools/scene_asset_audit.h",
+        "src/tools/tri_probe.cc",
+        "src/tools/tri_probe.h",
+        "tests/tes4_scene_asset_audit_tests.py"
+      ],
+      "targets": [
+        "odai_bethesda_probe"
+      ]
+    },
+    {
+      "command": [
+        "/usr/bin/python3.15",
+        "<repo>/tests/tes4_route_evidence_tests.py"
+      ],
+      "direct_test_includes": [],
+      "name": "odai_tes4_route_evidence",
+      "properties": [
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "<repo>/build-linux-relwithdebinfo"
+        }
+      ],
+      "source_evidence": [
+        "tests/tes4_route_evidence_tests.py"
+      ],
+      "targets": []
+    },
+    {
+      "command": [
         "/usr/bin/cmake",
         "-E",
         "env",
         "DISPLAY=",
         "WAYLAND_DISPLAY=",
-        "<repo>/build-linux/odai",
+        "<repo>/build-linux-relwithdebinfo/odai",
         "mod-check",
         "--help"
       ],
@@ -2685,7 +2928,7 @@
         },
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2742,17 +2985,22 @@
         "src/core/job_system.h",
         "src/core/lcg.h",
         "src/core/log.h",
+        "src/core/publication_budget.h",
         "src/core/resource_path.h",
         "src/core/ring_buffer.h",
         "src/core/win_timer_resolution.h",
         "src/dialogue/dialogue_context.h",
         "src/dialogue/dialogue_runtime.h",
         "src/dialogue/dialogue_types.h",
+        "src/engine/benchmark_preload.h",
+        "src/engine/frame_deadline.h",
         "src/engine/frame_timing_csv.h",
         "src/engine/game_app.cc",
         "src/engine/game_app.h",
         "src/engine/game_frame_stats.h",
         "src/engine/tick_timing.h",
+        "src/engine/x11_presentation_feedback.cc",
+        "src/engine/x11_presentation_feedback.h",
         "src/games/bethesda/audio_decode.cc",
         "src/games/bethesda/audio_decode.h",
         "src/games/bethesda/bethesda_actors.cc",
@@ -2785,6 +3033,7 @@
         "src/import/bethesda/kf_animation.h",
         "src/import/bethesda/land_lod.h",
         "src/import/bethesda/mod_check.h",
+        "src/import/bethesda/model_aperture.h",
         "src/import/bethesda/morrowind_terrain.h",
         "src/import/bethesda/nif_particles.h",
         "src/import/bethesda/nif_scene.h",
@@ -2796,13 +3045,21 @@
         "src/import/bethesda/strings_table.h",
         "src/import/bethesda/weather_records.h",
         "src/import/bethesda/world_map_cache.h",
+        "src/import/bethesda/worldspace_composition.h",
         "src/import/blend_mode.h",
         "src/import/cell_residency_planner.h",
         "src/import/dds.h",
         "src/import/imported_material.h",
         "src/import/imported_scene.h",
+        "src/import/imported_texture_key.h",
         "src/import/material_animation.h",
         "src/math/math.h",
+        "src/render/imported_gi.h",
+        "src/render/imported_gi_occupancy.h",
+        "src/render/imported_scene_preparation.h",
+        "src/render/imported_scene_upload.h",
+        "src/render/imported_vertex_stream.h",
+        "src/render/quality_presets.h",
         "src/render/renderer.h",
         "src/render/renderer_types.h",
         "src/render/upscale/upscale_policy.h",
@@ -2831,7 +3088,7 @@
         "env",
         "DISPLAY=",
         "WAYLAND_DISPLAY=",
-        "<repo>/build-linux/odai_bethesda_probe",
+        "<repo>/build-linux-relwithdebinfo/odai_bethesda_probe",
         "--mod-check",
         "--help"
       ],
@@ -2846,7 +3103,7 @@
         },
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2904,10 +3161,14 @@
         "src/import/bethesda/image_space_records.h",
         "src/import/bethesda/kf_animation.h",
         "src/import/bethesda/mod_check.h",
+        "src/import/bethesda/model_aperture.h",
+        "src/import/bethesda/morrowind_terrain.h",
+        "src/import/bethesda/morrowind_terrain_lod.h",
         "src/import/bethesda/nif_particles.h",
         "src/import/bethesda/nif_scene.h",
         "src/import/bethesda/plugin_load_order.h",
         "src/import/bethesda/skyrim_animation_assets.h",
+        "src/import/bethesda/spt_scene.h",
         "src/import/bethesda/strings_table.h",
         "src/import/bethesda/tri_morph.h",
         "src/import/bethesda/weather_records.h",
@@ -2925,6 +3186,8 @@
         "src/tools/bethesda_probe_main.cc",
         "src/tools/character_coverage.cc",
         "src/tools/character_coverage.h",
+        "src/tools/scene_asset_audit.cc",
+        "src/tools/scene_asset_audit.h",
         "src/tools/tri_probe.cc",
         "src/tools/tri_probe.h"
       ],
@@ -2934,7 +3197,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_pose_compute_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_pose_compute_tests"
       ],
       "direct_test_includes": [
         "src/anim/gpu_pose.h"
@@ -2947,7 +3210,7 @@
         },
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2967,7 +3230,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_audio_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_audio_tests"
       ],
       "direct_test_includes": [
         "src/audio/audio.h",
@@ -2978,7 +3241,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -2994,16 +3257,16 @@
     },
     {
       "command": [
-        "/usr/bin/python3.14",
+        "/usr/bin/python3.15",
         "<repo>/tests/bench_heap_tests.py",
-        "<repo>/build-linux/libodai_bench_heap.so"
+        "<repo>/build-linux-relwithdebinfo/libodai_bench_heap.so"
       ],
       "direct_test_includes": [],
       "name": "odai_bench_heap_tests",
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -3013,7 +3276,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_actor_movement_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_actor_movement_tests"
       ],
       "direct_test_includes": [
         "src/anim/hkx_packfile.h",
@@ -3025,7 +3288,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -3108,7 +3371,7 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_swf_font_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_swf_font_tests"
       ],
       "direct_test_includes": [
         "src/ui/font.h"
@@ -3117,7 +3380,7 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
@@ -3131,17 +3394,20 @@
     },
     {
       "command": [
-        "<repo>/build-linux/odai_ui_tests"
+        "<repo>/build-linux-relwithdebinfo/odai_ui_tests"
       ],
       "direct_test_includes": [
+        "src/ui/display_metrics.h",
         "src/ui/font.h",
         "src/ui/nav_focus.h",
         "src/ui/nav_input.h",
         "src/ui/toast_host.h",
+        "src/ui/ui_context.h",
         "src/ui/ui_draw_list.h",
         "src/ui/widget.h",
         "src/ui/widgets/button.h",
         "src/ui/widgets/slider.h",
+        "src/ui/widgets/stack_layout.h",
         "src/ui/widgets/tes3_journal_panel.h",
         "src/ui/widgets/toggle.h"
       ],
@@ -3149,28 +3415,179 @@
       "properties": [
         {
           "name": "WORKING_DIRECTORY",
-          "value": "<repo>/build-linux"
+          "value": "<repo>/build-linux-relwithdebinfo"
         }
       ],
       "source_evidence": [
         "src/ui/animation.h",
+        "src/ui/display_metrics.h",
         "src/ui/font.h",
         "src/ui/nav_focus.h",
         "src/ui/nav_input.h",
         "src/ui/signal.h",
         "src/ui/toast_host.h",
+        "src/ui/ui_context.h",
         "src/ui/ui_draw_list.h",
         "src/ui/ui_input.h",
         "src/ui/ui_types.h",
         "src/ui/widget.h",
         "src/ui/widgets/button.h",
         "src/ui/widgets/slider.h",
+        "src/ui/widgets/stack_layout.h",
         "src/ui/widgets/tes3_journal_panel.h",
         "src/ui/widgets/toggle.h",
         "tests/ui_tests.cc"
       ],
       "targets": [
         "odai_ui_tests"
+      ]
+    },
+    {
+      "command": [
+        "/usr/bin/xvfb-run",
+        "-a",
+        "<repo>/build-linux-relwithdebinfo/odai_imported_scene_vulkan_smoke"
+      ],
+      "direct_test_includes": [
+        "src/import/bethesda/cell_builder.h",
+        "src/import/imported_scene.h",
+        "src/import/imported_texture_key.h",
+        "src/render/imported_scene_preparation.h",
+        "src/render/renderer.h"
+      ],
+      "name": "odai_imported_scene_vulkan_smoke",
+      "properties": [
+        {
+          "name": "TIMEOUT",
+          "value": 60.0
+        },
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "<repo>/build-linux-relwithdebinfo"
+        }
+      ],
+      "source_evidence": [
+        "src/anim/animation_clip.h",
+        "src/anim/animation_sampler.h",
+        "src/anim/behavior_program.h",
+        "src/anim/gpu_pose.h",
+        "src/anim/hkx_packfile.h",
+        "src/anim/humanoid_rig.h",
+        "src/anim/native_program.h",
+        "src/anim/pose_graph.h",
+        "src/anim/pose_modifiers.h",
+        "src/anim/skeleton.h",
+        "src/anim/skyrim_animation.h",
+        "src/bethesda/runtime_ids.h",
+        "src/bethesda/runtime_render_delta.h",
+        "src/bethesda/runtime_transform.h",
+        "src/import/bethesda/asset_source.h",
+        "src/import/bethesda/bsa_archive.h",
+        "src/import/bethesda/cell_builder.h",
+        "src/import/bethesda/content_profile.h",
+        "src/import/bethesda/decoded_texture_cache.h",
+        "src/import/bethesda/esm_reader.h",
+        "src/import/bethesda/fallout_records.h",
+        "src/import/bethesda/kf_animation.h",
+        "src/import/bethesda/model_aperture.h",
+        "src/import/bethesda/nif_particles.h",
+        "src/import/bethesda/nif_scene.h",
+        "src/import/bethesda/plugin_load_order.h",
+        "src/import/blend_mode.h",
+        "src/import/imported_material.h",
+        "src/import/imported_scene.h",
+        "src/import/imported_texture_key.h",
+        "src/import/material_animation.h",
+        "src/math/math.h",
+        "src/render/imported_gi.h",
+        "src/render/imported_gi_occupancy.h",
+        "src/render/imported_scene_preparation.h",
+        "src/render/imported_scene_upload.h",
+        "src/render/imported_vertex_stream.h",
+        "src/render/renderer.h",
+        "src/render/renderer_types.h",
+        "tests/imported_scene_vulkan_smoke.cc"
+      ],
+      "targets": [
+        "odai_imported_scene_vulkan_smoke"
+      ]
+    },
+    {
+      "command": [
+        "/usr/bin/xvfb-run",
+        "-a",
+        "<repo>/build-linux-relwithdebinfo/odai_imported_scene_vulkan_smoke",
+        "--reflection-msaa4"
+      ],
+      "direct_test_includes": [
+        "src/import/bethesda/cell_builder.h",
+        "src/import/imported_scene.h",
+        "src/import/imported_texture_key.h",
+        "src/render/imported_scene_preparation.h",
+        "src/render/renderer.h"
+      ],
+      "name": "odai_reflection_msaa4_vulkan_smoke",
+      "properties": [
+        {
+          "name": "FAIL_REGULAR_EXPRESSION",
+          "value": [
+            "Validation Error",
+            "VUID-"
+          ]
+        },
+        {
+          "name": "TIMEOUT",
+          "value": 60.0
+        },
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "<repo>/build-linux-relwithdebinfo"
+        }
+      ],
+      "source_evidence": [
+        "src/anim/animation_clip.h",
+        "src/anim/animation_sampler.h",
+        "src/anim/behavior_program.h",
+        "src/anim/gpu_pose.h",
+        "src/anim/hkx_packfile.h",
+        "src/anim/humanoid_rig.h",
+        "src/anim/native_program.h",
+        "src/anim/pose_graph.h",
+        "src/anim/pose_modifiers.h",
+        "src/anim/skeleton.h",
+        "src/anim/skyrim_animation.h",
+        "src/bethesda/runtime_ids.h",
+        "src/bethesda/runtime_render_delta.h",
+        "src/bethesda/runtime_transform.h",
+        "src/import/bethesda/asset_source.h",
+        "src/import/bethesda/bsa_archive.h",
+        "src/import/bethesda/cell_builder.h",
+        "src/import/bethesda/content_profile.h",
+        "src/import/bethesda/decoded_texture_cache.h",
+        "src/import/bethesda/esm_reader.h",
+        "src/import/bethesda/fallout_records.h",
+        "src/import/bethesda/kf_animation.h",
+        "src/import/bethesda/model_aperture.h",
+        "src/import/bethesda/nif_particles.h",
+        "src/import/bethesda/nif_scene.h",
+        "src/import/bethesda/plugin_load_order.h",
+        "src/import/blend_mode.h",
+        "src/import/imported_material.h",
+        "src/import/imported_scene.h",
+        "src/import/imported_texture_key.h",
+        "src/import/material_animation.h",
+        "src/math/math.h",
+        "src/render/imported_gi.h",
+        "src/render/imported_gi_occupancy.h",
+        "src/render/imported_scene_preparation.h",
+        "src/render/imported_scene_upload.h",
+        "src/render/imported_vertex_stream.h",
+        "src/render/renderer.h",
+        "src/render/renderer_types.h",
+        "tests/imported_scene_vulkan_smoke.cc"
+      ],
+      "targets": [
+        "odai_imported_scene_vulkan_smoke"
       ]
     }
   ]

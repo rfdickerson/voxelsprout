@@ -270,6 +270,33 @@ void testWavHeaderAndOfflineDeterminism() {
     expectTrue(std::fabs(cityEnergy - originEnergy) < originEnergy * 0.001,
                "score loudness is independent of listener position");
 
+    // Weather beds are global at distant TES4 coordinates and must retire when
+    // the weather changes, including when a replacement starts during fade-out.
+    {
+        Audio audio;
+        AudioConfig config;
+        config.offlineMix = true;
+        audio.init(config);
+        ListenerTransform listener;
+        listener.position = {-193700.0f, 420.0f, 32500.0f};
+        audio.setListenerTransform(listener);
+        const auto sound = audio.loadSound(path, SoundCategory::Ambient);
+        auto loop = audio.startAmbient(sound, 0.0f);
+        std::vector<float> pcm(4800u * 2u);
+        audio.renderOfflineFrames(pcm, 4800u);
+        expectTrue(std::any_of(pcm.begin(), pcm.end(), [](float s) { return std::fabs(s) > 1e-5f; }),
+                   "global weather ambience is audible at Anvil coordinates");
+        audio.stopAmbient(loop, 0.05f);
+        loop = audio.startAmbient(sound, 0.0f);
+        expectTrue(loop.valid(), "replacement weather starts while the old bed fades");
+        audio.renderOfflineFrames(pcm, 4800u);
+        audio.stopAmbient(loop, 0.05f);
+        audio.renderOfflineFrames(pcm, 4800u); // finish the clear-weather fade
+        audio.renderOfflineFrames(pcm, 4800u);
+        expectTrue(std::all_of(pcm.begin(), pcm.end(), [](float s) { return std::fabs(s) < 1e-5f; }),
+                   "switching to clear weather leaves no stale ambient loop");
+    }
+
     std::error_code removeError;
     std::filesystem::remove(path, removeError);
 }

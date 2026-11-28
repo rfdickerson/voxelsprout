@@ -1,0 +1,60 @@
+# Oblivion billboard preview verification — 2026-11-28
+
+Scope: explicit Phase 3 preview using TREE dimensions and original billboard
+textures. No new procedural SPT generation or spline interpretation.
+
+## Executed checks
+
+- Optimized legacy runtime (`odai`), importer tests and Vulkan smoke built.
+- Bethesda importer regression passed. It covers preview geometry, original
+  instance identity/transform/scale, billboard cutout flags, zero wind, no
+  collision, invalid dimensions and missing texture rejection.
+- Vulkan smoke passed in 19.99 seconds. The new fixture goes through VFS, cell
+  building, packed scene upload and actual frame capture. It observed 5,768
+  colored texture pixels, exceeding the minimum of 200; no Vulkan validation
+  errors appeared in the log. Synthetic capture: `/tmp/aether-billboard-preview.ppm`.
+- Focused production billboard builder passed ASan/UBSan with leak detection,
+  including invalid/nonfinite dimensions, vertex/index bounds and zero wind.
+- Aether Debug and ASan/UBSan suites each passed 16/16 tests. These retain existing
+  SPT decoding, TREE source provenance and load-order regression coverage.
+
+The navigation helper reported its map stale relative to current CMake; validation
+used explicit build targets and exact CTest names instead of rewriting unrelated
+navigation metadata. Existing legacy compiler warnings remain.
+
+## Installed-data check
+
+A bounded Xvfb capture used the installed Oblivion data and cinematic profile:
+
+```sh
+ODAI_OBLIVION_TREE_BILLBOARDS=1 \
+ODAI_FNV_SPAWN_POS=-193100,450,33000 \
+ODAI_FNV_YAW=-136.3 ODAI_FNV_PITCH=9 ODAI_PERF_OVERLAY=0 \
+xvfb-run -a scripts/play-anvil-cinematic.sh \
+  --screenshot /tmp/aether-anvil-billboard-preview.ppm 180
+```
+
+The capture completed and the renderer shutdown reported no live owned VkImages.
+Logs show preview meshes for cottonwood, sycamore and shrubs. The viewed PNG
+(`/tmp/aether-anvil-billboard-preview.png`) confirms textured tree silhouettes in
+Anvil, but also conspicuous close-up flat/dark intersecting planes. The capture
+contains a location-discovery overlay. This demonstrates actual rendering, not
+acceptable final near-field quality or behavioral equivalence.
+
+Cache policy is snapshotted in world tables; preview caches have an explicit
+versioned suffix and cannot be reused by the default path. Tests use synthetic
+fixtures; local screenshots and game data are not committed.
+
+No stable-60-fps or original billboard pivot/atlas/seed selection claim is made.
+Broad species coverage, cell-boundary visual verification and faithful procedural
+near trees remain open. The preview adds no per-frame geometry generation and
+uses four triangles per definition, but that fact alone is not a performance test.
+
+A second capture at (-192300,650,34000), yaw -132, pitch 2, after 360 warmup
+frames also completed and was visually inspected:
+`/tmp/aether-anvil-billboard-distance.png`. It shows the complete cottonwood
+silhouette, including the trunk down to its placed base. Intersecting-plane
+artifacts remain visible from this distance too; scene quality is not accepted
+as faithful. Both runtime logs contain no VUID/Validation Error messages or
+missing-preview-texture diagnostics. The final importer run, including missing
+texture rejection, passed in 0.04 seconds.

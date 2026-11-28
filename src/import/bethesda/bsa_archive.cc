@@ -6,6 +6,17 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <mutex>
+#include <iostream>
+#include <thread>
+#include <ctime>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <zlib.h>
 
@@ -14,6 +25,73 @@
 namespace odai::importer::bethesda {
 
 namespace {
+
+using IoClock = std::chrono::steady_clock;
+double elapsedMs(IoClock::time_point start) {
+    return std::chrono::duration<double, std::milli>(IoClock::now() - start).count();
+}
+
+double threadCpuMs() {
+#ifdef CLOCK_THREAD_CPUTIME_ID
+    timespec time{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) == 0)
+        return time.tv_sec * 1000.0 + time.tv_nsec / 1000000.0;
+#endif
+    return -1;
+}
+
+// Diagnostic capture only: bounded in memory, emitted once at shutdown after
+// workers retire. Acceptance timing controls run without this instrumentation.
+struct ArchiveTrace {
+    struct Sample {
+        std::uint64_t archive, offset, output, thread;
+        double startMs;
+        BsaExtractionMetrics metrics;
+        bool succeeded;
+    };
+    static constexpr std::size_t kCapacity = 65536;
+    const char* path = std::getenv("ODAI_BSA_TRACE_PATH");
+    const IoClock::time_point epoch = IoClock::now();
+    std::mutex mutex;
+    std::vector<Sample> samples;
+    std::uint64_t dropped = 0;
+    ArchiveTrace() { if (path && *path) samples.reserve(kCapacity); }
+    bool enabled() const { return path && *path; }
+    void record(Sample sample) {
+        std::lock_guard lock(mutex);
+        if (samples.size() < kCapacity) samples.push_back(sample);
+        else ++dropped;
+    }
+    ~ArchiveTrace() {
+        if (!enabled()) return;
+        std::ofstream stream(path);
+        stream << "schema,archive,offset,output_bytes,thread_id,start_ms,requested_bytes,completed_bytes,read_calls,codec,read_ms,decode_ms,service_ms,worker_cpu_ms,scratch_capacity_bytes,retained_scratch_bytes,success,dropped\n";
+        for (const auto& sample : samples) {
+            const auto& m = sample.metrics;
+            stream << "1," << sample.archive << ',' << sample.offset << ',' << sample.output << ','
+                   << sample.thread << ',' << sample.startMs << ',' << m.requestedBytes << ',' << m.completedBytes << ',' << m.readCalls << ',' << m.codec << ',';
+            if (m.readObserved) stream << m.readMs;
+            stream << ',';
+            if (m.decodeObserved) stream << m.decodeMs;
+            stream << ',' << m.serviceMs << ',';
+            if (m.workerCpuObserved) stream << m.workerCpuMs;
+            stream << ',' << m.scratchCapacityBytes << ',' << m.retainedScratchBytes
+                   << ',' << sample.succeeded << ',' << dropped << '\n';
+        }
+        if (!stream) std::cerr << "Failed to write BSA profiling trace: " << path << '\n';
+    }
+};
+ArchiveTrace& archiveTrace() { static ArchiveTrace trace; return trace; }
+
+// Each extraction owns its scratch until decode finishes. No archive-wide
+// buffer or lock; oversized payloads are released at the end of the request.
+std::size_t retainedScratchLimit() {
+    static const std::size_t limit = [] {
+        const auto* value = std::getenv("ODAI_BSA_REUSE_SCRATCH");
+        return value && std::strcmp(value, "1") == 0 ? std::size_t{1024 * 1024} : std::size_t{0};
+    }();
+    return limit;
+}
 
 constexpr std::uint32_t kBsaMagic = 0x00415342u;  // "BSA\0"
 // Morrowind, which predates the magic. The first word of the file is this
@@ -183,6 +261,44 @@ bool readNulTerminated(std::istream& input, std::string& out) {
 
 }  // namespace
 
+struct BsaArchive::ReadFile {
+#ifndef _WIN32
+    int fd = -1;
+    explicit ReadFile(const std::filesystem::path& path) : fd(::open(path.c_str(), O_RDONLY | O_CLOEXEC)) {}
+    ~ReadFile() { if (fd >= 0) ::close(fd); }
+    bool readAt(std::uint64_t offset, void* destination, std::size_t size, BsaExtractionMetrics* metrics = nullptr) const {
+        auto* bytes = static_cast<std::uint8_t*>(destination);
+        while (size != 0) {
+            if (offset > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())) return false;
+            if (metrics) ++metrics->readCalls;
+            const auto count = ::pread(fd, bytes, std::min<std::size_t>(size, std::numeric_limits<ssize_t>::max()),
+                                       static_cast<off_t>(offset));
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) return false;
+            offset += count;
+            bytes += count;
+            if (metrics) metrics->completedBytes += count;
+            size -= count;
+        }
+        return true;
+    }
+#endif
+};
+
+bool BsaArchive::open(const std::filesystem::path& path, std::string_view filter) {
+    m_readFile.reset();
+    if (!indexArchive(path, filter)) return false;
+#ifndef _WIN32
+    auto file = std::make_shared<ReadFile>(path);
+    if (file->fd < 0) {
+        m_lastError = "Failed to open BSA positional read handle: " + path.string();
+        return false;
+    }
+    m_readFile = std::move(file);
+#endif
+    return true;
+}
+
 bool peekBsaContentFlags(const std::filesystem::path& path, std::uint32_t& outFileFlags) {
     outFileFlags = 0;
     std::ifstream input(path, std::ios::binary);
@@ -349,7 +465,7 @@ bool BsaArchive::openMorrowind(
     return true;
 }
 
-bool BsaArchive::open(const std::filesystem::path& path, std::string_view folderPrefixFilter) {
+bool BsaArchive::indexArchive(const std::filesystem::path& path, std::string_view folderPrefixFilter) {
     m_lastError.clear();
     m_files.clear();
     m_pathIndex.clear();
@@ -540,14 +656,71 @@ const BsaFileEntry* BsaArchive::find(std::string_view virtualPath) const {
 bool BsaArchive::extract(
     const BsaFileEntry& entry,
     std::vector<std::uint8_t>& outBytes,
-    std::string& outError) const {
+    std::string& outError,
+    BsaExtractionLimits limits,
+    BsaExtractionMetrics* metrics) const {
     outError.clear();
+    outBytes.clear();
+    auto& trace = archiveTrace();
+    BsaExtractionMetrics localMetrics;
+    if (!metrics && trace.enabled()) metrics = &localMetrics;
+    if (metrics) *metrics = {};
+    const auto serviceStart = metrics ? IoClock::now() : IoClock::time_point{};
+    bool succeeded = false;
+    struct FinishMetrics {
+        BsaExtractionMetrics* metrics;
+        IoClock::time_point start;
+        double cpuStart;
+        ArchiveTrace& trace;
+        const BsaArchive& archive;
+        const BsaFileEntry& entry;
+        const std::vector<std::uint8_t>& output;
+        const bool& succeeded;
+        ~FinishMetrics() {
+            if (!metrics) return;
+            metrics->serviceMs = elapsedMs(start);
+            const auto cpuEnd = threadCpuMs();
+            metrics->workerCpuObserved = cpuStart >= 0 && cpuEnd >= cpuStart;
+            if (metrics->workerCpuObserved) metrics->workerCpuMs = cpuEnd - cpuStart;
+            if (trace.enabled()) trace.record({std::hash<std::string>{}(archive.path().string()),
+                entry.dataOffset, succeeded ? output.size() : 0, std::hash<std::thread::id>{}(std::this_thread::get_id()),
+                std::chrono::duration<double, std::milli>(start - trace.epoch).count(), *metrics, succeeded});
+        }
+    } finishMetrics{metrics, serviceStart, metrics ? threadCpuMs() : -1, trace, *this, entry, outBytes, succeeded};
+    struct ClearFailedOutput {
+        std::vector<std::uint8_t>& bytes;
+        bool& succeeded;
+        ~ClearFailedOutput() { if (!succeeded) bytes.clear(); }
+    } clearFailedOutput{outBytes, succeeded};
+    if (entry.sizeOnDisk > limits.maxInputBytes ||
+        (!entry.compressed && entry.sizeOnDisk > limits.maxOutputBytes)) {
+        outError = "BSA entry exceeds extraction memory limit: " + entry.virtualPath;
+        return false;
+    }
+#ifdef _WIN32
     std::ifstream input(m_path, std::ios::binary);
     if (!input) {
         outError = "Failed to reopen BSA archive: " + m_path.string();
         return false;
     }
     input.seekg(static_cast<std::streamoff>(entry.dataOffset), std::ios::beg);
+#else
+    if (!m_readFile) { outError = "BSA archive has no read handle"; return false; }
+#endif
+    std::uint64_t position = entry.dataOffset;
+    const auto read = [&](void* destination, std::size_t size) {
+        const auto start = metrics ? IoClock::now() : IoClock::time_point{};
+        if (metrics) { metrics->requestedBytes += size; metrics->readObserved = true; }
+#ifdef _WIN32
+        const bool succeeded = size == 0 || static_cast<bool>(input.read(static_cast<char*>(destination), size));
+        if (metrics && size) { ++metrics->readCalls; metrics->completedBytes += input.gcount(); }
+#else
+        const bool succeeded = m_readFile->readAt(position, destination, size, metrics);
+#endif
+        if (metrics) metrics->readMs += elapsedMs(start);
+        position += size;
+        return succeeded;
+    };
 
     // When kFlagEmbedFileNames is set the block opens with a BString holding
     // the file's full virtual path, ahead of both the compressed-size prefix
@@ -557,7 +730,7 @@ bool BsaArchive::extract(
     std::uint32_t remainingSize = entry.sizeOnDisk;
     if (m_version >= kBsaVersionFo3Fnv && (m_archiveFlags & kFlagEmbedFileNames) != 0u) {
         std::uint8_t embeddedNameLength = 0;
-        if (!readValue(input, embeddedNameLength)) {
+        if (!read(&embeddedNameLength, sizeof(embeddedNameLength))) {
             outError = "Truncated embedded BSA file name: " + entry.virtualPath;
             return false;
         }
@@ -566,17 +739,22 @@ bool BsaArchive::extract(
             outError = "Embedded BSA file name overruns the entry size: " + entry.virtualPath;
             return false;
         }
+        position += embeddedNameLength;
+#ifdef _WIN32
         input.seekg(static_cast<std::streamoff>(embeddedNameLength), std::ios::cur);
+#endif
         remainingSize -= embeddedBytes;
     }
 
     if (!entry.compressed) {
+        if (metrics) metrics->codec = 0;
         outBytes.resize(remainingSize);
         if (remainingSize != 0 &&
-            !input.read(reinterpret_cast<char*>(outBytes.data()), static_cast<std::streamsize>(remainingSize))) {
+            !read(outBytes.data(), remainingSize)) {
             outError = "Truncated BSA file data: " + entry.virtualPath;
             return false;
         }
+        succeeded = true;
         return true;
     }
 
@@ -584,44 +762,73 @@ bool BsaArchive::extract(
         outError = "Truncated compressed BSA entry header: " + entry.virtualPath;
         return false;
     }
-    std::uint32_t originalSize = 0;
-    if (!readValue(input, originalSize)) {
-        outError = "Truncated compressed BSA entry header: " + entry.virtualPath;
-        return false;
+    // Read the size prefix and encoded payload in one positional request.
+    // Decode stays local to this worker; no archive-wide decompression lock.
+    thread_local std::vector<std::uint8_t> retainedScratch;
+    std::vector<std::uint8_t> oversizedScratch;
+    const auto scratchLimit = retainedScratchLimit();
+    auto& compressed = remainingSize <= scratchLimit ? retainedScratch : oversizedScratch;
+    // reserve explicitly avoids geometric growth beyond the retained cap. Keep
+    // the previous logical size so repeated smaller reads do not zero it again.
+    if (compressed.capacity() < remainingSize) compressed.reserve(remainingSize);
+    if (compressed.size() < remainingSize) compressed.resize(remainingSize);
+    if (metrics) {
+        metrics->scratchCapacityBytes = compressed.capacity();
+        metrics->retainedScratchBytes = retainedScratch.capacity();
     }
-    const std::uint32_t compressedSize = remainingSize - static_cast<std::uint32_t>(sizeof(originalSize));
-    std::vector<std::uint8_t> compressed(compressedSize);
-    if (compressedSize != 0 &&
-        !input.read(reinterpret_cast<char*>(compressed.data()), static_cast<std::streamsize>(compressedSize))) {
+    if (!read(compressed.data(), remainingSize)) {
         outError = "Truncated compressed BSA data: " + entry.virtualPath;
         return false;
     }
+    std::uint32_t originalSize = 0;
+    std::memcpy(&originalSize, compressed.data(), sizeof(originalSize));
+    if (originalSize > limits.maxOutputBytes) {
+        outError = "BSA declared output exceeds extraction memory limit: " + entry.virtualPath;
+        return false;
+    }
+    const auto* compressedData = compressed.data() + sizeof(originalSize);
+    const auto compressedSize = remainingSize - sizeof(originalSize);
 
     // Skyrim SE swapped the codec, and it is the payload that says so rather
     // than the version alone: sniffing the frame magic means a v105 archive
     // that still holds a zlib entry -- or a mod-built archive that mislabels
     // itself -- decodes on what it actually contains.
-    if (isLz4Frame(compressed.data(), compressed.size())) {
+    const auto decodeStart = metrics ? IoClock::now() : IoClock::time_point{};
+    struct FinishDecode {
+        BsaExtractionMetrics* metrics;
+        IoClock::time_point start;
+        ~FinishDecode() { if (metrics) metrics->decodeMs = elapsedMs(start); }
+    } finishDecode{metrics, decodeStart};
+    if (metrics) metrics->decodeObserved = true;
+    if (isLz4Frame(compressedData, compressedSize)) {
+        if (metrics) metrics->codec = 2;
         std::string lz4Error;
         if (!lz4FrameDecompress(
-                compressed.data(), compressed.size(), originalSize, outBytes, lz4Error)) {
+                compressedData, compressedSize, originalSize, outBytes, lz4Error, limits.maxOutputBytes)) {
             outError = lz4Error + " for BSA entry: " + entry.virtualPath;
             return false;
         }
+        if (outBytes.size() != originalSize) {
+            outError = "LZ4 output disagrees with BSA declared size: " + entry.virtualPath;
+            return false;
+        }
+        succeeded = true;
         return true;
     }
 
+    if (metrics) metrics->codec = 1;
     outBytes.resize(originalSize);
-    uLongf destLen = static_cast<uLongf>(originalSize);
+    std::uint8_t emptyOutput = 0;
+    uLongf destLen = static_cast<uLongf>(originalSize == 0 ? 1 : originalSize);
     const int result = uncompress(
-        outBytes.empty() ? nullptr : reinterpret_cast<Bytef*>(outBytes.data()),
+        outBytes.empty() ? &emptyOutput : reinterpret_cast<Bytef*>(outBytes.data()),
         &destLen,
-        compressed.empty() ? nullptr : reinterpret_cast<const Bytef*>(compressed.data()),
-        static_cast<uLong>(compressed.size()));
+        reinterpret_cast<const Bytef*>(compressedData), static_cast<uLong>(compressedSize));
     if (result != Z_OK || destLen != originalSize) {
         outError = "zlib inflate failed for BSA entry: " + entry.virtualPath;
         return false;
     }
+    succeeded = true;
     return true;
 }
 

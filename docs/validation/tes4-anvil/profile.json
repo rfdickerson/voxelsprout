@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "Anvil TES4 base-game asset audit",
+  "game": "oblivion",
+  "plugins": [
+    "Oblivion.esm"
+  ],
+  "archives": [
+    {
+      "path": "Oblivion - Meshes.bsa",
+      "required": true
+    },
+    {
+      "path": "Oblivion - Textures - Compressed.bsa",
+      "required": true
+    },
+    {
+      "path": "Oblivion - Misc.bsa",
+      "required": true
+    },
+    {
+      "path": "Oblivion - Sounds.bsa",
+      "required": true
+    },
+    {
+      "path": "DLCShiveringIsles - Textures.bsa",
+      "required": true
+    }
+  ]
+}

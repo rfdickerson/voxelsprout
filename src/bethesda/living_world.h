@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -74,6 +75,20 @@ public:
     void reset(LivingWorldConfig config = {});
     void installCells(std::vector<GameplayCellPayload> cells);
     void upsertCell(GameplayCellPayload cell);
+    struct PreparedPublication {
+        std::shared_ptr<const std::vector<GameplayCellPayload>> expected;
+        std::shared_ptr<std::vector<GameplayCellPayload>> cells;
+        ScheduleCompileResult schedules;
+        std::map<ObjectId, ActorArchetype> archetypes;
+        std::map<ObjectId, ActivityAnchor> anchors;
+        std::map<ObjectId, PhysicsPolicy> physicsPolicies;
+    };
+    using CatalogSnapshot = std::shared_ptr<const std::vector<GameplayCellPayload>>;
+    [[nodiscard]] CatalogSnapshot catalogSnapshot() const { return m_cells; }
+    // Pure worker preparation; publication validates the pinned catalog identity.
+    static PreparedPublication prepareUpsert(CatalogSnapshot snapshot, GameplayCellPayload cell);
+    [[nodiscard]] bool canPublish(const PreparedPublication& prepared) const;
+    bool publishPrepared(PreparedPublication& prepared);
     void setResidentSpaces(std::vector<RuntimeSpaceState> spaces);
     [[nodiscard]] std::uint64_t postStimulus(LivingWorldStimulus stimulus);
 
@@ -106,7 +121,7 @@ public:
     }
     [[nodiscard]] const ScheduleCompileStats& publicationStats() const { return m_publicationStats; }
     [[nodiscard]] const ScheduleCompileResult& schedules() const { return m_schedules; }
-    [[nodiscard]] const std::vector<GameplayCellPayload>& cells() const { return m_cells; }
+    [[nodiscard]] const std::vector<GameplayCellPayload>& cells() const { return *m_cells; }
 
 private:
     [[nodiscard]] bool isResident(const RuntimeSpaceState& space) const;
@@ -121,7 +136,7 @@ private:
     void updatePhysicalPersistence(BethesdaWorld& world, LivingWorldStep& result);
 
     LivingWorldConfig m_config;
-    std::vector<GameplayCellPayload> m_cells;
+    std::shared_ptr<std::vector<GameplayCellPayload>> m_cells;
     ScheduleCompileResult m_schedules;
     ScheduleCompileStats m_publicationStats;
     std::map<ObjectId, ActorArchetype> m_archetypes;

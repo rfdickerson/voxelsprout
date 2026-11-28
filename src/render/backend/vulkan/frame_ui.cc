@@ -133,6 +133,11 @@ bool RendererBackend::isFrameStatsVisible() const {
     return m_showFrameStatsPanel;
 }
 
+PresentFeedbackPacingStats RendererBackend::paceFrameFromPresentFeedback(double maxFps) {
+    if (m_presentTimingSurfaceEnabled && m_presentTimingCapture) return m_presentTimingCapture->pace(maxFps);
+    return {};
+}
+
 void RendererBackend::setFramePacingSettings(const FramePacingSettings& settings) {
     m_framePacingSettings.mode = settings.mode;
     m_framePacingSettings.cadenceDivisor = std::max(1u, settings.cadenceDivisor);

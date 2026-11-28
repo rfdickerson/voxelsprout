@@ -21,6 +21,39 @@ struct ImportedDrawBounds {
     bool valid = false;
 };
 
+// Packed tree parts are emitted contiguously per placed instance. Aggregate
+// all LODs once at upload, not per frame. Keep actual shape bounds for culling.
+// Contiguous runs also prevent 16-bit group reuse from joining distant trees.
+inline std::vector<ImportedDrawBounds> importedVegetationLodBounds(
+    std::span<const importer::ImportedScenePackedDraw> draws,
+    std::span<const ImportedDrawBounds> shapeBounds) {
+    std::vector<ImportedDrawBounds> result(draws.size());
+    if (shapeBounds.size() != draws.size()) return result;
+    for (std::size_t begin = 0; begin < draws.size();) {
+        if (!(draws[begin].reserved[0] & importer::kImportedSceneVegetationDraw)) {
+            ++begin;
+            continue;
+        }
+        std::size_t end = begin;
+        ImportedDrawBounds bounds;
+        while (end < draws.size() &&
+               (draws[end].reserved[0] & importer::kImportedSceneVegetationDraw) &&
+               draws[end].reserved[1] == draws[begin].reserved[1] &&
+               draws[end].reserved[2] == draws[begin].reserved[2]) {
+            const auto& part = shapeBounds[end++];
+            if (!part.valid) continue;
+            bounds.valid = true;
+            for (int axis = 0; axis < 3; ++axis) {
+                bounds.min[axis] = std::min(bounds.min[axis], part.min[axis]);
+                bounds.max[axis] = std::max(bounds.max[axis], part.max[axis]);
+            }
+        }
+        for (auto i = begin; i < end; ++i) result[i] = bounds;
+        begin = end;
+    }
+    return result;
+}
+
 inline ImportedDrawBounds computeImportedDrawBounds(
     const std::vector<odai::importer::ImportedScenePackedVertex>& vertices,
     const std::vector<std::uint32_t>& indices,

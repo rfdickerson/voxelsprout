@@ -174,6 +174,10 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--worldspace") == 0 && i + 1 < argc) {
             app.setStreamWorldspace(argv[++i]);
             conflictingShowcaseOption = true;
+        } else if (std::strcmp(argv[i], "--worldspace-composition") == 0 && i + 1 < argc) {
+            app.setWorldspaceCompositionPolicy(argv[++i]);
+        } else if (std::strcmp(argv[i], "--closed-cities") == 0) {
+            app.setWorldspaceCompositionPolicy({});
         } else if (std::strcmp(argv[i], "--plugin-add") == 0 && i + 1 < argc) {
             // An extra plugin loaded after --plugin; masters resolve on their
             // own, so "--plugin-add NevadaSkies.esp" is enough.
@@ -416,7 +420,7 @@ int main(int argc, char** argv) {
                       << "  Render a deterministic, HUD-free Imperial City Market District view\n"
                       << "  with authored weather, resident crowds, and persistent architecture.\n"
                       << "odai --showcase oblivion-anvil-harbor [--oblivion-data <Oblivion/Data>]\n"
-                      << "  Render a deterministic, HUD-free view down Anvil's authored waterfront,\n"
+                      << "  Render Anvil's authored waterfront with Oblivion HUD and town music,\n"
                       << "  with the Flowing Bowl, boardwalk, ships, and castle.\n"
                       << "odai --showcase oblivion-great-forest [--oblivion-data <Oblivion/Data>]\n"
                       << "  Render a deterministic, HUD-free woodland view along the authored\n"
@@ -509,7 +513,7 @@ int main(int argc, char** argv) {
             setenv("ODAI_FNV_FOGFAR",
                 oblivionAnvilHarborShowcase ? "170000" :
                 (oblivionGreatForestShowcase ? "90000" : "120000"), 0);
-            setenv("ODAI_FNV_NOHUD", "1", 0);
+            setenv("ODAI_FNV_NOHUD", oblivionAnvilHarborShowcase ? "0" : "1", 0);
             setenv("ODAI_PRESENT_MODE", "mailbox", 0);
             if (oblivionAnvilHarborShowcase) {
                 app.setOblivionAnvilHarborShowcase(

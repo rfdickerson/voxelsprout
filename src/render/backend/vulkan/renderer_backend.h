@@ -18,6 +18,7 @@
 #include "render/backend/vulkan/ui_renderer.h"
 #include "render/renderer_types.h"
 #include "render/present_completion_queue.h"
+#include "render/backend/vulkan/present_timing_capture.h"
 #include "render/imported_gi_occupancy.h"
 #include "render/imported_vertex_stream.h"
 #include "world/spatial_index.h"
@@ -454,6 +455,7 @@ public:
     void setDebugStatGroups(std::vector<DebugStatGroup> groups);
     void setFrameStatsVisible(bool visible);
     bool isFrameStatsVisible() const;
+    PresentFeedbackPacingStats paceFrameFromPresentFeedback(double maxFps);
     void setFramePacingSettings(const FramePacingSettings& settings);
     [[nodiscard]] FramePacingSettings framePacingSettings() const;
     [[nodiscard]] FramePacingStats framePacingStats() const;
@@ -1533,6 +1535,9 @@ private:
     // Future render-graph integration can manage this as a backend target.
     VkSwapchainKHR m_swapchain = VK_NULL_HANDLE;
     bool m_hasSurfaceCapabilities2 = false;
+    bool m_presentTimingDeviceEnabled = false;
+    bool m_presentTimingSurfaceEnabled = false;
+    std::unique_ptr<PresentTimingCapture> m_presentTimingCapture;
     bool m_presentCompletionDeviceEnabled = false;
     bool m_presentCompletionEnabled = false;
     std::uint64_t m_swapchainGeneration = 0;
@@ -2204,6 +2209,8 @@ private:
     // Existing Renderer call sites use these aliases while ownership lives in managers.
     VkPipelineLayout& m_pipelineLayout = m_pipelineManager.pipelineLayout;
     VkPipeline& m_skyboxPipeline = m_pipelineManager.skyboxPipeline;
+    VkPipeline& m_skyboxReflectionPipeline = m_pipelineManager.skyboxReflectionPipeline;
+    VkPipeline& m_importedStaticReflectionPipelineBlended = m_pipelineManager.importedStaticReflectionPipelineBlended;
     VkPipeline& m_skyCloudPipeline = m_pipelineManager.skyCloudPipeline;
     VkPipeline& m_tonemapPipeline = m_pipelineManager.tonemapPipeline;
     VkPipeline& m_importedMistParticlePipeline = m_pipelineManager.importedMistParticlePipeline;

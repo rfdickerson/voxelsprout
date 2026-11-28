@@ -37,13 +37,11 @@ constexpr std::uint32_t kMorrowindNifVersion = 0x04000002u;  // 4.0.0.2
 //   10.2.0.0  ... 0a | 00 00 02 0a |    | 0a000000 | 68000000 | 06000000 | 0a "mcarofano"
 //                 ^nl   ^version    ^end  ^userVer   ^numBlocks ^userVer2  ^export strings
 //
-// Endianness arrived at 20.0.0.4, so every field below it shifts back one byte
-// and everything after the export strings -- block-type table, per-block type
-// indices, sequential block bodies with no size table -- is byte-identical.
-//
-// 10.0.1.0 and 10.0.1.2 (64 meshes) are NOT included: User Version and the
-// export-info strings both arrive at 10.0.1.8, so those two have a genuinely
-// different header and would mis-parse silently rather than fail.
+// Early TES4 authoring meshes also use 10.0.1.0 and 10.0.1.2. Their
+// header lacks User Version; only 10.0.1.2 carries Bethesda export info.
+// The 10.1.x family additionally has per-record separators until 10.2.0.0.
+constexpr std::uint32_t kLegacyOblivionNifVersion = 0x0a000100u;
+constexpr std::uint32_t kLegacyOblivionNifVersion2 = 0x0a000102u;
 constexpr std::uint32_t kGamebryo10MinVersion = 0x0a010065u;  // 10.1.0.101
 constexpr std::uint32_t kGamebryo10MaxVersion = 0x0a020000u;  // 10.2.0.0
 // TexDesc carried two PlayStation 2 fields up to and including this version.
@@ -297,6 +295,8 @@ bool parseHeader(ByteCursor& cursor, NifHeader& header, std::string& outError) {
         header.inlineBlockTypes = true;
         header.wideBools = true;
     } else if (header.version == kOblivionNifVersion || header.version == kOblivionNifVersion5 ||
+               header.version == kLegacyOblivionNifVersion ||
+               header.version == kLegacyOblivionNifVersion2 ||
                (header.version >= kGamebryo10MinVersion &&
                 header.version <= kGamebryo10MaxVersion)) {
         header.sequentialBlocks = true;
@@ -312,7 +312,7 @@ bool parseHeader(ByteCursor& cursor, NifHeader& header, std::string& outError) {
                       (header.version >> 16) & 0xFFu, (header.version >> 8) & 0xFFu,
                       header.version & 0xFFu);
         outError = "Unsupported NIF version " + std::string(found) + " (\"" + magicLine +
-                   "\"); 4.0.0.2, 20.0.0.4, 20.0.0.5 and 20.2.0.7 are supported";
+                   "\"); 4.0.0.2, 10.0.1.0/2, 10.1.0.101 through 10.2.0.0, 20.0.0.4/5 and 20.2.0.7 are supported";
         return false;
     }
     // 4.0.0.2 predates the endianness byte, the user version and the export
@@ -336,17 +336,25 @@ bool parseHeader(ByteCursor& cursor, NifHeader& header, std::string& outError) {
         }
     }
     std::uint32_t numBlocks = 0;
-    if (!cursor.read(header.userVersion) || !cursor.read(numBlocks) || !cursor.read(header.userVersion2)) {
+    if ((header.version >= 0x0a000108u && !cursor.read(header.userVersion)) ||
+        !cursor.read(numBlocks)) {
         outError = "Truncated NIF header";
         return false;
     }
-
-    // Creator + two export-info sized strings (u8-length-prefixed); content unused.
-    for (int i = 0; i < 3; ++i) {
-        std::string unused;
-        if (!cursor.readSizedString<std::uint8_t>(unused)) {
-            outError = "Truncated NIF header export-info strings";
-            return false;
+    // 10.0.1.2 has Bethesda's export header without a user-version field;
+    // 10.0.1.0 has neither. Later Bethesda streams identify it by user version.
+    const bool hasBethesdaHeader = header.version == 0x0a000102u ||
+        (header.userVersion >= 3u && header.version >= 0x0a010000u &&
+         (header.userVersion <= 11u || header.version >= kOblivionNifVersion));
+    if (hasBethesdaHeader) {
+        if (!cursor.read(header.userVersion2)) {
+            outError = "Truncated NIF Bethesda stream header"; return false;
+        }
+        for (int i = 0; i < 3; ++i) {
+            std::string unused;
+            if (!cursor.readSizedString<std::uint8_t>(unused)) {
+                outError = "Truncated NIF header export-info strings"; return false;
+            }
         }
     }
 
@@ -1265,7 +1273,7 @@ struct GeometryBlock {
     std::vector<float> positions;
     std::vector<float> normals;
     std::vector<float> uvs;  // selected/default UV set, 2 floats per vertex
-    std::vector<std::vector<float>> uvSets; // TES3 authored sets
+    std::vector<std::vector<float>> uvSets; // TES3/TES4 authored sets
     // RGBA per vertex, 0-1. Empty when the source stored none, which is the
     // common case -- most meshes carry no vertex colour at all.
     //
@@ -2009,7 +2017,7 @@ bool readNiTriBasedGeomDataPrefix(ByteCursor& cursor, GeometryBlock& out,
     }
     std::uint8_t keepFlags = 0;
     std::uint8_t compressFlags = 0;
-    if (!cursor.read(keepFlags) || !cursor.read(compressFlags)) {
+    if (version >= 0x0a010000u && (!cursor.read(keepFlags) || !cursor.read(compressFlags))) {
         return false;
     }
     std::uint8_t hasVertices = 0;
@@ -2106,26 +2114,20 @@ bool readNiTriBasedGeomDataPrefix(ByteCursor& cursor, GeometryBlock& out,
         }
     }
 
-    // UV set 0 is kept; any further sets are skipped. Without UVs nothing
-    // downstream can texture this geometry, which is why they are read rather
-    // than stepped over as they used to be.
-    const std::uint16_t uvSetCount = ((vectorFlags & kHasUvBit) != 0u) ? 1u : 0u;
-    if (uvSetCount != 0u) {
-        out.uvs.resize(static_cast<std::size_t>(numVertices) * 2u);
-        for (std::uint16_t i = 0; i < numVertices; ++i) {
-            float uv[2];
-            if (!cursor.read(uv)) {
-                return false;
-            }
-            out.uvs[(i * 2u) + 0] = uv[0];
-            out.uvs[(i * 2u) + 1] = uv[1];
-        }
-        const std::size_t remainingSets = static_cast<std::size_t>(uvSetCount) - 1u;
-        if (remainingSets != 0u) {
-            cursor.seekAbsolute(
-                cursor.pos() + (remainingSets * static_cast<std::size_t>(numVertices) * 2u * sizeof(float)));
-        }
+    // TES4 uses stock NiGeometryDataFlags (a six-bit set count). The
+    // 20.2 Bethesda format uses BSGeometryDataFlags (one has-UV bit).
+    const bool classic = version <= kOblivionNifVersion5;
+    const std::uint16_t uvSetCount = classic ? vectorFlags & 0x3fu
+        : ((vectorFlags & kHasUvBit) != 0u ? 1u : 0u);
+    const std::size_t setBytes = static_cast<std::size_t>(numVertices) * 2u * sizeof(float);
+    if (static_cast<std::size_t>(uvSetCount) * setBytes > cursor.size() - cursor.pos()) return false;
+    if (classic) out.uvSets.resize(uvSetCount);
+    for (std::uint16_t set = 0; set < uvSetCount; ++set) {
+        auto& values = classic ? out.uvSets[set] : out.uvs;
+        values.resize(static_cast<std::size_t>(numVertices) * 2u);
+        if (!cursor.readBytes(values.data(), setBytes)) return false;
     }
+    if (classic && !out.uvSets.empty()) out.uvs = out.uvSets.front();
 
     std::uint16_t consistencyType = 0;
     if (!cursor.read(consistencyType)) {
@@ -2140,13 +2142,13 @@ bool readNiTriBasedGeomDataPrefix(ByteCursor& cursor, GeometryBlock& out,
 }
 
 // NiTriShapeData tail: an explicit triangle list.
-bool readNiTriShapeDataTail(ByteCursor& cursor, std::uint16_t numTriangles, GeometryBlock& out) {
+bool readNiTriShapeDataTail(ByteCursor& cursor, std::uint16_t numTriangles, GeometryBlock& out, std::uint32_t version) {
     std::uint32_t numTrianglePoints = 0;
     if (!cursor.read(numTrianglePoints)) {
         return false;
     }
-    std::uint8_t hasTriangles = 0;
-    if (!cursor.read(hasTriangles)) {
+    std::uint8_t hasTriangles = 1;
+    if (version >= 0x0a010000u && !cursor.read(hasTriangles)) {
         return false;
     }
     if (hasTriangles != 0u) {
@@ -2168,7 +2170,7 @@ bool readNiTriShapeDataTail(ByteCursor& cursor, std::uint16_t numTriangles, Geom
 // triangle list the rest of the pipeline already consumes. This is the
 // dominant geometry form in Fallout: New Vegas — strips outnumber explicit
 // triangle lists roughly 5.7 to 1 across the retail meshes.
-bool readNiTriStripsDataTail(ByteCursor& cursor, GeometryBlock& out) {
+bool readNiTriStripsDataTail(ByteCursor& cursor, GeometryBlock& out, std::uint32_t version) {
     std::uint16_t numStrips = 0;
     if (!cursor.read(numStrips)) {
         return false;
@@ -2179,8 +2181,8 @@ bool readNiTriStripsDataTail(ByteCursor& cursor, GeometryBlock& out) {
             return false;
         }
     }
-    std::uint8_t hasPoints = 0;
-    if (!cursor.read(hasPoints)) {
+    std::uint8_t hasPoints = 1;
+    if (version >= 0x0a000103u && !cursor.read(hasPoints)) {
         return false;
     }
     if (hasPoints == 0u) {
@@ -2215,8 +2217,8 @@ bool readGeometryData(ByteCursor& cursor, std::size_t blockEnd, bool isStrips, b
     if (!readNiTriBasedGeomDataPrefix(cursor, out, numTriangles, version)) {
         return false;
     }
-    const bool tailOk = isStrips ? readNiTriStripsDataTail(cursor, out)
-                                 : readNiTriShapeDataTail(cursor, numTriangles, out);
+    const bool tailOk = isStrips ? readNiTriStripsDataTail(cursor, out, version)
+                                 : readNiTriShapeDataTail(cursor, numTriangles, out, version);
     if (!tailOk) {
         return false;
     }
@@ -2324,6 +2326,7 @@ bool consumeTexDesc(ByteCursor& cursor, std::uint32_t version) {
     if (version <= kPs2TexDescMaxVersion && !consumeSkip(cursor, 2u + 2u)) {
         return false;
     }
+    if (version < 0x0a010000u) return true;
     std::uint8_t hasTransform = 0;
     if (!cursor.read(hasTransform)) {
         return false;
@@ -2340,7 +2343,7 @@ bool consumeNiGeometryData(ByteCursor& cursor, std::uint16_t& outNumVertices,
         return false;
     }
     if (!cursor.read(numVertices) ||
-        !consumeSkip(cursor, 2u)) {  // numVertices, keep+compress flags
+        (version >= 0x0a010000u && !consumeSkip(cursor, 2u))) {  // keep+compress flags
         return false;
     }
     outNumVertices = numVertices;
@@ -2454,7 +2457,9 @@ bool consumeKeyframeData(ByteCursor& cursor, bool xyzHasAxisOrder) {
 // Consumes exactly one block of `typeName`. False means "this reader does not
 // know how long that block is", which fails the file.
 bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
-                          std::uint32_t version) {
+                          std::uint32_t version, std::uint32_t bsVersion) {
+    // NifTools nif.xml: early HavokMaterial includes an extra uint32.
+    const std::size_t legacyHavokMaterialBytes = version <= 0x0a000102u ? 4u : 0u;
     const auto consumeParticleModifierPrefix = [&cursor]() {
         // Inline modifier name, execution order, particle-system target and
         // active byte.
@@ -2468,68 +2473,78 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
             version <= kGamebryo10MaxVersion ? 52u : 56u;
         return consumeParticleModifierPrefix() && consumeSkip(cursor, emitterBytes);
     };
+    const auto consumeSingleInterpPrefix = [&]() {
+        const std::size_t managerByte = version >= 0x0a010068u && version <= 0x0a01006cu ? 1u : 0u;
+        return consumeSkip(cursor, 26u + managerByte + (version >= 0x0a010068u ? 4u : 0u));
+    };
     // --- Havok. Skipped entirely; only the byte counts matter. ---
     if (typeName == "bhkCollisionObject") {
         // NiCollisionObject target ref, Havok's 16-bit flags, and body ref.
         return consumeSkip(cursor, 4u + 2u + 4u);
     }
     if (typeName == "bhkPCollisionObject" || typeName == "bhkSPCollisionObject") {
-        // Oblivion's phantom collision variants omit the ordinary object's
-        // back-pointer to its target node: only u16 flags and the phantom-body
-        // ref are serialized. FireOpen*Smoke provides the retail control case;
-        // reading these as bhkCollisionObject over-consumes the next inline
-        // NiNode name by four bytes.
-        return consumeSkip(cursor, 2u + 4u);
+        // NiCollisionObject target, u16 flags, phantom body link.
+        return consumeSkip(cursor, 4u + 2u + 4u);
     }
     if (typeName == "bhkBlendCollisionObject") {
         // bhkCollisionObject plus the two blend gains (hierarchy and
         // velocity). Treating the flags as a dword and omitting the second
         // gains consumed only ten bytes, leaving every Oblivion actor skeleton
         // eight bytes out of phase at the following NiNode.
-        return consumeSkip(cursor, 4u + 2u + 4u + 4u + 4u);
+        return consumeSkip(cursor, 4u + 2u + 4u + 4u + 4u + (bsVersion < 9u ? 8u : 0u));
+    }
+    if (typeName == "bhkMeshShape" && version == 0x0a000100u) {
+        return consumeSkip(cursor, 36u) && consumeCountedArray(cursor, 12u) &&
+            consumeSkip(cursor, 12u) && consumeCountedArray(cursor, 4u);
+    }
+    if (typeName == "bhkMultiSphereShape") {
+        return consumeSkip(cursor, legacyHavokMaterialBytes + 4u + 12u) &&
+            consumeCountedArray(cursor, 16u);
     }
     if (typeName == "bhkRigidBody" || typeName == "bhkRigidBodyT") {
         // bhkRigidBodyT stores the same bytes; the T only changes whether the
-        // translation and rotation are honoured.
-        return consumeSkip(cursor, 228u) && consumeCountedArray(cursor, 4u) &&
+        // translation and rotation are honoured. Early world objects add four
+        // bytes, while rigid-body info lacks 16 filter and 12 velocity bytes.
+        return consumeSkip(cursor, version < 0x0a010000u ? 204u : 228u) && consumeCountedArray(cursor, 4u) &&
                consumeSkip(cursor, 4u);
     }
     if (typeName == "bhkMoppBvTreeShape") {
         std::uint32_t moppSize = 0;
         return consumeSkip(cursor, 4u + 12u + 4u) && cursor.read(moppSize) &&
-               consumeSkip(cursor, 16u) && consumeSkip(cursor, moppSize);
+               consumeSkip(cursor, version >= 0x0a010000u ? 16u : 0u) && consumeSkip(cursor, moppSize);
     }
     if (typeName == "bhkNiTriStripsShape") {
-        return consumeSkip(cursor, 4u + 4u + 20u + 4u + 16u) &&
+        return consumeSkip(cursor, 4u + 4u + legacyHavokMaterialBytes + 20u + 4u +
+                           (version >= 0x0a010000u ? 16u : 0u)) &&
                consumeCountedArray(cursor, 4u) && consumeCountedArray(cursor, 4u);
     }
+    if (typeName == "bhkConvexSweepShape") {
+        return consumeSkip(cursor, 4u + 4u + legacyHavokMaterialBytes + 4u + 12u);
+    }
     if (typeName == "bhkConvexVerticesShape") {
-        return consumeSkip(cursor, 4u + 4u + 12u + 12u) &&
+        return consumeSkip(cursor, 4u + legacyHavokMaterialBytes + 4u + 12u + 12u) &&
                consumeCountedArray(cursor, 16u) && consumeCountedArray(cursor, 16u);
     }
     if (typeName == "bhkSimpleShapePhantom") {
-        // bhkWorldObject: shape ref, HavokFilter, and world-object info. The
-        // older 20.0.0.4 spelling carries one additional unknown u32 after the
-        // shape ref; Oblivion's 20.0.0.5 meshes do not. The concrete phantom
-        // then appends two unused u32s and a packed float4x4 transform.
-        const std::size_t worldObjectBytes =
-            4u + (version <= kOblivionNifVersion ? 4u : 0u) + 4u + 20u;
-        return consumeSkip(cursor, worldObjectBytes + 8u + 64u);
+        // Shape ref, HavokFilter and 20-byte world-object info, followed
+        // by eight unused bytes and the transform. The next four bytes are
+        // the collision object's target link, not part of this phantom.
+        return consumeSkip(cursor, 28u + 8u + 64u);
     }
     if (typeName == "bhkBoxShape") {
-        return consumeSkip(cursor, 32u);
+        return consumeSkip(cursor, 32u + legacyHavokMaterialBytes);
     }
     if (typeName == "bhkCapsuleShape") {
-        return consumeSkip(cursor, 48u);
+        return consumeSkip(cursor, 48u + legacyHavokMaterialBytes);
     }
     if (typeName == "bhkSphereShape") {
-        return consumeSkip(cursor, 8u);
+        return consumeSkip(cursor, 8u + legacyHavokMaterialBytes);
     }
     if (typeName == "bhkTransformShape" || typeName == "bhkConvexTransformShape") {
-        return consumeSkip(cursor, 84u);
+        return consumeSkip(cursor, 84u + legacyHavokMaterialBytes);
     }
     if (typeName == "bhkListShape") {
-        return consumeCountedArray(cursor, 4u) && consumeSkip(cursor, 4u + 12u + 12u) &&
+        return consumeCountedArray(cursor, 4u) && consumeSkip(cursor, 4u + legacyHavokMaterialBytes + 12u + 12u) &&
                consumeCountedArray(cursor, 4u);
     }
     if (typeName == "bhkPackedNiTriStripsShape") {
@@ -2612,10 +2627,11 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
     // stop failing wholesale -- a creature mesh usually carries plenty of
     // unskinned geometry alongside. ---
     if (typeName == "NiSkinInstance") {
-        // data ref + (partition ref, 10.1.0.101+ which is all of 10.x/20.x) +
+        // data ref + (partition ref, 10.1.0.101+) +
         // skeleton-root ptr, then a counted bone-ref array. Per OpenMW's
         // NiSkinInstance::read.
-        return consumeSkip(cursor, 12u) && consumeCountedArray(cursor, 4u);
+        return consumeSkip(cursor, version >= 0x0a010065u ? 12u : 8u) &&
+            consumeCountedArray(cursor, 4u);
     }
     if (typeName == "NiSkinData") {
         // Per OpenMW's NiSkinData::read at this generation: overall transform
@@ -2627,6 +2643,7 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
         std::uint32_t boneCount = 0;
         std::uint8_t hasVertexWeights = 0;
         if (!consumeSkip(cursor, 52u) || !cursor.read(boneCount) ||
+            (version <= 0x0a010000u && !consumeSkip(cursor, 4u)) ||
             !cursor.read(hasVertexWeights)) {
             return false;
         }
@@ -2643,28 +2660,44 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
         return true;
     }
     if (typeName == "NiControllerSequence") {
-        // Only the 10.1.0.106+ layout; the handful of older files keep failing
-        // as they did. Per OpenMW's NiSequence/NiControllerSequence::read:
-        // sized-string name, u32 block count, u32 arrayGrowBy, then per
-        // controlled block interpolator+controller refs, a priority byte
-        // (Bethesda), a string-palette ref and five palette offsets -- 33
-        // bytes -- then weight, text-keys ref, extrapolation, frequency,
-        // start, stop (24), the manager ptr (4), the accum-root name, and a
-        // string-palette ref at 10.1.0.113+.
+        // 10.1.0.106 has blend links and inline controlled-block strings;
+        // 10.2+ uses a palette and offsets. Phase persists through 10.4.0.1,
+        // and 10.1.0.106 alone has the play-backwards byte before manager.
         constexpr std::uint32_t kSequenceModernMinVersion = 0x0a01006au;  // 10.1.0.106
         constexpr std::uint32_t kSequencePaletteMinVersion = 0x0a010071u; // 10.1.0.113
         if (version < kSequenceModernMinVersion) {
-            return false;
+            std::uint32_t count = 0;
+            if (!consumeSizedString(cursor)) return false;
+            if (version <= 0x0a010067u &&
+                (!consumeSizedString(cursor) || !consumeSkip(cursor, 4u))) return false;
+            if (!cursor.read(count)) return false;
+            for (std::uint32_t i = 0; i < count; ++i) {
+                if (version <= 0x0a010067u) {
+                    if (!consumeSizedString(cursor) || !consumeSkip(cursor, 4u)) return false;
+                } else {
+                    if (!consumeSkip(cursor, 4u + 4u + 2u)) return false;
+                    for (int name = 0; name < 5; ++name)
+                        if (!consumeSizedString(cursor)) return false;
+                }
+            }
+            return true;
         }
         std::uint32_t blockCount = 0;
         if (!consumeSizedString(cursor) || !cursor.read(blockCount) ||
             !consumeSkip(cursor, 4u)) {
             return false;
         }
-        if (!consumeSkip(cursor, static_cast<std::size_t>(blockCount) * 33u)) {
-            return false;
+        for (std::uint32_t block = 0; block < blockCount; ++block) {
+            if (!consumeSkip(cursor, 8u + (version <= 0x0a01006eu ? 6u : 0u) + 1u)) return false;
+            if (version >= 0x0a020000u) {
+                if (!consumeSkip(cursor, 24u)) return false; // palette and five offsets
+            } else {
+                for (int name = 0; name < 5; ++name)
+                    if (!consumeSizedString(cursor)) return false;
+            }
         }
-        if (!consumeSkip(cursor, 24u + 4u)) {
+        if (!consumeSkip(cursor, 24u + (version <= 0x0a040001u ? 4u : 0u) +
+                         (version == 0x0a01006au ? 1u : 0u) + 4u)) {
             return false;
         }
         if (!consumeSizedString(cursor)) {
@@ -2696,15 +2729,17 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
             if (!consumeSkip(cursor, static_cast<std::size_t>(numBones) * 2u)) {
                 return false;
             }
-            std::uint8_t present = 0;
-            if (!cursor.read(present)) {
+            std::uint8_t present = 1;
+            present = 1u;
+            if (version >= 0x0a010000u && !cursor.read(present)) {
                 return false;
             }
             if (present != 0u &&
                 !consumeSkip(cursor, static_cast<std::size_t>(numVertices) * 2u)) {
                 return false;
             }
-            if (!cursor.read(present)) {
+            present = 1u;
+            if (version >= 0x0a010000u && !cursor.read(present)) {
                 return false;
             }
             if (present != 0u &&
@@ -2720,7 +2755,8 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
                 }
                 stripIndexTotal += stripLength;
             }
-            if (!cursor.read(present)) {
+            present = 1u;
+            if (version >= 0x0a010000u && !cursor.read(present)) {
                 return false;
             }
             if (present != 0u) {
@@ -2742,17 +2778,17 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
         return true;
     }
     // The plain interpolators are a default value and a data ref. Per OpenMW's
-    // TypedNiInterpolator; NiQuatTransform's per-component valid flags left at
-    // 10.1.0.110, below which none of these files sit in practice -- gated
-    // anyway so an older one fails loudly rather than desynchronizing.
+    // TypedNiInterpolator; NiQuatTransform's three per-component validity
+    // bytes are present through 10.1.0.109, including old retail skeletons.
     if (typeName == "NiTransformInterpolator") {
         constexpr std::uint32_t kQuatTransformFlagsBelow = 0x0a01006eu;  // 10.1.0.110
-        return version >= kQuatTransformFlagsBelow && consumeSkip(cursor, 12u + 16u + 4u + 4u);
+        return consumeSkip(cursor, 12u + 16u + 4u + 4u +
+            (version < kQuatTransformFlagsBelow ? 3u : 0u));
     }
     if (typeName == "NiFloatInterpolator") {
         return consumeSkip(cursor, 4u + 4u);
     }
-    if (typeName == "NiBoolInterpolator") {
+    if (typeName == "NiBoolInterpolator" || typeName == "NiBoolTimelineInterpolator") {
         return consumeSkip(cursor, 1u + 4u);
     }
     if (typeName == "NiPoint3Interpolator") {
@@ -2778,6 +2814,21 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
     if (typeName == "NiPSysColorModifier") {
         return consumeParticleModifierPrefix() && consumeSkip(cursor, 4u);
     }
+    if (typeName == "BSWindModifier" || typeName == "NiPSysColliderManager" ||
+        typeName == "BSParentVelocityModifier") {
+        return consumeParticleModifierPrefix() && consumeSkip(cursor, 4u);
+    }
+    if (typeName == "NiPSysSphericalCollider" || typeName == "NiPSysPlanarCollider") {
+        // Bounce, two bools, four links, then the derived volume.
+        return consumeSkip(cursor, 22u + (typeName == "NiPSysSphericalCollider" ? 4u : 32u));
+    }
+    if (typeName == "NiPSysDragModifier" || typeName == "NiPSysBombModifier") {
+        return consumeParticleModifierPrefix() &&
+            consumeSkip(cursor, typeName == "NiPSysDragModifier" ? 28u : 32u);
+    }
+    if (typeName == "NiPSysMeshUpdateModifier") {
+        return consumeParticleModifierPrefix() && consumeCountedArray(cursor, 4u);
+    }
     if (typeName == "NiPSysPositionModifier") {
         return consumeParticleModifierPrefix();
     }
@@ -2797,6 +2848,17 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
         return consumeParticleModifierPrefix() &&
                consumeSkip(cursor, 2u + 4u + 2u + 2u + 4u + 4u + 4u + 4u);
     }
+    if (typeName == "NiPSysMeshEmitter") {
+        return consumeParticleEmitterPrefix() && consumeCountedArray(cursor, 4u) &&
+               consumeSkip(cursor, 4u + 4u + 12u);
+    }
+    if (typeName == "BSPSysArrayEmitter") {
+        return consumeParticleEmitterPrefix() && consumeSkip(cursor, 4u);
+    }
+    if (typeName == "NiPSysSphereEmitter") {
+        return consumeParticleEmitterPrefix() &&
+            consumeSkip(cursor, (version >= 0x0a010000u ? 4u : 0u) + 4u);
+    }
     if (typeName == "NiPSysCylinderEmitter") {
         return consumeParticleEmitterPrefix() && consumeSkip(cursor, 4u + 4u + 4u);
     }
@@ -2807,8 +2869,11 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
         // NiInterpController prefix, u16 extra flags, data ref, u8 always
         // active, then (this generation) a counted interpolator-ref list and a
         // Bethesda-only counted u32 array.
-        return consumeSkip(cursor, 26u + 2u + 4u + 1u) && consumeCountedArray(cursor, 4u) &&
-               consumeCountedArray(cursor, 4u);
+        const std::size_t managerByte = version >= 0x0a010068u && version <= 0x0a01006cu ? 1u : 0u;
+        if (!consumeSkip(cursor, 26u + managerByte + (version >= 0x0a000102u ? 2u : 0u) + 4u + 1u))
+            return false;
+        if (version >= 0x0a01006au && !consumeCountedArray(cursor, 4u)) return false;
+        return version < 0x0a020000u || bsVersion <= 9u || consumeCountedArray(cursor, 4u);
     }
     if (typeName == "NiBSBoneLODController") {
         // NiTimeController prefix, u32 LOD, u32 group count, u32 group size,
@@ -2851,7 +2916,8 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
             return false;
         }
         for (std::uint32_t morph = 0; morph < morphCount; ++morph) {
-            if (!consumeSizedString(cursor) ||
+            if ((version >= 0x0a01006au && !consumeSizedString(cursor)) ||
+                (version >= 0x0a010068u && bsVersion < 10u && !consumeSkip(cursor, 4u)) ||
                 !consumeSkip(cursor, static_cast<std::size_t>(vertexCount) * 12u)) {
                 return false;
             }
@@ -2873,25 +2939,45 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
     if (typeName == "NiBSplineBasisData") {
         return consumeSkip(cursor, 4u);
     }
-    if (typeName == "NiVisController") {
-        return consumeSkip(cursor, 26u + 4u);  // controller prefix + interpolator
+    if (typeName == "NiVisController" || typeName == "NiAlphaController") {
+        return consumeSingleInterpPrefix() &&
+            (version >= 0x0a010068u || consumeSkip(cursor, 4u));
     }
     if (typeName == "bhkBlendController") {
         return consumeSkip(cursor, 26u + 4u);  // controller prefix + key count (0)
     }
     if (typeName == "NiTextureTransformController") {
         // Prefix + interpolator, u8 shader map, u32 texture slot, u32 member.
-        return consumeSkip(cursor, 26u + 4u + 1u + 4u + 4u);
+        return consumeSingleInterpPrefix() && consumeSkip(cursor, 1u + 4u + 4u) &&
+            (version >= 0x0a010068u || consumeSkip(cursor, 4u));
+    }
+    if (typeName == "NiPSysModifierActiveCtlr" ||
+        typeName == "NiPSysEmitterSpeedCtlr" ||
+        typeName == "NiPSysEmitterLifeSpanCtlr" ||
+        typeName == "NiPSysEmitterInitialRadiusCtlr" ||
+        typeName == "NiPSysEmitterDeclinationCtlr" ||
+        typeName == "NiPSysEmitterDeclinationVarCtlr" ||
+        typeName == "NiPSysEmitterPlanarAngleCtlr" ||
+        typeName == "NiPSysEmitterPlanarAngleVarCtlr") {
+        const bool interpolator = version >= 0x0a010068u;
+        const std::size_t managerByte = version >= 0x0a010068u && version <= 0x0a01006cu ? 1u : 0u;
+        return consumeSkip(cursor, 26u + managerByte + (interpolator ? 4u : 0u)) &&
+            consumeSizedString(cursor) && (interpolator || consumeSkip(cursor, 4u));
+    }
+    if (typeName == "NiPSysGravityStrengthCtlr") {
+        return consumeSingleInterpPrefix() && consumeSizedString(cursor) &&
+            (version >= 0x0a010068u || consumeSkip(cursor, 4u));
     }
     if (typeName == "NiPSysEmitterCtlr") {
         // NiPSysModifierCtlr (prefix + interpolator + modifier name), then the
         // visibility interpolator ref.
-        return consumeSkip(cursor, 26u + 4u) && consumeSizedString(cursor) &&
+        return consumeSingleInterpPrefix() && consumeSizedString(cursor) &&
                consumeSkip(cursor, 4u);
     }
     if (typeName == "NiFlipController") {
         // NiFloatInterpController, texture slot and source-texture ref list.
-        return consumeSkip(cursor, 26u + 4u + 4u) && consumeCountedArray(cursor, 4u);
+        return consumeSingleInterpPrefix() && consumeSkip(cursor, 4u +
+            (version <= 0x0a010067u ? 8u : 0u)) && consumeCountedArray(cursor, 4u);
     }
     if (typeName == "NiDefaultAVObjectPalette") {
         // Scene ptr, then a u32-counted list of (sized string, object ref).
@@ -2908,7 +2994,9 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
     }
     if (typeName == "NiMaterialColorController") {
         // NiPoint3InterpController (prefix + interpolator) + u16 target colour.
-        return consumeSkip(cursor, 26u + 4u + 2u);
+        return consumeSingleInterpPrefix() &&
+            consumeSkip(cursor, version >= 0x0a010000u ? 2u : 0u) &&
+            (version >= 0x0a010068u || consumeSkip(cursor, 4u));
     }
     if (typeName == "NiPSysUpdateCtlr" || typeName == "NiPSysResetOnLoopCtlr") {
         return consumeSkip(cursor, 26u);  // a bare NiTimeController
@@ -2919,11 +3007,26 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
         // weight threshold; unless flag bit 0 (manager-controlled), four more
         // bytes of indices, four floats, and item-count entries of ref + two
         // weights + a priority byte + an ease spinner (17 bytes). The typed
-        // variants append their default value; the transform one appends a
-        // NiQuatTransform, whose per-component flags left at 10.1.0.110.
+        // scalar/vector variants append a default value. Transform variants
+        // have no value at these versions (removed at 10.1.0.110).
         constexpr std::uint32_t kBlendModernMinVersion = 0x0a010070u;  // 10.1.0.112
         if (version < kBlendModernMinVersion) {
-            return false;
+            std::uint16_t arraySize = 0;
+            const bool shortFields = version <= 0x0a01006du;
+            if (shortFields) {
+                if (!cursor.read(arraySize) || !consumeSkip(cursor, 2u)) return false;
+            } else {
+                std::uint8_t count = 0;
+                if (!cursor.read(count)) return false;
+                arraySize = count;
+            }
+            if (!consumeSkip(cursor, std::size_t(arraySize) * (shortFields ? 20u : 17u)) ||
+                !consumeSkip(cursor, 1u + 4u + 1u + (shortFields ? 4u : 2u) +
+                    (version >= 0x0a01006cu ? 8u : 0u) + (shortFields ? 8u : 2u))) return false;
+            const std::size_t valueBytes = typeName == "NiBlendTransformInterpolator"
+                ? (shortFields ? 35u : 0u) : typeName == "NiBlendBoolInterpolator" ? 1u
+                : typeName == "NiBlendFloatInterpolator" ? 4u : 12u;
+            return consumeSkip(cursor, valueBytes);
         }
         std::uint8_t blendFlags = 0;
         std::uint8_t itemCount = 0;
@@ -2938,7 +3041,8 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
         }
         std::size_t valueBytes = 0;
         if (typeName == "NiBlendTransformInterpolator") {
-            valueBytes = 32u;
+            // Transform defaults were removed at 10.1.0.110.
+            valueBytes = 0u;
         } else if (typeName == "NiBlendBoolInterpolator") {
             valueBytes = 1u;
         } else if (typeName == "NiBlendFloatInterpolator") {
@@ -2955,10 +3059,14 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
         return consumeSkip(cursor, 26u + 1u) && consumeCountedArray(cursor, 4u) &&
                consumeSkip(cursor, 4u);
     }
-    if (typeName == "NiTransformController") {
-        // NiSingleInterpController: the NiTimeController prefix + one
-        // interpolator ref.
-        return consumeSkip(cursor, 26u + 4u);
+    if (typeName == "BSKeyframeController") {
+        return consumeSingleInterpPrefix() &&
+            (version >= 0x0a010068u || consumeSkip(cursor, 4u)) && consumeSkip(cursor, 4u);
+    }
+    if (typeName == "NiTransformController" || typeName == "NiKeyframeController") {
+        // Modern interpolator link or the legacy keyframe-data link.
+        return consumeSingleInterpPrefix() &&
+            (version >= 0x0a010068u || consumeSkip(cursor, 4u));
     }
     if (typeName == "NiMultiTargetTransformController") {
         // NiInterpController carries NO interpolator ref of its own; the
@@ -3001,6 +3109,12 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
         return true;
     }
 
+    if (typeName == "NiCamera") {
+        return consumeNiAvObject(cursor) && consumeSkip(cursor,
+            (version >= 0x0a010000u ? 3u : 0u) + 24u + 16u + 4u + 4u + 4u +
+            (version >= 0x04020100u ? 4u : 0u));
+    }
+
     // --- Nodes and geometry. ---
     if (typeName == "NiNode" || typeName == "NiBillboardNode" ||
         typeName == "BSFadeNode" || typeName == "NiSwitchNode" ||
@@ -3020,8 +3134,10 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
         // plus ambient/diffuse/specular RGB. These embedded lights are not
         // rendered from the static mesh, but their exact size is mandatory:
         // rejecting the block discarded the complete retail statue NIF.
-        if (!consumeNiAvObject(cursor) || !consumeSkip(cursor, 1u) ||
-            !consumeCountedArray(cursor, 4u) || !consumeSkip(cursor, 40u)) {
+        if (!consumeNiAvObject(cursor) ||
+            (version >= 0x0a01006au && !consumeSkip(cursor, 1u)) ||
+            ((version >= 0x0a010000u || version <= kMorrowindNifVersion) &&
+                !consumeCountedArray(cursor, 4u)) || !consumeSkip(cursor, 40u)) {
             return false;
         }
         if (typeName == "NiPointLight") {
@@ -3043,7 +3159,7 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
         }
         return hasShader == 0u || (consumeSizedString(cursor) && consumeSkip(cursor, 4u));
     }
-    if (typeName == "NiParticleSystem") {
+    if (typeName == "NiParticleSystem" || typeName == "NiMeshParticleSystem") {
         // Oblivion's NiParticleSystem still inherits NiGeometry: AV object,
         // data/skin refs, MaterialData, then world-space and modifier refs.
         if (!consumeNiAvObject(cursor) || !consumeSkip(cursor, 8u)) {
@@ -3059,10 +3175,10 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
     if (typeName == "NiTriShapeData") {
         std::uint16_t numVertices = 0;
         std::uint16_t numTriangles = 0;
-        std::uint8_t hasTriangles = 0;
+        std::uint8_t hasTriangles = 1;
         std::uint16_t matchGroups = 0;
         if (!consumeNiGeometryData(cursor, numVertices, version) || !cursor.read(numTriangles) ||
-            !consumeSkip(cursor, 4u) || !cursor.read(hasTriangles)) {
+            !consumeSkip(cursor, 4u) || (version >= 0x0a010000u && !cursor.read(hasTriangles))) {
             return false;
         }
         if (hasTriangles != 0u &&
@@ -3096,13 +3212,13 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
             }
             totalPoints += length;
         }
-        std::uint8_t hasPoints = 0;
-        if (!cursor.read(hasPoints)) {
+        std::uint8_t hasPoints = 1;
+        if (version >= 0x0a000103u && !cursor.read(hasPoints)) {
             return false;
         }
         return hasPoints == 0u || consumeSkip(cursor, totalPoints * 2u);
     }
-    if (typeName == "NiPSysData") {
+    if (typeName == "NiPSysData" || typeName == "NiMeshPSysData") {
         std::uint16_t numVertices = 0;
         if (!consumeNiGeometryData(cursor, numVertices, version)) {
             return false;
@@ -3145,10 +3261,23 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
                 return false;
             }
         }
-        return consumeSkip(cursor, 2u + 2u);
+        if (!consumeSkip(cursor, 2u + 2u)) return false;
+        if (typeName == "NiMeshPSysData") {
+            if (version >= 0x0a020000u &&
+                (!consumeSkip(cursor, 5u) || !consumeCountedArray(cursor, 4u))) return false;
+            return consumeSkip(cursor, 4u);
+        }
+        return true;
+    }
+
+    if (typeName == "NiBooleanExtraData") {
+        return consumeSizedString(cursor) && consumeSkip(cursor, 1u);
     }
 
     // --- Properties. ---
+    if (typeName == "NiFogProperty") {
+        return consumeNiObjectNet(cursor) && consumeSkip(cursor, 18u);
+    }
     if (typeName == "NiAlphaProperty") {
         return consumeNiObjectNet(cursor) && consumeSkip(cursor, 3u);
     }
@@ -3163,14 +3292,14 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
         return consumeNiObjectNet(cursor) && consumeSkip(cursor, 10u);
     }
     if (typeName == "NiStencilProperty") {
-        return consumeNiObjectNet(cursor) && consumeSkip(cursor, 29u);
+        return consumeNiObjectNet(cursor) && consumeSkip(cursor, 29u + (version <= 0x0a000102u ? 2u : 0u));
     }
     if (typeName == "NiMaterialProperty") {
-        return consumeNiObjectNet(cursor) && consumeSkip(cursor, 48u + 4u + 4u);
+        return consumeNiObjectNet(cursor) && consumeSkip(cursor, 48u + 4u + 4u + (version <= 0x0a000102u ? 2u : 0u));
     }
     if (typeName == "NiTexturingProperty") {
         std::uint32_t textureCount = 0;
-        if (!consumeNiObjectNet(cursor) || !consumeSkip(cursor, 4u) ||
+        if (!consumeNiObjectNet(cursor) || !consumeSkip(cursor, 4u + (version <= 0x0a000102u ? 2u : 0u)) ||
             !cursor.read(textureCount)) {
             return false;
         }
@@ -3225,10 +3354,14 @@ bool consumeOblivionBlock(ByteCursor& cursor, std::string_view typeName,
         if (!consumeNiObjectNet(cursor) || !cursor.read(useExternal)) {
             return false;
         }
-        // Both branches are a file name followed by a Ref; only what the Ref
-        // points at differs.
-        return consumeSizedString(cursor) && consumeSkip(cursor, 4u) &&
-               consumeSkip(cursor, 12u + 1u + 1u);  // format prefs, isStatic, directRender
+        if (useExternal != 0u) {
+            if (!consumeSizedString(cursor) ||
+                (version >= 0x0a010000u && !consumeSkip(cursor, 4u))) return false;
+        } else if (version <= 0x0a000103u) {
+            std::uint8_t useInternal = 0;
+            if (!cursor.read(useInternal) || (useInternal && !consumeSkip(cursor, 4u))) return false;
+        } else if (!consumeSizedString(cursor) || !consumeSkip(cursor, 4u)) return false;
+        return consumeSkip(cursor, 12u + 1u + (version >= 0x0a010067u ? 1u : 0u));
     }
     return false;
 }
@@ -3837,9 +3970,19 @@ bool computeSequentialBlockBounds(
     ByteCursor cursor(bytes.data(), bytes.size());
     cursor.seekAbsolute(firstBlockOffset);
     for (std::size_t i = 0; i < numBlocks; ++i) {
-        blockStart[i] = cursor.pos();
         const std::string& typeName = header.blockTypeNames[header.blockTypeIndex[i]];
-        if (!consumeOblivionBlock(cursor, typeName, header.version)) {
+        // Early 10.x streams prefix non-Havok blocks with a zero separator.
+        // It belongs to the stream framing, not to the block's data bounds.
+        if (header.version >= 0x0a000000u && header.version < 0x0a020000u &&
+            !typeName.starts_with("bhk")) {
+            std::uint32_t separator = 0;
+            if (!cursor.read(separator) || separator != 0u) {
+                outError = "Invalid or truncated NIF record separator before '" + typeName + "'";
+                return false;
+            }
+        }
+        blockStart[i] = cursor.pos();
+        if (!consumeOblivionBlock(cursor, typeName, header.version, header.userVersion2)) {
             // Name the block that broke AND the one before it. These blocks
             // carry no size, so the walk can only fail where it notices, which
             // is one block PAST wherever it actually desynchronized -- and the
@@ -4484,13 +4627,17 @@ static void extractStaticCollisionTriangles(const CollisionBlockContext& collisi
 
 }
 
-struct MorrowindBaseTexture {
+struct ClassicBaseTexture {
     bool valid = false;
+    bool transformed = false;
+    float offset[2]{}, scale[2]{1, 1}, center[2]{0.5f, 0.5f};
+    float rotation = 0;
+    std::uint32_t method = 0;
     std::int32_t source = -1;
     std::uint32_t clamp = 3, uvSet = 0;
 };
-MorrowindBaseTexture readMorrowindBaseTexture(ByteCursor& cursor) {
-    MorrowindBaseTexture result;
+ClassicBaseTexture readMorrowindBaseTexture(ByteCursor& cursor) {
+    ClassicBaseTexture result;
     std::uint32_t count = 0, filter = 0;
     bool enabled = false;
     if (!readNiObjectNetPrefix(cursor, true, true) || !cursor.skip(6) ||
@@ -4501,6 +4648,50 @@ MorrowindBaseTexture readMorrowindBaseTexture(ByteCursor& cursor) {
         result.clamp > 3 || result.uvSet > 63) return result;
     result.valid = true;
     return result;
+}
+
+ClassicBaseTexture readGamebryoBaseTexture(ByteCursor& cursor, std::uint32_t version) {
+    ClassicBaseTexture result;
+    std::uint32_t count = 0, filter = 0;
+    std::uint8_t enabled = 0;
+    if (!readNiObjectNetPrefix(cursor, true, false) ||
+        !cursor.skip(4u + (version <= kLegacyOblivionNifVersion2 ? 2u : 0u)) ||
+        !cursor.read(count) || count == 0 || count > 16 || !cursor.read(enabled) || !enabled ||
+        !cursor.read(result.source) || !cursor.read(result.clamp) ||
+        !cursor.read(filter) || !cursor.read(result.uvSet) || result.clamp > 3 || result.uvSet > 63 ||
+        (version <= kPs2TexDescMaxVersion && !cursor.skip(4u))) return result;
+    if (version >= 0x0a010000u) {
+        std::uint8_t transformed = 0;
+        if (!cursor.read(transformed)) return result;
+        result.transformed = transformed != 0;
+        if (result.transformed && (!cursor.read(result.offset) || !cursor.read(result.scale) ||
+            !cursor.read(result.rotation) || !cursor.read(result.method) || !cursor.read(result.center) ||
+            result.method > 2u)) return result;
+    }
+    result.valid = true;
+    return result;
+}
+
+void applyClassicUvTransform(std::vector<float>& uvs, const ClassicBaseTexture& base) {
+    if (!base.valid || !base.transformed) return;
+    const float c = std::cos(base.rotation), s = std::sin(base.rotation);
+    for (std::size_t i = 0; i + 1 < uvs.size(); i += 2) {
+        float u = uvs[i], v = uvs[i + 1];
+        // nif.xml TransformMethod matrices, applied right to left.
+        if (base.method == 1u) { // Center * Scale * Rotation * Translate * Back
+            u += base.offset[0] - base.center[0];
+            v += base.offset[1] - base.center[1];
+            uvs[i] = base.center[0] + base.scale[0] * (c*u - s*v);
+            uvs[i+1] = base.center[1] + base.scale[1] * (s*u + c*v);
+        } else { // Center * Rotation * Back * [FromMaya] * Translate * Scale
+            u = u * base.scale[0] + base.offset[0];
+            v = v * base.scale[1] + base.offset[1];
+            if (base.method == 2u) v = 1.0f - v;
+            u -= base.center[0]; v -= base.center[1];
+            uvs[i] = base.center[0] + c*u - s*v;
+            uvs[i+1] = base.center[1] + s*u + c*v;
+        }
+    }
 }
 
 // NiSourceTexture may follow the property that references it, so link classic
@@ -4515,8 +4706,9 @@ static void resolveTexturingPropertyPaths(
         if (header.blockTypeNames[header.blockTypeIndex[i]] != "NiTexturingProperty") continue;
         ByteCursor propertyCursor(bytes.data() + blockStart[i], blockEnd[i] - blockStart[i]);
         std::string fileName;
-        if (header.version == kMorrowindNifVersion) {
-            const auto base = readMorrowindBaseTexture(propertyCursor);
+        if (header.version <= kOblivionNifVersion5) {
+            const auto base = header.version == kMorrowindNifVersion
+                ? readMorrowindBaseTexture(propertyCursor) : readGamebryoBaseTexture(propertyCursor, header.version);
             if (base.valid && base.source >= 0 && std::size_t(base.source) < sourceTexturePaths.size())
                 texturingPropertyPaths[i] = sourceTexturePaths[base.source];
         } else if (findTexturingPropertySource(propertyCursor, sourceTexturePaths, fileName)) {
@@ -5207,6 +5399,7 @@ bool parseNifStaticMesh(const std::vector<std::uint8_t>& bytes, NifModel& outMod
             // Holding it back is what makes this reader provably unable to
             // change any texture that already resolved, which the before/after
             // in the header comment relies on.
+            ClassicBaseTexture classicBase;
             std::string noLightingFallback;
             bool shapeReversedWinding = false;
             bool shapeHasStencilProperty = false;
@@ -5310,10 +5503,12 @@ bool parseNifStaticMesh(const std::vector<std::uint8_t>& bytes, NifModel& outMod
                 }
                 if (!texturingPropertyPaths[propertyIndex].empty()) {
                     shape.diffuseTexturePath = texturingPropertyPaths[propertyIndex];
-                    if (header.version == kMorrowindNifVersion) {
+                    if (header.version <= kOblivionNifVersion5) {
                         ByteCursor propertyCursor(bytes.data() + blockStart[propertyIndex],
                             blockEnd[propertyIndex] - blockStart[propertyIndex]);
-                        const auto base = readMorrowindBaseTexture(propertyCursor);
+                        const auto base = header.version == kMorrowindNifVersion
+                            ? readMorrowindBaseTexture(propertyCursor) : readGamebryoBaseTexture(propertyCursor, header.version);
+                        classicBase = base;
                         shape.baseTextureClampMode = base.clamp;
                         shape.baseTextureUvSet = base.uvSet;
                     }
@@ -5382,9 +5577,10 @@ bool parseNifStaticMesh(const std::vector<std::uint8_t>& bytes, NifModel& outMod
                 shape.twoSided = true;
             }
 
-            shape.uvs = header.version == kMorrowindNifVersion
+            shape.uvs = header.version <= kOblivionNifVersion5
                 ? (shape.baseTextureUvSet < src.uvSets.size() ? src.uvSets[shape.baseTextureUvSet] : std::vector<float>{})
                 : src.uvs;
+            applyClassicUvTransform(shape.uvs, classicBase);
             // Visibility of every ancestor gates this shape independently.
             // Keep the mesh resident so a later sequence can reveal it.
             for (int ancestor = int(blockIndex), depth = 0;

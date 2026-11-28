@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <future>
+#include <type_traits>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -262,6 +264,50 @@ void testInitiallyHiddenCollisionIsExcludedFromGrounding() {
     assert(std::fabs(ground) < 1.0e-4f);
 }
 
+void testPreparedCollisionPublication() {
+    using odai::games::bethesda::CollisionWorld;
+    static_assert(!std::is_copy_constructible_v<CollisionWorld::PreparedCell>);
+    ImportedScene scene;
+    addFloor(scene, -128, 128, -128, 128, 0);
+    for (auto& triangle : scene.collisionTriangles) triangle.sourceReferenceFormId = 1;
+    const auto hiddenBegin = scene.collisionTriangles.size();
+    addFloor(scene, -128, 128, -128, 128, 80);
+    for (auto i = hiddenBegin; i < scene.collisionTriangles.size(); ++i)
+        scene.collisionTriangles[i].sourceReferenceFormId = 2;
+    CollisionWorld world;
+    auto worker = std::async(std::launch::async, [&scene] {
+        return CollisionWorld::prepareCell(scene, {2});
+    });
+    auto prepared = worker.get();
+    float ground = -1;
+    assert(world.residentCellCount() == 0 && !world.groundHeight(0, 0, 80, ground));
+    assert(prepared.matchesDisabledReferences({2, 999})); // unrelated state is irrelevant
+    assert(!prepared.matchesDisabledReferences({})); // hidden reference enabled in flight
+    assert(!prepared.matchesDisabledReferences({1, 2})); // visible reference disabled in flight
+    world.installPreparedCell({0, 0}, std::move(prepared));
+    assert(!prepared.valid() && world.residentCellCount() == 1);
+    assert(world.groundHeight(0, 0, 80, ground) && std::fabs(ground) < 1e-4f);
+    CollisionWorld synchronous;
+    synchronous.addCell({0, 0}, scene, {2});
+    assert(world.triangleCount() == synchronous.triangleCount());
+    // State changes use the same current-state builder rather than stale data.
+    world.installPreparedCell({0, 0}, CollisionWorld::prepareCell(scene, {}));
+    assert(world.groundHeight(0, 0, 80, ground) && std::fabs(ground-80) < 1e-4f);
+    world.removeCell({0, 0});
+    assert(world.residentCellCount() == 0);
+    // Large preparation/cancellation has no playable residency side effects.
+    auto large = scene;
+    for (int i = 0; i < 5000; ++i)
+        large.collisionTriangles.insert(large.collisionTriangles.end(),
+            scene.collisionTriangles.begin(), scene.collisionTriangles.end());
+    { auto cancelled = CollisionWorld::prepareCell(large, {}); assert(cancelled.valid()); }
+    assert(world.residentCellCount() == 0);
+    // Geometry-empty cells retain their residency semantics too.
+    world.installPreparedCell({1, 1}, CollisionWorld::prepareCell({}, {}));
+    assert(world.residentCellCount() == 1 && world.triangleCount() == 0);
+    assert(!world.groundHeight(0, 0, 0, ground));
+}
+
 void testProjectedSpawnIsPushedClearOfWall() {
     ImportedScene scene;
     addFloor(scene, -256.0f, 256.0f, -256.0f, 256.0f, 0.0f);
@@ -500,6 +546,7 @@ int main() {
     testJoltPlayerAndNavmeshRejectSolidWall();
     testIntersectingBridgeDeckRecovery();
     testInitiallyHiddenCollisionIsExcludedFromGrounding();
+    testPreparedCollisionPublication();
     testProjectedSpawnIsPushedClearOfWall();
     // Game data remains optional and is never redistributed. Point either
     // variable at a locally cooked exterior/interior .bin to smoke-test the

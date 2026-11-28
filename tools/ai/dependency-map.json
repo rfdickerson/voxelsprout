@@ -1,7 +1,7 @@
 {
-  "build": "build-linux",
-  "cmake_sha256": "906aaa42b51910e6b4ab7f21d9532ae1dde65961b0a7fdfa96ea9753cee5ecf1",
-  "configuration": "Debug",
+  "build": "build-linux-relwithdebinfo",
+  "cmake_sha256": "cd8ea360276af6dfb5721ca2c1598a8efe4ba9642b38f17f2968c8ba34f93696",
+  "configuration": "RelWithDebInfo",
   "local_includes": {
     "src/anim/animation_clip.h": [
       "src/math/math.h"
@@ -132,7 +132,9 @@
     "src/bethesda/bethesda_session.cc": [
       "src/bethesda/bethesda_session.h",
       "src/bethesda/session_text.h",
-      "src/core/hash.h"
+      "src/core/frame_profiler.h",
+      "src/core/hash.h",
+      "src/core/log.h"
     ],
     "src/bethesda/bethesda_session.h": [
       "src/anim/character_dynamics.h",
@@ -166,6 +168,7 @@
       "src/bethesda/gameplay_catalog.h",
       "src/bethesda/record_resolver.h",
       "src/bethesda/tes3_content.h",
+      "src/core/frame_profiler.h",
       "src/import/bethesda/actor_records.h",
       "src/import/bethesda/cell_builder.h"
     ],
@@ -179,7 +182,9 @@
       "src/bethesda/bethesda_session.h"
     ],
     "src/bethesda/living_world.cc": [
-      "src/bethesda/living_world.h"
+      "src/bethesda/living_world.h",
+      "src/core/frame_profiler.h",
+      "src/core/log.h"
     ],
     "src/bethesda/living_world.h": [
       "src/bethesda/gameplay_catalog.h"
@@ -411,6 +416,7 @@
       "src/core/log.h"
     ],
     "src/core/log.h": [],
+    "src/core/publication_budget.h": [],
     "src/core/resource_path.cc": [
       "src/core/resource_path.h"
     ],
@@ -438,20 +444,27 @@
       "src/dialogue/dialogue_context.h"
     ],
     "src/dialogue/dialogue_types.h": [],
+    "src/engine/benchmark_preload.h": [],
+    "src/engine/frame_deadline.h": [],
     "src/engine/frame_timing_csv.h": [
-      "src/engine/tick_timing.h"
+      "src/core/publication_budget.h",
+      "src/engine/tick_timing.h",
+      "src/render/renderer_types.h"
     ],
     "src/engine/game_app.cc": [
       "src/core/log.h",
       "src/core/resource_path.h",
       "src/core/win_timer_resolution.h",
+      "src/engine/frame_deadline.h",
       "src/engine/frame_timing_csv.h",
       "src/engine/game_app.h",
+      "src/engine/x11_presentation_feedback.h",
       "src/render/upscale/upscale_policy.h",
       "src/ui/ui_cursor.h"
     ],
     "src/engine/game_app.h": [
       "src/audio/audio.h",
+      "src/core/publication_budget.h",
       "src/engine/game_frame_stats.h",
       "src/engine/tick_timing.h",
       "src/render/renderer.h",
@@ -465,6 +478,11 @@
       "src/core/frame_profiler.h"
     ],
     "src/engine/tick_timing.h": [],
+    "src/engine/x11_presentation_feedback.cc": [
+      "src/core/log.h",
+      "src/engine/x11_presentation_feedback.h"
+    ],
+    "src/engine/x11_presentation_feedback.h": [],
     "src/games/bethesda/audio_decode.cc": [
       "src/games/bethesda/audio_decode.h"
     ],
@@ -523,6 +541,7 @@
       "src/import/bethesda/skyrim_tree_lod.h",
       "src/import/bethesda/strings_table.h",
       "src/import/dds.h",
+      "src/import/imported_texture_key.h",
       "src/render/upscale/upscale_policy.h",
       "src/ui/ui_types.h"
     ],
@@ -536,6 +555,7 @@
       "src/bethesda/tes3_class_ui_flow.h",
       "src/bethesda/tes3_level_ui_flow.h",
       "src/core/job_system.h",
+      "src/engine/benchmark_preload.h",
       "src/engine/game_app.h",
       "src/games/bethesda/bethesda_actors.h",
       "src/games/bethesda/bethesda_collision.h",
@@ -567,6 +587,7 @@
     "src/games/bethesda/bethesda_main.cc": [
       "src/games/bethesda/bethesda_app.h",
       "src/import/bethesda/mod_check.h",
+      "src/render/quality_presets.h",
       "src/render/upscale/upscale_policy.h"
     ],
     "src/games/bethesda/newvegas_victor.cc": [
@@ -628,6 +649,7 @@
       "src/core/frame_profiler.h",
       "src/import/bethesda/cell_builder.h",
       "src/import/bethesda/morrowind_terrain.h",
+      "src/import/bethesda/morrowind_terrain_lod.h",
       "src/import/bethesda/nif_scene.h",
       "src/import/bethesda/spt_scene.h",
       "src/import/dds.h"
@@ -636,6 +658,7 @@
       "src/import/bethesda/asset_source.h",
       "src/import/bethesda/decoded_texture_cache.h",
       "src/import/bethesda/fallout_records.h",
+      "src/import/bethesda/model_aperture.h",
       "src/import/bethesda/nif_scene.h",
       "src/import/bethesda/plugin_load_order.h",
       "src/import/imported_scene.h"
@@ -647,10 +670,14 @@
       "src/import/bethesda/cell_streamer.h",
       "src/import/bethesda/esm_reader.h",
       "src/import/bethesda/strings_table.h",
+      "src/import/bethesda/worldspace_composition.h",
       "src/import/imported_scene.h",
+      "src/import/imported_texture_key.h",
+      "src/render/imported_scene_preparation.h",
       "src/render/renderer.h"
     ],
     "src/import/bethesda/cell_streamer.h": [
+      "src/core/publication_budget.h",
       "src/import/bethesda/asset_source.h",
       "src/import/bethesda/cell_builder.h",
       "src/import/bethesda/content_profile.h",
@@ -754,9 +781,15 @@
     "src/import/bethesda/mod_check.h": [
       "src/import/bethesda/content_profile.h"
     ],
+    "src/import/bethesda/model_aperture.h": [
+      "src/import/bethesda/nif_scene.h"
+    ],
     "src/import/bethesda/morrowind_terrain.h": [
       "src/import/bethesda/fallout_records.h",
       "src/math/math.h"
+    ],
+    "src/import/bethesda/morrowind_terrain_lod.h": [
+      "src/import/bethesda/morrowind_terrain.h"
     ],
     "src/import/bethesda/nif_banner_cloth.cc": [
       "src/import/bethesda/nif_scene.h"
@@ -848,6 +881,9 @@
       "src/import/bethesda/plugin_load_order.h"
     ],
     "src/import/bethesda/world_map_cache.h": [],
+    "src/import/bethesda/worldspace_composition.h": [
+      "src/import/bethesda/fallout_records.h"
+    ],
     "src/import/blend_mode.h": [],
     "src/import/cell_residency_planner.cc": [
       "src/import/cell_residency_planner.h"
@@ -881,6 +917,9 @@
       "src/import/imported_scene.h",
       "src/math/geometry.h"
     ],
+    "src/import/imported_texture_key.h": [
+      "src/import/imported_scene.h"
+    ],
     "src/import/material_animation.h": [],
     "src/math/geometry.h": [
       "src/math/math.h"
@@ -903,6 +942,7 @@
       "src/render/backend/vulkan/frame_math.h",
       "src/render/backend/vulkan/renderer_backend.h",
       "src/render/imported_gi.h",
+      "src/render/imported_scene_preparation.h",
       "src/render/renderer_shared.h"
     ],
     "src/render/backend/vulkan/contact_shadows.cc": [
@@ -1013,6 +1053,7 @@
       "src/math/math.h",
       "src/render/backend/vulkan/renderer_backend.h",
       "src/render/renderer_shared.h",
+      "src/render/swapchain_policy.h",
       "src/render/upscale/upscale_policy.h"
     ],
     "src/render/backend/vulkan/init_resources.cc": [
@@ -1045,20 +1086,35 @@
       "src/core/resource_path.h",
       "src/render/backend/vulkan/renderer_backend.h"
     ],
+    "src/render/backend/vulkan/present_timing_capture.cc": [
+      "src/core/log.h",
+      "src/render/backend/vulkan/present_timing_capture.h"
+    ],
+    "src/render/backend/vulkan/present_timing_capture.h": [
+      "src/render/present_feedback_controller.h",
+      "src/render/present_timing_budget.h",
+      "src/render/renderer_types.h"
+    ],
     "src/render/backend/vulkan/renderer_backend.h": [
       "src/core/grid3.h",
       "src/core/log.h",
       "src/core/resource_path.h",
       "src/core/ring_buffer.h",
       "src/import/imported_scene.h",
+      "src/import/imported_texture_key.h",
       "src/math/math.h",
       "src/render/backend/vulkan/buffer_helpers.h",
       "src/render/backend/vulkan/descriptor_manager.h",
       "src/render/backend/vulkan/pipeline_manager.h",
+      "src/render/backend/vulkan/present_timing_capture.h",
       "src/render/backend/vulkan/ui_renderer.h",
       "src/render/bindless_slot_table.h",
       "src/render/frame_graph.h",
       "src/render/gpu_arena_allocator.h",
+      "src/render/imported_gi_occupancy.h",
+      "src/render/imported_scene_upload.h",
+      "src/render/imported_vertex_stream.h",
+      "src/render/present_completion_queue.h",
       "src/render/renderer_types.h",
       "src/render/upscale/upscaler_backend.h",
       "src/world/spatial_index.h"
@@ -1070,6 +1126,7 @@
       "src/render/renderer_shared.h"
     ],
     "src/render/backend/vulkan/skinning_resources.cc": [
+      "src/core/frame_profiler.h",
       "src/core/log.h",
       "src/math/math.h",
       "src/render/backend/vulkan/renderer_backend.h",
@@ -1105,6 +1162,19 @@
       "src/import/imported_scene.h",
       "src/math/math.h"
     ],
+    "src/render/imported_gi_occupancy.h": [
+      "src/render/imported_gi.h"
+    ],
+    "src/render/imported_scene_preparation.h": [
+      "src/render/imported_gi_occupancy.h",
+      "src/render/imported_vertex_stream.h"
+    ],
+    "src/render/imported_scene_upload.h": [],
+    "src/render/imported_vertex_stream.h": [],
+    "src/render/present_completion_queue.h": [],
+    "src/render/present_feedback_controller.h": [],
+    "src/render/present_timing_budget.h": [],
+    "src/render/quality_presets.h": [],
     "src/render/renderer.cc": [
       "src/render/backend/vulkan/renderer_backend.h",
       "src/render/renderer.h"
@@ -1112,6 +1182,7 @@
     "src/render/renderer.h": [
       "src/bethesda/runtime_render_delta.h",
       "src/import/imported_scene.h",
+      "src/render/imported_scene_upload.h",
       "src/render/renderer_types.h"
     ],
     "src/render/renderer_shared.h": [],
@@ -1122,6 +1193,7 @@
       "src/math/math.h"
     ],
     "src/render/stb_image_impl.cc": [],
+    "src/render/swapchain_policy.h": [],
     "src/render/taa_depth_policy.h": [],
     "src/render/tests/pose_compute_tests.cc": [
       "src/anim/gpu_pose.h"
@@ -1159,6 +1231,9 @@
     "src/render/video_writer.h": [],
     "src/render/water_depth_policy.h": [],
     "src/render/weather_wind_policy.h": [],
+    "src/tools/archive_io_probe_main.cc": [
+      "src/import/bethesda/bsa_archive.h"
+    ],
     "src/tools/asset_coverage.cc": [
       "src/import/bethesda/cell_builder.h",
       "src/import/bethesda/content_record_index.h",
@@ -1186,6 +1261,7 @@
       "src/import/bethesda/content_profile.h",
       "src/import/bethesda/fallout_records.h",
       "src/import/bethesda/land_lod.h",
+      "src/import/bethesda/morrowind_terrain_lod.h",
       "src/import/bethesda/nif_scene.h",
       "src/import/dds.h",
       "src/import/imported_scene.h"
@@ -1213,6 +1289,7 @@
       "src/import/bethesda/fallout_records.h",
       "src/import/bethesda/kf_animation.h",
       "src/import/bethesda/mod_check.h",
+      "src/import/bethesda/morrowind_terrain_lod.h",
       "src/import/bethesda/nif_scene.h",
       "src/import/bethesda/skyrim_animation_assets.h",
       "src/import/bethesda/strings_table.h",
@@ -1220,6 +1297,7 @@
       "src/import/imported_scene.h",
       "src/tools/asset_coverage.h",
       "src/tools/character_coverage.h",
+      "src/tools/scene_asset_audit.h",
       "src/tools/tri_probe.h"
     ],
     "src/tools/character_coverage.cc": [
@@ -1244,6 +1322,19 @@
       "src/import/bethesda/asset_source.h",
       "src/import/bethesda/runtime_item_scene.h"
     ],
+    "src/tools/scene_asset_audit.cc": [
+      "src/import/bethesda/cell_builder.h",
+      "src/import/bethesda/content_record_index.h",
+      "src/import/bethesda/nif_scene.h",
+      "src/import/bethesda/spt_scene.h",
+      "src/import/bethesda/weather_records.h",
+      "src/import/dds.h",
+      "src/tools/scene_asset_audit.h"
+    ],
+    "src/tools/scene_asset_audit.h": [
+      "src/import/bethesda/asset_source.h",
+      "src/import/bethesda/plugin_load_order.h"
+    ],
     "src/tools/texture_pack_main.cc": [
       "src/import/dds.h",
       "src/import/imported_scene.h"
@@ -1265,6 +1356,9 @@
       "src/ui/font.h",
       "src/ui/rich_text.h",
       "src/ui/ui_draw_list.h",
+      "src/ui/ui_types.h"
+    ],
+    "src/ui/display_metrics.h": [
       "src/ui/ui_types.h"
     ],
     "src/ui/font.cc": [
@@ -1643,7 +1737,8 @@
       "src/import/bethesda/skyrim_lod_handoff.h",
       "src/import/bethesda/skyrim_tree_lod.h",
       "src/import/bethesda/spt_scene.h",
-      "src/import/bethesda/weather_records.h"
+      "src/import/bethesda/weather_records.h",
+      "src/import/bethesda/worldspace_composition.h"
     ],
     "tests/bethesda_runtime_tests.cc": [
       "src/bethesda/bethesda_session.h",
@@ -1683,6 +1778,7 @@
       "src/core/grid3.h",
       "src/core/hash.h",
       "src/core/lcg.h",
+      "src/core/publication_budget.h",
       "src/core/ring_buffer.h",
       "src/math/geometry.h",
       "src/math/math.h"
@@ -1695,6 +1791,8 @@
       "src/dialogue/dialogue_types.h"
     ],
     "tests/engine_frame_stats_tests.cc": [
+      "src/engine/benchmark_preload.h",
+      "src/engine/frame_deadline.h",
       "src/engine/frame_timing_csv.h",
       "src/engine/game_frame_stats.h"
     ],
@@ -1714,21 +1812,33 @@
       "src/import/bethesda/image_space_records.h"
     ],
     "tests/imported_render_policy_tests.cc": [
+      "src/core/publication_budget.h",
       "src/render/backend/vulkan/frame_math.h",
       "src/render/image_space_contrast.h",
       "src/render/imported_gi.h",
+      "src/render/imported_gi_occupancy.h",
+      "src/render/imported_scene_preparation.h",
+      "src/render/imported_scene_upload.h",
+      "src/render/present_completion_queue.h",
+      "src/render/present_feedback_controller.h",
+      "src/render/present_timing_budget.h",
+      "src/render/quality_presets.h",
       "src/render/renderer_types.h",
+      "src/render/swapchain_policy.h",
       "src/render/water_depth_policy.h",
       "src/render/weather_wind_policy.h"
     ],
     "tests/imported_scene_tests.cc": [
       "src/import/dds.h",
       "src/import/imported_scene.h",
-      "src/import/imported_scene_query.h"
+      "src/import/imported_scene_query.h",
+      "src/import/imported_texture_key.h"
     ],
     "tests/imported_scene_vulkan_smoke.cc": [
       "src/import/bethesda/cell_builder.h",
       "src/import/imported_scene.h",
+      "src/import/imported_texture_key.h",
+      "src/render/imported_scene_preparation.h",
       "src/render/renderer.h"
     ],
     "tests/job_system_tests.cc": [
@@ -1748,6 +1858,9 @@
     "tests/mod_check_tests.cc": [
       "src/import/bethesda/mod_check.h",
       "src/import/bethesda/plugin_load_order.h"
+    ],
+    "tests/morrowind_terrain_lod_tests.cc": [
+      "src/import/bethesda/morrowind_terrain_lod.h"
     ],
     "tests/native_animation_tests.cc": [
       "src/anim/native_program.h",
@@ -1839,14 +1952,17 @@
       "src/import/bethesda/tri_morph.h"
     ],
     "tests/ui_tests.cc": [
+      "src/ui/display_metrics.h",
       "src/ui/font.h",
       "src/ui/nav_focus.h",
       "src/ui/nav_input.h",
       "src/ui/toast_host.h",
+      "src/ui/ui_context.h",
       "src/ui/ui_draw_list.h",
       "src/ui/widget.h",
       "src/ui/widgets/button.h",
       "src/ui/widgets/slider.h",
+      "src/ui/widgets/stack_layout.h",
       "src/ui/widgets/tes3_journal_panel.h",
       "src/ui/widgets/toggle.h"
     ],
@@ -1884,6 +2000,12 @@
     "odai_anim": [],
     "odai_animation_tests": [
       "odai_anim"
+    ],
+    "odai_archive_io_probe": [
+      "odai_anim",
+      "odai_bethesda_import",
+      "odai_core",
+      "odai_dialogue"
     ],
     "odai_asset_coverage_tests": [
       "odai_anim",
@@ -2034,6 +2156,7 @@
       "odai_core",
       "odai_dialogue"
     ],
+    "odai_morrowind_terrain_lod_tests": [],
     "odai_native_animation_tests": [
       "odai_anim",
       "odai_bethesda_import",

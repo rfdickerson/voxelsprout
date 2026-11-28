@@ -524,6 +524,11 @@ float4 sampleImportedAlbedo(FragmentInput input)
     // that they are each half strength.
     if ((input.inFlags & kImportedMaterialFlagTerrainLayers) != 0u)
     {
+        const bool continuation = (input.inFlags &
+            (kImportedMaterialFlagTerrain | kImportedMaterialFlagAlphaBlend)) ==
+            (kImportedMaterialFlagTerrain | kImportedMaterialFlagAlphaBlend);
+        float coverage = 0.0;
+        if (continuation) sampled = float4(0.0);
         for (uint layer = 0u; layer < 4u; ++layer)
         {
             const uint layerTexture = input.inLayerTextures[layer];
@@ -539,7 +544,14 @@ float4 sampleImportedAlbedo(FragmentInput input)
             }
             const float4 layerSample = bindlessTextures[layerTexture].Sample(input.inUv);
             sampled = float4(lerp(sampled.rgb, layerSample.rgb, layerWeight), sampled.a);
+            coverage = lerp(coverage, 1.0, layerWeight);
         }
+        // Straight-alpha output of this batch reproduces the ordered layer
+        // stack when blended over the earlier terrain pass. Coverage is
+        // computed per fragment from the same opacities, not interpolated
+        // separately from vertex coverage.
+        if (continuation)
+            sampled = float4(sampled.rgb / max(coverage, 1e-8), coverage * input.inColor.a);
     }
     if (disableTextures)
     {

@@ -94,6 +94,8 @@ public struct CameraUniform
     // x/y = legacy object/terrain roughness, z = metallic, w = enabled.
     public float4 importedPbrConfig;
     // x = dominant horizontal water plane in world Y, y = planar target valid.
+    // z = optional transmission half-visibility distance (0 preserves authored optics).
+    // w = spatial planar reflection blur spacing in reflection texels (0 disables).
     public float4 waterReflectionConfig;
     // xy = horizontal direction, z = maximum displacement in world units,
     // w = deterministic phase/time.

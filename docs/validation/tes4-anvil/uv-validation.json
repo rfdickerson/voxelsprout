@@ -1,0 +1,252 @@
+{
+  "status": "Partial: decoding validated; source UV defects remain",
+  "static_shapes_compared": 5344,
+  "source_set_0_fingerprint_mismatches": [],
+  "geometry_blocks_scanned": 6210,
+  "geometry_blocks_with_multiple_uv_sets": 263,
+  "base_texture_descriptors_scanned": 4625,
+  "base_texture_nonzero_uv_sets": 0,
+  "texture_transform_descriptors": [
+    {
+      "path": "meshes\\dungeons\\misc\\fx\\fxlightbeamlong01.nif",
+      "block": 24,
+      "uvSet": 0,
+      "transform": true
+    },
+    {
+      "path": "meshes\\fire\\fireopenmediumsmoke.nif",
+      "block": 68,
+      "uvSet": 0,
+      "transform": true
+    }
+  ],
+  "source_nonfinite_uv_cases": [
+    {
+      "path": "meshes\\architecture\\anvil\\anvildooruc01.nif",
+      "block": 61,
+      "flags": "0x1",
+      "uvSets": 1,
+      "vertices": 134,
+      "sourceNonfiniteVertices": [
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "referencedNonfiniteVertices": [
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "consumed": 6984,
+      "blockBytes": 6984
+    },
+    {
+      "path": "meshes\\architecture\\anvil\\anvildooruc02.nif",
+      "block": 61,
+      "flags": "0x1",
+      "uvSets": 1,
+      "vertices": 134,
+      "sourceNonfiniteVertices": [
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "referencedNonfiniteVertices": [
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "consumed": 6984,
+      "blockBytes": 6984
+    },
+    {
+      "path": "meshes\\clutter\\candlefat03.nif",
+      "block": 34,
+      "flags": "0x1",
+      "uvSets": 1,
+      "vertices": 51,
+      "sourceNonfiniteVertices": [
+        7,
+        16
+      ],
+      "referencedNonfiniteVertices": [
+        7,
+        16
+      ],
+      "consumed": 1876,
+      "blockBytes": 1876
+    },
+    {
+      "path": "meshes\\clutter\\lowerclass\\lowerpainting07.nif",
+      "block": 18,
+      "flags": "0x241",
+      "uvSets": 1,
+      "vertices": 38,
+      "sourceNonfiniteVertices": [
+        12,
+        13,
+        15
+      ],
+      "referencedNonfiniteVertices": [
+        12,
+        13,
+        15
+      ],
+      "consumed": 1994,
+      "blockBytes": 1994
+    },
+    {
+      "path": "meshes\\clutter\\lowerclass\\lowerpainting08.nif",
+      "block": 18,
+      "flags": "0x241",
+      "uvSets": 1,
+      "vertices": 36,
+      "sourceNonfiniteVertices": [
+        12,
+        13,
+        15
+      ],
+      "referencedNonfiniteVertices": [
+        12,
+        13,
+        15
+      ],
+      "consumed": 1890,
+      "blockBytes": 1890
+    },
+    {
+      "path": "meshes\\clutter\\lowerclass\\lowerpainting09.nif",
+      "block": 18,
+      "flags": "0x1",
+      "uvSets": 1,
+      "vertices": 38,
+      "sourceNonfiniteVertices": [
+        12,
+        13,
+        15
+      ],
+      "referencedNonfiniteVertices": [
+        12,
+        13,
+        15
+      ],
+      "consumed": 1994,
+      "blockBytes": 1994
+    },
+    {
+      "path": "meshes\\lights\\candlefat03.nif",
+      "block": 34,
+      "flags": "0x1",
+      "uvSets": 1,
+      "vertices": 64,
+      "sourceNonfiniteVertices": [
+        23,
+        28
+      ],
+      "referencedNonfiniteVertices": [
+        23,
+        28
+      ],
+      "consumed": 2356,
+      "blockBytes": 2356
+    },
+    {
+      "path": "meshes\\lights\\candlefat03fake.nif",
+      "block": 32,
+      "flags": "0x1",
+      "uvSets": 1,
+      "vertices": 64,
+      "sourceNonfiniteVertices": [
+        23,
+        28
+      ],
+      "referencedNonfiniteVertices": [
+        23,
+        28
+      ],
+      "consumed": 2356,
+      "blockBytes": 2356
+    },
+    {
+      "path": "meshes\\lights\\middlecandlestickfloor02.nif",
+      "block": 48,
+      "flags": "0x1",
+      "uvSets": 1,
+      "vertices": 64,
+      "sourceNonfiniteVertices": [
+        23,
+        28
+      ],
+      "referencedNonfiniteVertices": [
+        23,
+        28
+      ],
+      "consumed": 2356,
+      "blockBytes": 2356
+    },
+    {
+      "path": "meshes\\lights\\middlecandlestickfloor03.nif",
+      "block": 52,
+      "flags": "0x1",
+      "uvSets": 1,
+      "vertices": 167,
+      "sourceNonfiniteVertices": [
+        77,
+        82
+      ],
+      "referencedNonfiniteVertices": [
+        77,
+        82
+      ],
+      "consumed": 6090,
+      "blockBytes": 6090
+    },
+    {
+      "path": "meshes\\lights\\middlecandlestickfloor03fake.nif",
+      "block": 50,
+      "flags": "0x1",
+      "uvSets": 1,
+      "vertices": 167,
+      "sourceNonfiniteVertices": [
+        77,
+        82
+      ],
+      "referencedNonfiniteVertices": [
+        77,
+        82
+      ],
+      "consumed": 6090,
+      "blockBytes": 6090
+    }
+  ],
+  "load_order_fingerprint": "1p_2df3422c91b62492",
+  "asset_layer_fingerprint": "225adc77f3819a8d2ff0c5dfec5be947-b46d002f86c5da3f",
+  "limitations": [
+    "Independent byte-level check of CPU static-shape UVs; not a visual or animated-particle certification",
+    "Nonfinite UVs are preserved as source defects; no invented coordinates or automatic clamping"
+  ]
+}

@@ -25,3 +25,9 @@ inline float taaHistoryConfidence(float validFootprint) {
     if (!(validFootprint > 0.0f)) return 0.0f;
     return validFootprint >= 0.25f ? 1.0f : validFootprint * 4.0f;
 }
+
+// Scene HDR alpha is otherwise nonnegative. Water writes a negative reactive
+// marker: -16 survives even one covered sample in a 4x (or 8x) MSAA resolve.
+// Its colour cannot use opaque-bottom depth for temporal reprojection.
+inline float taaWaterReactiveAlpha() { return -16.0f; }
+inline bool taaIsReactive(float sceneAlpha) { return sceneAlpha < 0.0f; }

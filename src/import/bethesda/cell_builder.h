@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "import/bethesda/asset_source.h"
+#include "import/bethesda/model_aperture.h"
 #include "import/bethesda/plugin_load_order.h"
 #include "import/bethesda/decoded_texture_cache.h"
 #include "import/bethesda/fallout_records.h"
@@ -53,6 +54,8 @@ void writeBethesdaPlacementTransform(
 // record carries the path, so these have to come from a pass over the plugin
 // that is NOT per-cell.
 struct FalloutWorldTables {
+    // Explicit preview policy, snapshotted before cell builds; not format support.
+    bool oblivionTreeBillboardPreview = false;
     std::unordered_map<std::uint32_t, FalloutWaterRecord> watersByFormId;
     // STAT formID -> MODL path, relative to Data\Meshes.
     std::unordered_map<std::uint32_t, std::string> staticModelPaths;
@@ -307,6 +310,7 @@ struct CellBuildStats {
     // Every failed request, including terrain and auxiliary textures. Strict
     // scene audits must inspect this, not just the object-shape counters.
     std::unordered_map<std::string, std::string> textureFailures;
+    std::unordered_map<std::uint32_t, std::string> nonrenderingModelReasons;
 
     // Diagnostic name sets the cooker reports. Kept here rather than dropped in
     // the extraction: "half the rock is grey" being a list of model paths rather
@@ -330,7 +334,10 @@ public:
     // Terrain draws must all precede static draws in the finished scene, which
     // is what the renderer's terrain/static draw split relies on. Call
     // addCellTerrain for every cell first, then addCellStatics for every cell.
-    void addCellTerrain(const FalloutCellRecord& cell);
+    // Stride two is an offline TES3 visual preview; retains texture-patch
+    // identities and full cell perimeter posts. Other games use stride one.
+    void addCellWater(const FalloutCellRecord& cell);
+    void addCellTerrain(const FalloutCellRecord& cell, int morrowindStride = 1);
     void addCellStatics(const FalloutCellRecord& cell);
     // Emits one ImportedScene light for a REFR whose base is a LIGH. Called
     // from addCellStatics, and additive to the lamp mesh rather than instead
@@ -376,6 +383,14 @@ public:
 
     void setTextureBudget(std::size_t budget) { m_textureBudget = budget; }
     void setMaxTextureSize(std::uint32_t maxSize) { m_maxTextureSize = maxSize; }
+    // Explicit content policy for baked city gate surfaces; configure before
+    // adding cells. Keys use normalized lowercase archive paths.
+    void setExcludedModelShapes(std::unordered_map<std::string, std::vector<std::string>> shapes) {
+        m_excludedModelShapes = std::move(shapes);
+    }
+    void setModelApertures(std::unordered_map<std::string, ModelAperture> apertures) {
+        m_modelApertures = std::move(apertures);
+    }
 
 private:
     std::uint32_t resolveLandTexture(std::uint32_t landTextureFormId, bool exact);
@@ -433,6 +448,8 @@ private:
     std::uint32_t m_fallbackLandTexture = 0xFFFFFFFFu;
     std::size_t m_textureBudget = 1000u;
     std::uint32_t m_maxTextureSize = 512u;
+    std::unordered_map<std::string, std::vector<std::string>> m_excludedModelShapes;
+    std::unordered_map<std::string, ModelAperture> m_modelApertures;
     bool m_warnedTextureBudget = false;
 };
 

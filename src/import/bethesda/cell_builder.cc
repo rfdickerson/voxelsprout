@@ -1,5 +1,6 @@
 #include "import/bethesda/cell_builder.h"
 #include "import/bethesda/morrowind_terrain.h"
+#include "import/bethesda/morrowind_terrain_lod.h"
 
 #include <cstdlib>
 
@@ -347,7 +348,8 @@ void appendMorrowindTerrainCell(
     ImportedSceneMesh& terrainMesh,
     const odai::importer::bethesda::FalloutCellRecord& cell,
     const std::function<std::uint32_t(std::uint32_t)>& resolveLandTexture,
-    const std::function<std::uint32_t(std::uint32_t)>& resolveLandTextureExact
+    const std::function<std::uint32_t(std::uint32_t)>& resolveLandTextureExact,
+    int terrainStride
 ) {
     using odai::importer::bethesda::kLandPostSpacing;
     using odai::importer::bethesda::kMorrowindTextureBlockQuads;
@@ -355,6 +357,23 @@ void appendMorrowindTerrainCell(
     const odai::importer::bethesda::FalloutLandRecord& land = *cell.land;
     const auto terrainSurface = odai::importer::bethesda::morrowindTerrainSurface(cell);
     const bool hasTerrainSurface = terrainSurface.valid();
+    // Stride two never crosses a 2x2-quad material patch. Bucket reduced
+    // triangles by patch so flat texture IDs retain the near path's semantics.
+    std::array<std::vector<std::uint32_t>, 32 * 32> reducedPatches;
+    if (terrainStride == 2 && hasTerrainSurface) {
+        const auto reduced = odai::importer::bethesda::reduceMorrowindTerrain(terrainSurface, 2);
+        for (std::size_t i = 0; i < reduced.indices.size(); i += 3) {
+            std::uint32_t posts[3];
+            int sumRow = 0, sumCol = 0;
+            for (int j = 0; j < 3; ++j) {
+                posts[j] = reduced.sourcePosts[reduced.indices[i + j]];
+                sumRow += posts[j] / 65;
+                sumCol += posts[j] % 65;
+            }
+            auto& patch = reducedPatches[(sumRow / 6) * 32 + sumCol / 6];
+            patch.insert(patch.end(), {posts[0], posts[1], posts[2]});
+        }
+    }
     const int gridSize = land.gridSize;
     const float cellWorldSize = land.cellWorldSize();
     const float cellOriginX = static_cast<float>(cell.gridX) * cellWorldSize;
@@ -460,8 +479,21 @@ void appendMorrowindTerrainCell(
                     };
                     const std::uint32_t baseVertex =
                         static_cast<std::uint32_t>(terrainMesh.vertices.size());
+                    const int patchRow0 = postRow0 + localRow0;
+                    const int patchCol0 = postCol0 + localCol0;
+                    const auto& reducedPatch = reducedPatches[(patchRow0 / 2) * 32 + patchCol0 / 2];
+                    std::array<bool, kSubpatchStride * kSubpatchStride> used{};
+                    std::array<std::uint32_t, kSubpatchStride * kSubpatchStride> patchVertices{};
+                    const bool reduced = terrainStride == 2 && hasTerrainSurface;
+                    if (reduced) {
+                        for (auto post : reducedPatch)
+                            used[(post / 65 - patchRow0) * kSubpatchStride + post % 65 - patchCol0] = true;
+                    }
                     for (int localRow = 0; localRow <= kSubpatchQuads; ++localRow) {
                         for (int localCol = 0; localCol <= kSubpatchQuads; ++localCol) {
+                            const int localPost = localRow * kSubpatchStride + localCol;
+                            if (reduced && !used[localPost]) continue;
+                            patchVertices[localPost] = static_cast<std::uint32_t>(terrainMesh.vertices.size());
                             const int row = localRow0 + localRow;
                             const int col = localCol0 + localCol;
                             const int postRow = std::min(postRow0 + row, gridSize - 1);
@@ -547,6 +579,13 @@ void appendMorrowindTerrainCell(
                             terrainMesh.vertices.push_back(vertex);
                         }
                     }
+                    if (reduced) {
+                        for (auto post : reducedPatch) {
+                            const auto local = (post / 65 - patchRow0) * kSubpatchStride + post % 65 - patchCol0;
+                            terrainMesh.indices.push_back(patchVertices[local]);
+                        }
+                        continue;
+                    }
                     for (int row = 0; row < kSubpatchQuads; ++row) {
                         for (int col = 0; col < kSubpatchQuads; ++col) {
                             const std::uint32_t i00 = baseVertex +
@@ -581,15 +620,16 @@ void appendTerrainCell(
     const odai::importer::bethesda::FalloutCellRecord& cell,
     const std::function<std::uint32_t(std::uint32_t)>& resolveLandTexture,
     const std::function<std::uint32_t(std::uint32_t)>& resolveLandTextureExact,
-    std::size_t& outDroppedLayerCount,
+    std::size_t& /*outDroppedLayerCount*/,
     const std::function<std::uint32_t(std::uint32_t)>& resolveLandNormal,
-    const std::function<std::uint16_t(std::uint32_t)>& resolveLandSurface
+    const std::function<std::uint16_t(std::uint32_t)>& resolveLandSurface,
+    int morrowindStride
 ) {
     if (cell.land == nullptr) {
         return;
     }
     if (cell.land->gridSize != odai::importer::bethesda::kLandGridSize) {
-        appendMorrowindTerrainCell(terrainMesh, cell, resolveLandTexture, resolveLandTextureExact);
+        appendMorrowindTerrainCell(terrainMesh, cell, resolveLandTexture, resolveLandTextureExact, morrowindStride);
         return;
     }
     const odai::importer::bethesda::FalloutLandRecord& land = *cell.land;
@@ -665,170 +705,171 @@ void appendTerrainCell(
                 }
                 quadrantLayers.push_back(QuadrantLayer{&layer, textureIndex, peakOpacity});
             }
-            if (quadrantLayers.size() > static_cast<std::size_t>(odai::importer::kImportedSceneMaxTerrainLayers)) {
-                std::stable_sort(
-                    quadrantLayers.begin(), quadrantLayers.end(),
-                    [](const QuadrantLayer& a, const QuadrantLayer& b) {
-                        return a.layer->layerIndex != b.layer->layerIndex
-                            ? (a.layer->layerIndex > b.layer->layerIndex)
-                            : (a.peakOpacity > b.peakOpacity);
-                    });
-                outDroppedLayerCount +=
-                    quadrantLayers.size() - static_cast<std::size_t>(odai::importer::kImportedSceneMaxTerrainLayers);
-                quadrantLayers.resize(static_cast<std::size_t>(odai::importer::kImportedSceneMaxTerrainLayers));
-            }
+            // Dense stacks continue in ordered alpha passes over the same
+            // surface, preserving the four-layer vertex/cooked-scene layout.
             std::stable_sort(
                 quadrantLayers.begin(), quadrantLayers.end(),
                 [](const QuadrantLayer& a, const QuadrantLayer& b) {
                     return a.layer->layerIndex < b.layer->layerIndex;
                 });
 
-            const auto sampleAuthoredTriangle = [&](const std::vector<float>& values, int channels,
-                                                    int channel, float row, float col,
-                                                    float fallback) {
-                if (values.empty()) {
-                    return fallback;
-                }
-                int row0 = std::min(static_cast<int>(std::floor(row)), kLandGridSize - 2);
-                int col0 = std::min(static_cast<int>(std::floor(col)), kLandGridSize - 2);
-                row0 = std::clamp(row0, 0, kLandGridSize - 2);
-                col0 = std::clamp(col0, 0, kLandGridSize - 2);
-                const float fy = std::clamp(row - static_cast<float>(row0), 0.0f, 1.0f);
-                const float fx = std::clamp(col - static_cast<float>(col0), 0.0f, 1.0f);
-                const auto at = [&](int r, int c) {
-                    const std::size_t index =
-                        (static_cast<std::size_t>((r * kLandGridSize) + c) *
-                         static_cast<std::size_t>(channels)) + static_cast<std::size_t>(channel);
-                    return index < values.size() ? values[index] : fallback;
+            const std::size_t passCount = std::max<std::size_t>(1,
+                (quadrantLayers.size() + odai::importer::kImportedSceneMaxTerrainLayers - 1) /
+                odai::importer::kImportedSceneMaxTerrainLayers);
+            for (std::size_t pass = 0; pass < passCount; ++pass) {
+                const std::size_t layerBegin = pass * odai::importer::kImportedSceneMaxTerrainLayers;
+                const std::size_t layerEnd = std::min(quadrantLayers.size(),
+                    layerBegin + odai::importer::kImportedSceneMaxTerrainLayers);
+
+                const auto sampleAuthoredTriangle = [&](const std::vector<float>& values, int channels,
+                                                        int channel, float row, float col,
+                                                        float fallback) {
+                    if (values.empty()) {
+                        return fallback;
+                    }
+                    int row0 = std::min(static_cast<int>(std::floor(row)), kLandGridSize - 2);
+                    int col0 = std::min(static_cast<int>(std::floor(col)), kLandGridSize - 2);
+                    row0 = std::clamp(row0, 0, kLandGridSize - 2);
+                    col0 = std::clamp(col0, 0, kLandGridSize - 2);
+                    const float fy = std::clamp(row - static_cast<float>(row0), 0.0f, 1.0f);
+                    const float fx = std::clamp(col - static_cast<float>(col0), 0.0f, 1.0f);
+                    const auto at = [&](int r, int c) {
+                        const std::size_t index =
+                            (static_cast<std::size_t>((r * kLandGridSize) + c) *
+                             static_cast<std::size_t>(channels)) + static_cast<std::size_t>(channel);
+                        return index < values.size() ? values[index] : fallback;
+                    };
+                    const float v00 = at(row0, col0);
+                    const float v10 = at(row0, col0 + 1);
+                    const float v01 = at(row0 + 1, col0);
+                    const float v11 = at(row0 + 1, col0 + 1);
+                    // Match the two triangles emitted below: 00-11-01 above the
+                    // diagonal and 00-10-11 below it. This makes the refined mesh
+                    // geometrically identical to the old one when tessellation is off.
+                    return fy >= fx
+                        ? ((1.0f - fy) * v00) + (fx * v11) + ((fy - fx) * v01)
+                        : ((1.0f - fx) * v00) + (fy * v11) + ((fx - fy) * v10);
                 };
-                const float v00 = at(row0, col0);
-                const float v10 = at(row0, col0 + 1);
-                const float v01 = at(row0 + 1, col0);
-                const float v11 = at(row0 + 1, col0 + 1);
-                // Match the two triangles emitted below: 00-11-01 above the
-                // diagonal and 00-10-11 below it. This makes the refined mesh
-                // geometrically identical to the old one when tessellation is off.
-                return fy >= fx
-                    ? ((1.0f - fy) * v00) + (fx * v11) + ((fy - fx) * v01)
-                    : ((1.0f - fx) * v00) + (fy * v11) + ((fx - fy) * v10);
-            };
 
-            const std::uint32_t quadrantBaseVertex = static_cast<std::uint32_t>(terrainMesh.vertices.size());
-            for (int refinedRow = 0; refinedRow < patchGridSize; ++refinedRow) {
-                for (int refinedCol = 0; refinedCol < patchGridSize; ++refinedCol) {
-                    const float quadrantRow =
-                        static_cast<float>(patchRow) + static_cast<float>(refinedRow) / static_cast<float>(kBlendSubdivision);
-                    const float quadrantCol =
-                        static_cast<float>(patchCol) + static_cast<float>(refinedCol) / static_cast<float>(kBlendSubdivision);
-                    const float row = static_cast<float>(rowBegin) + quadrantRow;
-                    const float col = static_cast<float>(colBegin) + quadrantCol;
-                    const float bethesdaX = cellOriginX + (col * kLandPostSpacing);
-                    const float bethesdaY = cellOriginZ + (row * kLandPostSpacing);
-                    const float bethesdaZ = land.hasHeights
-                        ? sampleAuthoredTriangle(land.heights, 1, 0, row, col, 0.0f)
-                        : 0.0f;
-                    const Vec3 world = bethesdaToEngine(bethesdaX, bethesdaY, bethesdaZ);
+                const std::uint32_t quadrantBaseVertex = static_cast<std::uint32_t>(terrainMesh.vertices.size());
+                for (int refinedRow = 0; refinedRow < patchGridSize; ++refinedRow) {
+                    for (int refinedCol = 0; refinedCol < patchGridSize; ++refinedCol) {
+                        const float quadrantRow =
+                            static_cast<float>(patchRow) + static_cast<float>(refinedRow) / static_cast<float>(kBlendSubdivision);
+                        const float quadrantCol =
+                            static_cast<float>(patchCol) + static_cast<float>(refinedCol) / static_cast<float>(kBlendSubdivision);
+                        const float row = static_cast<float>(rowBegin) + quadrantRow;
+                        const float col = static_cast<float>(colBegin) + quadrantCol;
+                        const float bethesdaX = cellOriginX + (col * kLandPostSpacing);
+                        const float bethesdaY = cellOriginZ + (row * kLandPostSpacing);
+                        const float bethesdaZ = land.hasHeights
+                            ? sampleAuthoredTriangle(land.heights, 1, 0, row, col, 0.0f)
+                            : 0.0f;
+                        const Vec3 world = bethesdaToEngine(bethesdaX, bethesdaY, bethesdaZ);
 
-                    ImportedSceneVertex vertex{};
-                    vertex.position[0] = world.x;
-                    vertex.position[1] = world.y;
-                    vertex.position[2] = world.z;
-                    // Keep the authored 512-unit landscape-texture scale, but
-                    // phase it in WORLD coordinates rather than restarting from
-                    // (0,0) in every extracted CELL. The old local coordinate was
-                    // continuous inside its four quadrants yet repeated the same
-                    // eight-by-eight texture stamp every 4096 units. On Riverwood's
-                    // riverbank that turns a natural sequence of Dirt02 / grass
-                    // layers into immediately visible square repetitions whenever
-                    // the camera sees two cells at once.
-                    //
-                    // bethesdaX/Y are deliberately used here instead of engine X/Z:
-                    // terrain's authored UV orientation lives in the Bethesda grid,
-                    // and the engine-space conversion negates its second horizontal
-                    // axis. One texture repeat remains four 128-unit LAND quads.
-                    constexpr float kTerrainTextureWorldPeriod =
-                        (kLandPostSpacing * static_cast<float>(kLandGridSize - 1)) /
-                        kLandTextureTilesPerCell;
-                    vertex.uv[0] = bethesdaX / kTerrainTextureWorldPeriod;
-                    vertex.uv[1] = bethesdaY / kTerrainTextureWorldPeriod;
-                    if (land.hasNormals) {
-                        Vec3 normal = bethesdaToEngine(
-                            sampleAuthoredTriangle(land.normals, 3, 0, row, col, 0.0f),
-                            sampleAuthoredTriangle(land.normals, 3, 1, row, col, 0.0f),
-                            sampleAuthoredTriangle(land.normals, 3, 2, row, col, 1.0f));
-                        const float length = std::sqrt(
-                            (normal.x * normal.x) + (normal.y * normal.y) + (normal.z * normal.z));
-                        if (length > 1.0e-6f) {
-                            normal.x /= length;
-                            normal.y /= length;
-                            normal.z /= length;
+                        ImportedSceneVertex vertex{};
+                        vertex.position[0] = world.x;
+                        vertex.position[1] = world.y;
+                        vertex.position[2] = world.z;
+                        // Keep the authored 512-unit landscape-texture scale, but
+                        // phase it in WORLD coordinates rather than restarting from
+                        // (0,0) in every extracted CELL. The old local coordinate was
+                        // continuous inside its four quadrants yet repeated the same
+                        // eight-by-eight texture stamp every 4096 units. On Riverwood's
+                        // riverbank that turns a natural sequence of Dirt02 / grass
+                        // layers into immediately visible square repetitions whenever
+                        // the camera sees two cells at once.
+                        //
+                        // bethesdaX/Y are deliberately used here instead of engine X/Z:
+                        // terrain's authored UV orientation lives in the Bethesda grid,
+                        // and the engine-space conversion negates its second horizontal
+                        // axis. One texture repeat remains four 128-unit LAND quads.
+                        constexpr float kTerrainTextureWorldPeriod =
+                            (kLandPostSpacing * static_cast<float>(kLandGridSize - 1)) /
+                            kLandTextureTilesPerCell;
+                        vertex.uv[0] = bethesdaX / kTerrainTextureWorldPeriod;
+                        vertex.uv[1] = bethesdaY / kTerrainTextureWorldPeriod;
+                        if (land.hasNormals) {
+                            Vec3 normal = bethesdaToEngine(
+                                sampleAuthoredTriangle(land.normals, 3, 0, row, col, 0.0f),
+                                sampleAuthoredTriangle(land.normals, 3, 1, row, col, 0.0f),
+                                sampleAuthoredTriangle(land.normals, 3, 2, row, col, 1.0f));
+                            const float length = std::sqrt(
+                                (normal.x * normal.x) + (normal.y * normal.y) + (normal.z * normal.z));
+                            if (length > 1.0e-6f) {
+                                normal.x /= length;
+                                normal.y /= length;
+                                normal.z /= length;
+                            }
+                            vertex.normal[0] = normal.x;
+                            vertex.normal[1] = normal.y;
+                            vertex.normal[2] = normal.z;
+                        } else {
+                            vertex.normal[1] = 1.0f;
                         }
-                        vertex.normal[0] = normal.x;
-                        vertex.normal[1] = normal.y;
-                        vertex.normal[2] = normal.z;
-                    } else {
-                        vertex.normal[1] = 1.0f;
-                    }
-                    // VCLR is a colour, not a direction: no basis change, unlike the
-                    // normals above. Cells without it keep the vertex's white
-                    // default, which leaves their texture untinted.
-                    if (land.hasColors) {
-                        vertex.color[0] = sampleAuthoredTriangle(land.colors, 3, 0, row, col, 1.0f);
-                        vertex.color[1] = sampleAuthoredTriangle(land.colors, 3, 1, row, col, 1.0f);
-                        vertex.color[2] = sampleAuthoredTriangle(land.colors, 3, 2, row, col, 1.0f);
-                    }
+                        // VCLR is a colour, not a direction: no basis change, unlike the
+                        // normals above. Cells without it keep the vertex's white
+                        // default, which leaves their texture untinted.
+                        if (land.hasColors) {
+                            vertex.color[0] = sampleAuthoredTriangle(land.colors, 3, 0, row, col, 1.0f);
+                            vertex.color[1] = sampleAuthoredTriangle(land.colors, 3, 1, row, col, 1.0f);
+                            vertex.color[2] = sampleAuthoredTriangle(land.colors, 3, 2, row, col, 1.0f);
+                        }
 
-                    for (std::size_t slot = 0; slot < quadrantLayers.size(); ++slot) {
-                        vertex.layerTextureIndex[slot] = quadrantLayers[slot].textureIndex;
-                        vertex.layerWeight[slot] = sampleLandLayerOpacity(
-                            *quadrantLayers[slot].layer, quadrantRow, quadrantCol);
+                        for (std::size_t layer = layerBegin; layer < layerEnd; ++layer) {
+                            const std::size_t slot = layer - layerBegin;
+                            vertex.layerTextureIndex[slot] = quadrantLayers[layer].textureIndex;
+                            vertex.layerWeight[slot] = sampleLandLayerOpacity(
+                                *quadrantLayers[layer].layer, quadrantRow, quadrantCol);
+                        }
+                        terrainMesh.vertices.push_back(vertex);
                     }
-                    terrainMesh.vertices.push_back(vertex);
                 }
-            }
 
-            const std::uint32_t quadrantFirstIndex = static_cast<std::uint32_t>(terrainMesh.indices.size());
-            for (int quadrantRow = 0; quadrantRow < patchGridSize - 1; ++quadrantRow) {
-                for (int quadrantCol = 0; quadrantCol < patchGridSize - 1; ++quadrantCol) {
-                    const std::uint32_t i00 = quadrantBaseVertex +
-                        static_cast<std::uint32_t>((quadrantRow * patchGridSize) + quadrantCol);
-                    const std::uint32_t i10 = i00 + 1u;
-                    const std::uint32_t i01 = i00 + static_cast<std::uint32_t>(patchGridSize);
-                    const std::uint32_t i11 = i01 + 1u;
-                    // Winding note: the grid is laid out so that increasing `col`
-                    // moves +X in engine space but increasing `row` moves -Z,
-                    // because bethesdaToEngine negates Y. That row reversal flips
-                    // the sense of the quad, so the indices are emitted in the order
-                    // that leaves the surface normal pointing +Y (up).
-                    //
-                    // Getting this backwards is not subtle to spot and easy to
-                    // misread as a lighting bug: the terrain vanishes when viewed
-                    // from above and is solid when viewed from underneath.
-                    terrainMesh.indices.push_back(i00);
-                    terrainMesh.indices.push_back(i11);
-                    terrainMesh.indices.push_back(i01);
-                    terrainMesh.indices.push_back(i00);
-                    terrainMesh.indices.push_back(i10);
-                    terrainMesh.indices.push_back(i11);
+                const std::uint32_t quadrantFirstIndex = static_cast<std::uint32_t>(terrainMesh.indices.size());
+                for (int quadrantRow = 0; quadrantRow < patchGridSize - 1; ++quadrantRow) {
+                    for (int quadrantCol = 0; quadrantCol < patchGridSize - 1; ++quadrantCol) {
+                        const std::uint32_t i00 = quadrantBaseVertex +
+                            static_cast<std::uint32_t>((quadrantRow * patchGridSize) + quadrantCol);
+                        const std::uint32_t i10 = i00 + 1u;
+                        const std::uint32_t i01 = i00 + static_cast<std::uint32_t>(patchGridSize);
+                        const std::uint32_t i11 = i01 + 1u;
+                        // Winding note: the grid is laid out so that increasing `col`
+                        // moves +X in engine space but increasing `row` moves -Z,
+                        // because bethesdaToEngine negates Y. That row reversal flips
+                        // the sense of the quad, so the indices are emitted in the order
+                        // that leaves the surface normal pointing +Y (up).
+                        //
+                        // Getting this backwards is not subtle to spot and easy to
+                        // misread as a lighting bug: the terrain vanishes when viewed
+                        // from above and is solid when viewed from underneath.
+                        terrainMesh.indices.push_back(i00);
+                        terrainMesh.indices.push_back(i11);
+                        terrainMesh.indices.push_back(i01);
+                        terrainMesh.indices.push_back(i00);
+                        terrainMesh.indices.push_back(i10);
+                        terrainMesh.indices.push_back(i11);
+                    }
                 }
+                const std::uint32_t quadrantIndexCount =
+                    static_cast<std::uint32_t>(terrainMesh.indices.size()) - quadrantFirstIndex;
+                if (quadrantIndexCount == 0u) {
+                    continue;
+                }
+                const std::uint32_t textureIndex = resolveLandTexture(land.quadrantBaseTextureFormId[quadrant]);
+                terrainMesh.parts.push_back(
+                    ImportedSceneMeshPart{quadrantFirstIndex, quadrantIndexCount, textureIndex, false});
+                terrainMesh.parts.back().alphaBlend = pass != 0;
+                odai::importer::ImportedTerrainNormalBinding normals;
+                normals.textures[0]=resolveLandNormal(land.quadrantBaseTextureFormId[quadrant]);
+                normals.surfaceProperties[0]=resolveLandSurface(land.quadrantBaseTextureFormId[quadrant]);
+                for (std::size_t layer=layerBegin;layer<layerEnd;++layer) {
+                    normals.textures[layer-layerBegin+1]=resolveLandNormal(quadrantLayers[layer].layer->textureFormId);
+                    normals.surfaceProperties[layer-layerBegin+1]=resolveLandSurface(quadrantLayers[layer].layer->textureFormId);
+                }
+                terrainMesh.terrainNormals.resize(terrainMesh.parts.size());
+                terrainMesh.terrainNormals.back()=normals;
             }
-            const std::uint32_t quadrantIndexCount =
-                static_cast<std::uint32_t>(terrainMesh.indices.size()) - quadrantFirstIndex;
-            if (quadrantIndexCount == 0u) {
-                continue;
-            }
-            const std::uint32_t textureIndex = resolveLandTexture(land.quadrantBaseTextureFormId[quadrant]);
-            terrainMesh.parts.push_back(
-                ImportedSceneMeshPart{quadrantFirstIndex, quadrantIndexCount, textureIndex, false});
-            odai::importer::ImportedTerrainNormalBinding normals;
-            normals.textures[0]=resolveLandNormal(land.quadrantBaseTextureFormId[quadrant]);
-            normals.surfaceProperties[0]=resolveLandSurface(land.quadrantBaseTextureFormId[quadrant]);
-            for (std::size_t layer=0;layer<quadrantLayers.size();++layer) {
-                normals.textures[layer+1]=resolveLandNormal(quadrantLayers[layer].layer->textureFormId);
-                normals.surfaceProperties[layer+1]=resolveLandSurface(quadrantLayers[layer].layer->textureFormId);
-            }
-            terrainMesh.terrainNormals.resize(terrainMesh.parts.size());
-            terrainMesh.terrainNormals.back()=normals;
         }
     }
 }
@@ -1269,6 +1310,8 @@ std::vector<std::string> worldspaceEditorIdAncestry(
 bool buildFalloutWorldTables(
     const FalloutLoadOrder& order, FalloutWorldTables& outTables, std::string& outError) {
     outTables = FalloutWorldTables{};
+    const char* billboardPreview = std::getenv("ODAI_OBLIVION_TREE_BILLBOARDS");
+    outTables.oblivionTreeBillboardPreview = billboardPreview && std::string_view(billboardPreview) == "1";
     if (order.empty()) {
         outError = "empty load order";
         return false;
@@ -1378,6 +1421,8 @@ bool buildFalloutWorldTables(
 bool buildFalloutWorldTables(
     const std::filesystem::path& esmPath, FalloutWorldTables& outTables, std::string& outError) {
     outTables = FalloutWorldTables{};
+    const char* billboardPreview = std::getenv("ODAI_OBLIVION_TREE_BILLBOARDS");
+    outTables.oblivionTreeBillboardPreview = billboardPreview && std::string_view(billboardPreview) == "1";
     outTables.skyrim = toLowerAsciiCopy(esmPath.filename().string()) == "skyrim.esm";
 
     // Reject every worldspace group and every cell's contents: this pass wants
@@ -1892,7 +1937,7 @@ void CellSceneBuilder::noteDroppedReference(
                                                    : typeIt->second];
 }
 
-void CellSceneBuilder::addCellTerrain(const FalloutCellRecord& cell) {
+void CellSceneBuilder::addCellWater(const FalloutCellRecord& cell) {
     // Before the LAND guard: a cell can be open ocean with no terrain at all.
     // Tamriel (0,0) is exactly that, so gating water on terrain would drop the
     // sea precisely where there is nothing else to draw.
@@ -1961,6 +2006,10 @@ void CellSceneBuilder::addCellTerrain(const FalloutCellRecord& cell) {
         }
         m_stats.waterPatchesEmitted += m_scene.waterPatches.size() - firstWaterPatch;
     }
+}
+
+void CellSceneBuilder::addCellTerrain(const FalloutCellRecord& cell, int morrowindStride) {
+    addCellWater(cell);
     if (cell.land == nullptr) {
         return;
     }
@@ -2015,7 +2064,7 @@ void CellSceneBuilder::addCellTerrain(const FalloutCellRecord& cell) {
                 if (flags != m_tables.textureSetFlags.end()) value |= (flags->second & 7u) << 8u;
             }
             return value;
-        });
+        }, morrowindStride);
 }
 
 // A LIGH reference becomes an ImportedSceneLight. The renderer's punctual-light
@@ -2112,6 +2161,23 @@ void CellSceneBuilder::addCellFireEmitter(
 }
 
 void CellSceneBuilder::addCellStatics(const FalloutCellRecord& cell) {
+    const auto appendCollision = [&](const FalloutPlacedReference& ref,
+                                     const std::vector<NifCollisionTriangle>& triangles) {
+        ImportedSceneInstance placement;
+        writeBethesdaPlacementTransform(placement, ref, m_tables.morrowind, m_tables.skyrim);
+        for (const auto& local : triangles) {
+            ImportedSceneCollisionTriangle world;
+            world.sourceReferenceFormId = ref.formId;
+            for (int point = 0; point < 3; ++point)
+                for (int row = 0; row < 3; ++row)
+                    world.vertices[point * 3 + row] =
+                        placement.transform[row * 4] * local.vertices[point * 3] +
+                        placement.transform[row * 4 + 1] * local.vertices[point * 3 + 1] +
+                        placement.transform[row * 4 + 2] * local.vertices[point * 3 + 2] +
+                        placement.transform[row * 4 + 3];
+            m_scene.collisionTriangles.push_back(world);
+        }
+    };
     // Diagnostic sets the cooker kept (unresolved texture paths, extreme-UV
     // model names, per-model untextured lists) are not carried here: they are
     // reporting for a batch cook, not something a streaming build can act on.
@@ -2214,6 +2280,10 @@ void CellSceneBuilder::addCellStatics(const FalloutCellRecord& cell) {
             }
             if (const auto failedIt = m_failedStatics.find(ref.baseFormId);
                 failedIt != m_failedStatics.end()) {
+                if (failedIt->second == StaticDropReason::kIntentional && initiallyVisible) {
+                    const auto collision = m_collisionByStaticFormId.find(ref.baseFormId);
+                    if (collision != m_collisionByStaticFormId.end()) appendCollision(ref, collision->second);
+                }
                 // A repeat of a base that already failed. Counted again, because
                 // the question this answers is "how many placements drew
                 // nothing", and one missing rock placed a hundred times is a
@@ -2255,9 +2325,10 @@ void CellSceneBuilder::addCellStatics(const FalloutCellRecord& cell) {
                     continue;
                 }
                 std::string meshError;
-                const bool assetResolved = speedTree
+                const bool billboardPreview = speedTree && m_tables.oblivionTreeBillboardPreview;
+                const bool assetResolved = billboardPreview || (speedTree
                     ? m_assets.resolveAsset(staticModelPath, nifBytes, meshError)
-                    : m_assets.resolveMesh(staticModelPath, nifBytes, meshError);
+                    : m_assets.resolveMesh(staticModelPath, nifBytes, meshError));
                 if (!assetResolved) {
                     std::cerr << "warning: could not resolve "
                               << (speedTree ? "SpeedTree " : "mesh ")
@@ -2298,7 +2369,17 @@ void CellSceneBuilder::addCellStatics(const FalloutCellRecord& cell) {
                 odai::importer::bethesda::NifModel nifModel;
                 std::string nifError;
                 bool parsedModel = false;
-                if (speedTree) {
+                if (billboardPreview) {
+                    const auto& record = treeIt->second;
+                    parsedModel = buildOblivionTreeBillboard(staticModelPath,
+                        record.treeBillboardWidth, record.treeBillboardHeight, nifModel, nifError);
+                    if (parsedModel && resolveTextureIndex(nifModel.shapes.front().diffuseTexturePath) == kNoTextureIndex) {
+                        parsedModel = false;
+                        nifError = "billboard preview texture missing or unsupported: " + nifModel.shapes.front().diffuseTexturePath;
+                    }
+                    if (parsedModel) std::cerr << "vegetation-preview: " << staticModelPath
+                        << " uses authored billboard texture; procedural SPT geometry unsupported\n";
+                } else if (speedTree) {
                     OblivionSptTree tree;
                     const FalloutStaticRecord& record = treeIt->second;
                     parsedModel = parseOblivionSpt(
@@ -2310,6 +2391,21 @@ void CellSceneBuilder::addCellStatics(const FalloutCellRecord& cell) {
                     parsedModel = parseNifStaticMesh(nifBytes, nifModel, nifError);
                 }
                 if (!parsedModel || nifModel.shapes.empty()) {
+                    if (parsedModel && nifModel.shapes.empty() &&
+                        !nifModel.skippedShapeCount && !nifModel.nodeParseFailedCount &&
+                        (nifModel.editorMarkerShapeCount || nifModel.hiddenShapeCount ||
+                         !nifModel.collisionTriangles.empty())) {
+                        // Successfully decoded invisible content is not an
+                        // unreadable visible mesh. Retain authored collision
+                        // for every placement without drawing editor furniture.
+                        m_stats.nonrenderingModelReasons.emplace(ref.baseFormId,
+                            nifModel.editorMarkerShapeCount ? "authored editor-marker geometry" :
+                            nifModel.hiddenShapeCount ? "authored hidden geometry" : "collision-only geometry");
+                        if (initiallyVisible) appendCollision(ref, nifModel.collisionTriangles);
+                        m_collisionByStaticFormId.emplace(ref.baseFormId, std::move(nifModel.collisionTriangles));
+                        noteDroppedReference(ref.baseFormId, StaticDropReason::kIntentional);
+                        continue;
+                    }
                     if (m_tables.morrowind && nifModel.shapes.empty() &&
                         (nifError.empty() || nifError.find("no renderable static mesh") != std::string::npos)) {
                         NifBlockSummary summary;
@@ -2334,6 +2430,45 @@ void CellSceneBuilder::addCellStatics(const FalloutCellRecord& cell) {
                               << staticModelPath << ": " << nifError << "\n";
                     noteDroppedReference(ref.baseFormId, StaticDropReason::kMeshUnreadable);
                     continue;
+                }
+                std::string policyPath = toLowerAsciiCopy(staticModelPath);
+                std::replace(policyPath.begin(), policyPath.end(), '/', '\\');
+                if (const auto excluded = m_excludedModelShapes.find(policyPath);
+                    excluded != m_excludedModelShapes.end()) {
+                    // A shape exclusion cannot safely edit independent Havok
+                    // collision. Reject that case instead of leaving an invisible
+                    // barrier or deleting collision for the entire gatehouse.
+                    if (!nifModel.collisionTriangles.empty()) {
+                        std::cerr << "shape exclusion requires authored collision repair: " << staticModelPath << "\n";
+                        noteDroppedReference(ref.baseFormId, StaticDropReason::kMeshUnreadable);
+                        continue;
+                    }
+                    std::erase_if(nifModel.shapes, [&](const NifShape& shape) {
+                        const bool omit = std::find(excluded->second.begin(), excluded->second.end(), shape.name)
+                            != excluded->second.end();
+                        if (omit && std::getenv("ODAI_STREAMING_CELL_EVIDENCE")) {
+                            std::cerr << "composition-shape-exclusion model=" << policyPath
+                                      << " shape=" << shape.name << " ref=" << ref.formId << "\n";
+                        }
+                        return omit;
+                    });
+                }
+                if (const auto aperture = m_modelApertures.find(policyPath); aperture != m_modelApertures.end()) {
+                    if (!nifModel.collisionTriangles.empty()) {
+                        std::cerr << "model aperture requires authored collision repair: " << staticModelPath << "\n";
+                        noteDroppedReference(ref.baseFormId, StaticDropReason::kMeshUnreadable);
+                        continue;
+                    }
+                    try {
+                        for (auto& shape : nifModel.shapes) cutModelAperture(shape, aperture->second);
+                    } catch (const std::exception& exception) {
+                        std::cerr << "invalid model aperture: " << staticModelPath << ": " << exception.what() << "\n";
+                        noteDroppedReference(ref.baseFormId, StaticDropReason::kMeshUnreadable);
+                        continue;
+                    }
+                    if (std::getenv("ODAI_STREAMING_CELL_EVIDENCE")) {
+                        std::cerr << "composition-model-aperture model=" << policyPath << " ref=" << ref.formId << "\n";
+                    }
                 }
                 if (m_tables.skyrim && isEffectOnlyModelPath(staticModelPath)) {
                     // Directory names are not geometry types. Waterfall/creek
@@ -2736,6 +2871,11 @@ void CellSceneBuilder::addCellStatics(const FalloutCellRecord& cell) {
                         part.twoSided = shape.twoSided || isDistantLodModelPath(staticModelPath);
                         part.alphaThreshold = shape.alphaThreshold;
                         part.vegetationLod = shape.vegetationLod;
+                        if (speedTree && shape.sourceBlockType == "SPTBillboardGeometry") {
+                            // Retail atlas lighting is baked: crossed cards must
+                            // not be relit as differently oriented opaque walls.
+                            part.vegetationReserved[0] |= kImportedSceneMeshPartTreeLod;
+                        }
                         if (grassPlacement) {
                             part.alphaTest = true;
                             part.alphaBlend = false;

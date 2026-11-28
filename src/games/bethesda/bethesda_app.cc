@@ -31,6 +31,7 @@
 #include <sstream>
 #include <random>
 #include <chrono>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -3229,10 +3230,14 @@ bool BethesdaApp::prewarmSkyrimCityShowcase() {
     importer::bethesda::CellStreamer::engineToFallout(enginePosition, falloutPosition);
     const float stationaryVelocity[3] = {};
 
-    const std::size_t kMaximumPrewarmPasses = oblivionReferenceShowcase()
-        ? 48u : (m_skyrimForestReferenceShowcase ? 24u : 8u);
+    // Upload continuations can be waiting on GPU fences after IO is idle.
+    // A pass count measures CPU polling speed rather than startup progress.
+    const auto prewarmDeadline = std::chrono::steady_clock::now() +
+        std::chrono::seconds(120);
     bool ready = false;
-    for (std::size_t pass = 0; pass < kMaximumPrewarmPasses; ++pass) {
+    while (std::chrono::steady_clock::now() < prewarmDeadline) {
+        glfwPollEvents();
+        if (m_window != nullptr && glfwWindowShouldClose(m_window)) break;
         updateStreaming(0.0f);
         m_streamer->waitIdle();
         updateStreaming(0.0f);
@@ -3245,6 +3250,7 @@ bool BethesdaApp::prewarmSkyrimCityShowcase() {
         // Keep the residency origin stable even if a callback reconstructed
         // the third-person camera while the ring was being installed.
         m_streamer->update(m_renderer, falloutPosition, stationaryVelocity);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     m_streamer->setConfig(normalConfig);
 
@@ -3653,7 +3659,9 @@ bool BethesdaApp::onInit() {
         m_resumeEnabled = false;
         m_walkMode = false;
         m_thirdPersonView = false;
-        m_mouseCaptured = false;
+        // Interactive Oblivion showcases start with mouse look enabled.
+        // Fixed captures suppress desktop input in updateCamera instead.
+        m_mouseCaptured = true;
     }
     if (m_skyrimForestReferenceShowcase) {
         if (m_streamDirectory.empty()) {
@@ -4432,7 +4440,7 @@ bool BethesdaApp::onInit() {
             static_cast<float>(std::atof(exposureKey)));
     }
 
-    if ((!m_scenarioId.empty() || m_streamIsMorrowind || m_streamIsSkyrim) && !initBethesdaSession()) {
+    if ((!m_scenarioId.empty() || m_streamIsMorrowind || m_streamIsSkyrim || m_streamIsOblivion) && !initBethesdaSession()) {
         return false;
     }
     if ((skyrimCityShowcase() || m_skyrimForestReferenceShowcase ||
@@ -5628,6 +5636,11 @@ void BethesdaApp::initWeatherAudio() {
     const auto loadFirst = [&](std::initializer_list<const char*> candidates,
                                const char* what) -> audio::SoundHandle {
         for (const char* candidate : candidates) {
+            if (const auto cached = m_weatherSounds.find(candidate);
+                cached != m_weatherSounds.end()) {
+                VOX_LOGI("bethesda") << what << ": " << candidate << " (cached)";
+                return cached->second;
+            }
             std::vector<std::uint8_t> bytes;
             std::string assetError;
             if (!assets.resolveAsset(candidate, bytes, assetError) || bytes.empty()) {
@@ -5641,6 +5654,7 @@ void BethesdaApp::initWeatherAudio() {
             const audio::SoundHandle handle =
                 m_audio.loadSound(cached, audio::SoundCategory::Ambient);
             if (handle.id != 0u) {
+                m_weatherSounds.emplace(candidate, handle);
                 VOX_LOGI("bethesda") << what << ": " << candidate;
                 return handle;
             }
@@ -5649,7 +5663,27 @@ void BethesdaApp::initWeatherAudio() {
         return {};
     };
 
-    if (weather != nullptr && weather->hasPrecipitation()) {
+    if (m_streamIsOblivion && weather != nullptr) {
+        const std::string name = toLowerAscii(weather->editorId);
+        // Until authored weather sound associations are imported, the existing
+        // named storm/heavy heuristic selects the retail storm bed.
+        const auto ambience = odai::bethesda::oblivionWeatherAmbience(
+            weather->classification, weather->windSpeed,
+            name.find("storm") != std::string::npos || name.find("heavy") != std::string::npos);
+        if (!ambience.rain.empty()) {
+            m_rainLoop = loadFirst({ambience.rain.data()}, "Oblivion rain");
+            if (m_rainLoop.valid()) m_rainAmbient = m_audio.startAmbient(m_rainLoop, 2.5f);
+        }
+        if (!ambience.wind.empty()) {
+            m_windLoop = loadFirst({ambience.wind.data()}, "Oblivion wind");
+            if (m_windLoop.valid()) m_windAmbient = m_audio.startAmbient(m_windLoop, 3.0f);
+        }
+        VOX_LOGI("bethesda") << "Oblivion weather ambience: " << weather->editorId
+            << " rain=" << (m_rainAmbient.valid() ? "playing" : "off")
+            << " wind=" << (m_windAmbient.valid() ? "playing" : "off");
+    }
+
+    if (!m_streamIsOblivion && weather != nullptr && weather->hasPrecipitation()) {
         // WTHR has no rain-intensity field -- classification only says "rainy" --
         // so intensity comes from the editor ID, which is a heuristic and named
         // as one. The fallbacks walk down to whatever exists.
@@ -5680,7 +5714,7 @@ void BethesdaApp::initWeatherAudio() {
         }
     }
 
-    if (weather != nullptr && weather->windSpeed > 40u) {
+    if (!m_streamIsOblivion && weather != nullptr && weather->windSpeed > 40u) {
         const bool strongWind = weather->windSpeed > 80u;
         m_windLoop = m_streamIsSkyrim
             ? loadFirst(
@@ -5732,6 +5766,29 @@ void BethesdaApp::initWeatherAudio() {
                 VOX_LOGI("bethesda") << "Skyrim music: " << virtualPath;
             } else {
                 VOX_LOGW("bethesda") << "Skyrim music unavailable: " << virtualPath;
+            }
+        }
+        return;
+    }
+
+    if (m_streamIsOblivion) {
+        if (!m_musicTrack.valid()) {
+            const char* requested = std::getenv("ODAI_OBLIVION_MUSIC");
+            const std::string virtualPath = requested != nullptr && requested[0] != '\0'
+                ? requested : "music\\public\\town_01.mp3";
+            std::vector<std::uint8_t> bytes;
+            std::string error;
+            if (assets.resolveAsset(virtualPath, bytes, error) && !bytes.empty()) {
+                const auto playable = cacheWeatherSound(virtualPath, bytes, audioCache);
+                if (!playable.empty()) m_musicTrack = m_audio.loadMusic(playable);
+            }
+            if (m_musicTrack.valid()) {
+                m_audio.playMusic(m_musicTrack, 4.0f, true);
+                VOX_LOGI("bethesda") << "Oblivion music: " << virtualPath
+                    << " from " << dataFilesPath.string();
+            } else {
+                VOX_LOGW("bethesda") << "Oblivion music unavailable: " << virtualPath
+                    << " " << error;
             }
         }
         return;
@@ -7798,10 +7855,9 @@ bool BethesdaApp::initStreaming() {
     // -- actually reach the scene. YUP alone ships 18871 reference overrides,
     // none of which did anything while cells came from one plugin.
     //
-    // Morrowind's gameplay content store also needs a load order when only
-    // Morrowind.esm is active. Other single-plugin streams can stay on the
-    // lighter path.
-    if (m_contentProfile.has_value() || m_streamIsSkyrim || m_streamIsMorrowind ||
+    // TES3 gameplay and TES4 actor controllers need stable runtime reference
+    // identities even when only the base master is active.
+    if (m_contentProfile.has_value() || m_streamIsSkyrim || m_streamIsMorrowind || m_streamIsOblivion ||
         !m_extraPlugins.empty()) {
         std::vector<std::string> requestedPlugins;
         std::filesystem::path loadOrderSource;
@@ -7958,6 +8014,28 @@ bool BethesdaApp::initStreaming() {
     m_tes3FreshGame = m_streamIsMorrowind && !m_explicitStart &&
         !m_resumeState.has_value() && m_gameplayLoadPath.empty();
     if (m_tes3FreshGame) m_startInsideInterior = "Imperial Prison Ship";
+    if (!m_worldspaceCompositionPolicy.empty()) {
+        try {
+            std::ifstream input(resolveAssetPath(m_worldspaceCompositionPolicy));
+            if (!input) throw std::runtime_error("cannot read policy " + m_worldspaceCompositionPolicy);
+            nlohmann::json policy;
+            input >> policy;
+            if (!m_streamIsOblivion || policy.at("schema").get<int>() != 1 ||
+                toLowerAscii(policy.at("parent").get<std::string>()) != toLowerAscii(m_streamWorldspace)) {
+                throw std::runtime_error("composition requires TES4 and the policy's parent worldspace");
+            }
+            auto children = policy.at("children").get<std::vector<std::string>>();
+            if (children.empty()) throw std::runtime_error("composition has no child worldspaces");
+            m_streamer->setWorldspaceComposition(std::move(children),
+                policy.at("parent_proxy_models").get<std::vector<std::string>>(),
+                policy.value("excluded_model_shapes",
+                    std::unordered_map<std::string, std::vector<std::string>>{}),
+                policy.value("model_apertures", std::unordered_map<std::string, importer::bethesda::ModelAperture>{}));
+        } catch (const std::exception& exception) {
+            VOX_LOGE("bethesda") << "worldspace composition: " << exception.what();
+            return false;
+        }
+    }
     if (!m_streamer->open(
             std::filesystem::path(m_streamDirectory), std::filesystem::path(m_streamPlugin),
             m_streamWorldspace, *m_streamJobs, error)) {
@@ -8095,9 +8173,9 @@ bool BethesdaApp::initStreaming() {
                     << " embedded closed-door part(s), before presentation";
             });
     }
-    if ((m_streamIsSkyrim && !m_scenarioId.empty()) || m_streamIsMorrowind) {
+    if ((m_streamIsSkyrim && !m_scenarioId.empty()) || m_streamIsMorrowind || m_streamIsOblivion) {
         m_streamer->setCellPreparation(
-            [prepareNavigation = m_streamIsMorrowind](
+            [prepareNavigation = m_streamIsMorrowind || m_streamIsOblivion](
                 const importer::ImportedScene& scene,
                 const importer::bethesda::FalloutCellRecord& cell,
                 std::string& error) {
@@ -8127,14 +8205,23 @@ bool BethesdaApp::initStreaming() {
             // resolver can stand on an invisible door/FX hull that Jolt has
             // correctly omitted from the same streamed cell.
             const core::Stopwatch residencyTimer;
-            if (!m_scenarioId.empty() || m_streamIsMorrowind) {
+            if (!m_scenarioId.empty() || m_streamIsMorrowind || m_streamIsOblivion) {
                 const core::ScopedTimerMs registrationTimer(m_tickTiming.cellRegistrationMs);
                 cacheBethesdaCollisionCell(cell, scene);
             }
             const float physicsMs = residencyTimer.elapsedMs();
             {
                 const core::ScopedTimerMs collisionTimer(m_tickTiming.collisionWorldMs);
-                m_collision.addCell(cell, scene, m_disabledBethesdaCollisionReferences);
+                const auto prepared = m_bethesdaCollisionByCell.find(cell);
+                if (prepared != m_bethesdaCollisionByCell.end() &&
+                    !prepared->second.scenePresentationChanged &&
+                    prepared->second.preparedCollision.matchesDisabledReferences(m_disabledBethesdaCollisionReferences)) {
+                    m_collision.installPreparedCell(cell, std::move(prepared->second.preparedCollision));
+                } else {
+                    // Synchronous interiors and references changed by scripts
+                    // retain current-state collision, with overruns accounted.
+                    m_collision.addCell(cell, scene, m_disabledBethesdaCollisionReferences);
+                }
             }
             const float collisionMs = residencyTimer.elapsedMs() - physicsMs;
             const core::Stopwatch navigationTimer;
@@ -9821,6 +9908,21 @@ void BethesdaApp::updateStreaming(float deltaSeconds) {
                              << " droppedLayers=" << stats.droppedTerrainLayers
                              << " waterCells=" << stats.waterPatchesLoaded
                              << " blendedDraws=" << stats.blendedPartsLoaded;
+        if (m_streamIsOblivion && std::getenv("ODAI_ACTOR_PHYSICS_EVIDENCE") != nullptr) {
+            for (const auto& actor : m_actors) {
+                const auto id = runtimeObjectIdForActor(actor);
+                const auto physical = id ? m_bethesdaSession.physics().characterState(*id) : std::nullopt;
+                if (!physical) continue;
+                const auto floor = m_bethesdaSession.physics().castDown(
+                    physical->position + odai::math::Vector3{0, 32, 0}, 256.0f);
+                VOX_LOGI("physics") << "actor-evidence ref=" << actor.referenceFormId
+                    << " grounded=" << physical->grounded
+                    << " position=" << physical->position.x << "," << physical->position.y << "," << physical->position.z
+                    << " velocity=" << physical->velocity.x << "," << physical->velocity.y << "," << physical->velocity.z
+                    << " walking=" << actor.walking << " floor=" << floor.has_value()
+                    << " footGap=" << (floor ? physical->position.y - floor->position.y : 0.0f);
+            }
+        }
     }
 }
 
@@ -11719,6 +11821,7 @@ BethesdaApp::prepareBethesdaCollision(
             mesh->preparedDisabledReferences.insert(instance.sourceReferenceFormId);
         }
     }
+    mesh->preparedCollision = CollisionWorld::prepareCell(scene, mesh->preparedDisabledReferences);
     std::vector<std::uint32_t> indices;
     indices.reserve(mesh->indices.size());
     for (std::size_t t = 0; t < mesh->triangleSourceReferenceFormIds.size(); ++t) {
@@ -12104,7 +12207,15 @@ void BethesdaApp::upsertMorrowindGameplayCell(
     }
     m_tickTiming.gameplayAnchorMs += anchorTimer.elapsedMs();
     const core::ScopedTimerMs upsertTimer(m_tickTiming.gameplayUpsertMs);
-    if (!m_bethesdaSession.upsertGameplayCell(std::move(payload), error)) {
+    bool installed = false;
+    if (prepared != m_bethesdaCollisionByCell.end() && prepared->second.activationPreparation) {
+        auto state = std::move(prepared->second.activationPreparation);
+        if (state->ready.load(std::memory_order_acquire))
+            installed = m_bethesdaSession.publishPreparedGameplayCell(payload, state->publication, error);
+        m_streamJobs->enqueue([retired = std::move(state)] {});
+    }
+    if (!installed) installed = m_bethesdaSession.upsertGameplayCell(std::move(payload), error);
+    if (!installed) {
         VOX_LOGW("tes3") << "could not install gameplay sidecar for "
                            << cell.x << "," << cell.z << ": " << error;
         return;
@@ -12725,20 +12836,22 @@ bool BethesdaApp::initBethesdaSession() {
     if (fingerprint.empty() && m_contentProfile.has_value()) fingerprint = m_contentProfile->fingerprint;
     if (fingerprint.empty()) fingerprint = "unfingerprinted:" + toLowerAscii(m_streamPlugin);
     std::string error;
-    if (m_streamIsSkyrim && m_scenarioId.empty()) {
+    if ((m_streamIsSkyrim || m_streamIsOblivion) && m_scenarioId.empty()) {
         odai::bethesda::BethesdaSessionConfig config;
-        config.game = importer::bethesda::BethesdaGame::SkyrimSpecialEdition;
+        config.game = m_streamIsOblivion ? importer::bethesda::BethesdaGame::Oblivion
+                                        : importer::bethesda::BethesdaGame::SkyrimSpecialEdition;
         config.contentFingerprint = fingerprint;
         config.randomSeed = m_captureSeed == 0u ? 1u : m_captureSeed;
         config.livingWorldEnabled = false;
-        if (m_streamer) {
+        if (m_streamer && m_streamIsSkyrim) {
             config.characterMovement = loadNativeMovementPolicy(m_streamer->assets());
         }
         if (!m_bethesdaSession.configure(config, error)) {
-            VOX_LOGE("animation") << "could not initialize Skyrim preview animation session: " << error;
+            VOX_LOGE("animation") << "could not initialize preview actor session: " << error;
             return false;
         }
         m_bethesdaSessionConfigured = true;
+        if (m_streamIsOblivion) registerCachedBethesdaCollision();
         syncBethesdaActors(true, true);
         submitBethesdaActorControllerIntents();
         return true;
@@ -12794,6 +12907,25 @@ bool BethesdaApp::initBethesdaSession() {
                 auto mesh = std::static_pointer_cast<BethesdaCollisionMesh>(std::move(payload));
                 m_bethesdaCollisionByCell.insert_or_assign(cell, std::move(*mesh));
             });
+        m_streamer->setActivationPreparation([this](const importer::CellCoord&,
+            const std::shared_ptr<importer::bethesda::CellStreamer::PreparedCellData>& payload) {
+            auto mesh = std::static_pointer_cast<BethesdaCollisionMesh>(payload);
+            if (!mesh || !mesh->preparedGameplay || !m_streamJobs->workerCount()) return true;
+            auto& state = mesh->activationPreparation;
+            if (state && !state->ready.load(std::memory_order_acquire)) return false;
+            if (state && m_bethesdaSession.livingWorld().canPublish(state->publication)) return true;
+            // A reset or intervening catalog mutation invalidates the private result.
+            // Retire it on a worker before requesting a fresh immutable snapshot.
+            if (state) m_streamJobs->enqueue([retired = std::move(state)] {});
+            state = std::make_shared<GameplayActivationPreparation>();
+            auto snapshot = m_bethesdaSession.livingWorld().catalogSnapshot();
+            m_streamJobs->enqueue([mesh, state, snapshot = std::move(snapshot)] {
+                state->publication = odai::bethesda::LivingWorldSimulation::prepareUpsert(
+                    snapshot, *mesh->preparedGameplay);
+                state->ready.store(true, std::memory_order_release);
+            });
+            return false;
+        });
         odai::bethesda::RuntimeObject player;
         player.id = m_bethesdaSession.playerObject();
         player.base = odai::bethesda::makeTes3RecordKey("NPC_", "player");
@@ -14174,6 +14306,12 @@ void BethesdaApp::submitBethesdaActorControllerIntents() {
         }
 
         if (!hasController) {
+            // A streamed TES4 placement can arrive before its supporting cell.
+            // Wait for collision rather than starting gravity over absent ground.
+            if (m_streamIsOblivion && !m_bethesdaSession.physics().castDown(
+                    {actor.position[0], actor.position[1] + 128.0f, actor.position[2]}, 512.0f)) {
+                continue;
+            }
             const float height = std::clamp(
                 actor.standingHeightUnits > 1.0f ? actor.standingHeightUnits : 128.0f,
                 48.0f, 256.0f);
@@ -14874,6 +15012,62 @@ void BethesdaApp::drawTes3MessageBox() {
                 (static_cast<float>(lines.size()) + 1.0f + float(index - first))},
             index == m_tes3MessageBoxChoice ? gold : muted);
     }
+}
+
+void BethesdaApp::drawOblivionHud() {
+    if (m_menuOpen || m_talkingActor >= 0) return;
+    int width = 0, height = 0;
+    framebufferSize(width, height);
+    // Retail HUD textures include transparent power-of-two padding. Preserve
+    // their authored pixel regions and layout instead of stretching that padding.
+    const float scale = std::min(contentScale(), float(width) / 1024.0f);
+    const float x = 12.0f * scale, y = float(height) - 100.0f * scale;
+    const auto rect = [&](float px, float py, float w, float h) {
+        return ui::UiRect::fromXYWH(x + px * scale, y + py * scale, w * scale, h * scale);
+    };
+    const auto image = [&](const char* path, const ui::UiRect& bounds,
+                           const ui::UiRect& uv = ui::UiRect{0, 0, 1, 1}) {
+        const auto texture = inventoryPreviewTexture(path, true, 2048);
+        if (texture != ui::kUiNoTexture) m_uiDrawList.addImage(bounds, texture, {}, uv);
+    };
+    image("textures/menus/hud/hud_back.dds", rect(70, 5, 620, 70),
+          {0, 0, 620.f/1024.f, 70.f/128.f});
+    image("textures/menus/hud/hud_frame.dds", rect(0, 0, 761, 90),
+          {0, 0, 761.f/1024.f, 90.f/128.f});
+
+    const auto* player = m_bethesdaSession.world().find(m_bethesdaSession.playerObject());
+    const auto* values = player && player->actorValues ? &*player->actorValues : nullptr;
+    // The static scene preview has no TES4 player simulation. Its meters start
+    // full; configured runtime actor values drive them when available.
+    const auto fraction = [](float value, float maximum) {
+        return maximum > 0 ? std::clamp(value / maximum, 0.0f, 1.0f) : 1.0f;
+    };
+    const float meters[] = {
+        values ? fraction(values->health, values->maxHealth) : 1.f,
+        values ? fraction(values->magicka, values->maxMagicka) : 1.f,
+        values ? fraction(values->stamina, values->maxStamina) : 1.f};
+    const char* names[] = {"health", "magic", "fatigue"};
+    for (int i = 0; i < 3; ++i) {
+        const std::string prefix = std::string("textures/menus/hud/hud_ribbon_") + names[i];
+        image((prefix + "_empty.dds").c_str(), rect(70, 17 + 18*i, 189, 16),
+              {0, 0, 189.f/256.f, 1});
+        if (meters[i] > 0) image((prefix + "_full.dds").c_str(),
+            rect(81, 19 + 18*i, 163*meters[i], 11),
+            {0, 0, 163.f/256.f*meters[i], 11.f/16.f});
+    }
+    image("textures/menus/icons/icon_hud_default_weapon.dds", rect(299, 10, 63, 63));
+    image("textures/menus/icons/icon_hud_default_magic.dds", rect(394, 10, 63, 63));
+
+    // TES4 north (+Y) maps to engine -Z. The retail compass repeats at 768
+    // pixels per turn with north at pixel 768 in the middle repetition.
+    float heading = std::fmod(m_yawDegrees + 90.f, 360.f);
+    if (heading < 0) heading += 360.f;
+    const float center = 768.f + heading * (768.f / 360.f);
+    image("textures/menus/hud/hud_compass_face.dds", rect(490, 11, 200, 62),
+          {(center-100.f)/2048.f, 0, (center+100.f)/2048.f, 62.f/64.f});
+    image("textures/menus/misc/hud_reticle.dds",
+          ui::UiRect::fromXYWH(width*.5f-9.f*scale, height*.5f-9.f*scale,
+                               18.f*scale, 18.f*scale), {0, 0, 37.f/64.f, 37.f/64.f});
 }
 
 void BethesdaApp::drawPipBoyHud() {
@@ -15961,7 +16155,10 @@ void BethesdaApp::drawHud() {
         }
         return;
     }
-    if (!m_playerInventoryOpen) drawPipBoyHud();
+    if (!m_playerInventoryOpen) {
+        if (m_streamIsOblivion) drawOblivionHud();
+        else drawPipBoyHud();
+    }
     if (!m_menuOpen && !m_playerInventoryOpen && m_talkingActor < 0) {
         for (const auto& line : m_bethesdaSession.sceneSpeech()) {
             if (!line.presented) continue;
@@ -16040,10 +16237,12 @@ void BethesdaApp::drawTes3Journal() {
         ui::UiColor{0.20f, 0.14f, 0.09f, 0.92f});
 }
 
-ui::UiTextureId BethesdaApp::inventoryPreviewTexture(const std::string &path, bool alpha) {
+ui::UiTextureId BethesdaApp::inventoryPreviewTexture(const std::string &path, bool alpha,
+                                                   std::uint32_t maxTextureSize) {
     if (path.empty() || !m_streamer)
         return ui::kUiNoTexture;
-    const std::string cacheKey = path + (alpha ? "#alpha" : "#opaque");
+    const std::string cacheKey = path + (alpha ? "#alpha" : "#opaque") +
+        "#" + std::to_string(maxTextureSize);
     if (const auto found = m_previewTextures.find(cacheKey); found != m_previewTextures.end())
         return found->second;
     // UI textures have renderer lifetime; cap this presentation cache explicitly.
@@ -16055,7 +16254,7 @@ ui::UiTextureId BethesdaApp::inventoryPreviewTexture(const std::string &path, bo
     importer::ImportedSceneTexture texture;
     if (m_streamer->assets().resolveTexture(path, bytes, error) &&
         importer::loadDdsFromMemory(bytes.data(), bytes.size(), texture)) {
-        importer::dropDdsMipLevels(texture, 512);
+        importer::dropDdsMipLevels(texture, maxTextureSize);
         const auto format = texture.format;
         if (texture.width <= 2048 && texture.height <= 2048 && texture.width > 0 &&
             texture.height > 0) {
@@ -17064,6 +17263,19 @@ void BethesdaApp::onRender(float deltaSeconds) {
             VOX_LOGI("bethesda") << "screenshot camera: position=(" << m_cameraX << ", " << m_cameraY
                                  << ", " << m_cameraZ << ") yaw=" << m_yawDegrees
                                  << " pitch=" << m_pitchDegrees << " mode=" << (m_walkMode ? "walk" : "fly");
+            if (m_streamer != nullptr && std::getenv("ODAI_STREAMING_CELL_EVIDENCE") != nullptr) {
+                const auto stats = m_streamer->stats();
+                VOX_LOGI("streamer") << "capture-evidence tourElapsed=" << m_flythroughTime
+                                     << " tourDuration=" << m_flythroughSeconds
+                                     << " settled=" << (streamReady && lodReady && m_captureUploadsReady)
+                                     << " loaded=" << stats.scenesLoaded
+                                     << " evicted=" << stats.residency.evictions
+                                     << " loading=" << stats.residency.loadingCount
+                                     << " loadFailures=" << stats.loadFailures
+                                     << " missing=" << stats.residency.unavailableCells
+                                     << " nodeParseFails=" << stats.nodeParseFailures
+                                     << " droppedLayers=" << stats.droppedTerrainLayers;
+            }
             if (!m_renderer.captureFrameToFile(m_screenshotPath)) {
                 VOX_LOGE("bethesda") << "screenshot capture failed";
             }

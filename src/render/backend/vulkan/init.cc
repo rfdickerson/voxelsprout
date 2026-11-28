@@ -1074,6 +1074,7 @@ bool RendererBackend::createLogicalDevice() {
     void* optionalFeatureChainHead = &vulkan14Features;
 
     m_presentCompletionDeviceEnabled = false;
+    m_presentTimingDeviceEnabled = false;
 #if defined(VK_KHR_present_wait2) && defined(VK_KHR_present_id2)
     VkPhysicalDevicePresentId2FeaturesKHR presentId2{};
     presentId2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR;
@@ -1081,20 +1082,58 @@ bool RendererBackend::createLogicalDevice() {
     presentWait2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR;
     const char* completionSetting = std::getenv("ODAI_PRESENT_COMPLETION");
     const bool completionRequested = completionSetting == nullptr || std::strcmp(completionSetting, "0") != 0;
-    if (completionRequested && m_hasSurfaceCapabilities2 &&
-        isDeviceExtensionAvailable(m_physicalDevice, VK_KHR_PRESENT_ID_2_EXTENSION_NAME) &&
-        isDeviceExtensionAvailable(m_physicalDevice, VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME)) {
-        presentId2.pNext = &presentWait2;
+    const bool idAvailable = m_hasSurfaceCapabilities2 &&
+        isDeviceExtensionAvailable(m_physicalDevice, VK_KHR_PRESENT_ID_2_EXTENSION_NAME);
+    const bool waitAvailable = isDeviceExtensionAvailable(m_physicalDevice, VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME);
+#if defined(VK_EXT_present_timing)
+    VkPhysicalDevicePresentTimingFeaturesEXT timingFeatures{};
+    timingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT;
+    const char* timingSetting = std::getenv("ODAI_PRESENT_TIMING");
+    const char* feedbackSetting = std::getenv("ODAI_PRESENT_PACING");
+    const bool feedbackRequested = feedbackSetting && std::strcmp(feedbackSetting, "1") == 0;
+    const bool timingRequested = feedbackRequested || (timingSetting && std::strcmp(timingSetting, "1") == 0);
+    const bool timingAvailable = timingRequested && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND && idAvailable &&
+        isDeviceExtensionAvailable(m_physicalDevice, VK_EXT_PRESENT_TIMING_EXTENSION_NAME) &&
+        isDeviceExtensionAvailable(m_physicalDevice, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+    if (timingAvailable) {
+        VkPhysicalDeviceFeatures2 available{};
+        available.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        available.pNext = &timingFeatures;
+        vkGetPhysicalDeviceFeatures2(m_physicalDevice, &available);
+    }
+#endif
+    if (idAvailable) {
+        presentId2.pNext = waitAvailable ? &presentWait2 : nullptr;
         VkPhysicalDeviceFeatures2 available{};
         available.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         available.pNext = &presentId2;
         vkGetPhysicalDeviceFeatures2(m_physicalDevice, &available);
-        m_presentCompletionDeviceEnabled = presentId2.presentId2 && presentWait2.presentWait2;
-        if (m_presentCompletionDeviceEnabled) {
-            presentWait2.pNext = optionalFeatureChainHead;
+        m_presentCompletionDeviceEnabled = completionRequested && presentId2.presentId2 && presentWait2.presentWait2;
+#if defined(VK_EXT_present_timing)
+        m_presentTimingDeviceEnabled = timingAvailable && timingFeatures.presentTiming && presentId2.presentId2;
+#endif
+        if (m_presentCompletionDeviceEnabled || m_presentTimingDeviceEnabled) {
+            presentId2.pNext = optionalFeatureChainHead;
+            if (m_presentCompletionDeviceEnabled) {
+                presentWait2.pNext = optionalFeatureChainHead;
+                presentId2.pNext = &presentWait2;
+            }
             optionalFeatureChainHead = &presentId2;
         }
     }
+#if defined(VK_EXT_present_timing)
+    if (m_presentTimingDeviceEnabled) {
+        timingFeatures.presentAtAbsoluteTime = VK_FALSE;
+        timingFeatures.presentAtRelativeTime = VK_FALSE;
+        timingFeatures.pNext = optionalFeatureChainHead;
+        optionalFeatureChainHead = &timingFeatures;
+    }
+    if (timingRequested) {
+        VOX_LOGI("render") << "EXT present timing: requested=yes deviceEnabled="
+            << (m_presentTimingDeviceEnabled ? "yes" : "no")
+            << " mode=" << (feedbackRequested ? "feedback" : "passive") << " waylandOnly=yes";
+    }
+#endif
 #endif
 
 
@@ -1150,9 +1189,17 @@ bool RendererBackend::createLogicalDevice() {
 
     std::vector<const char*> enabledDeviceExtensions(kDeviceExtensions.begin(), kDeviceExtensions.end());
 #if defined(VK_KHR_present_wait2) && defined(VK_KHR_present_id2)
-    if (m_presentCompletionDeviceEnabled) {
+    if (m_presentCompletionDeviceEnabled || m_presentTimingDeviceEnabled) {
         appendDeviceExtensionIfMissing(enabledDeviceExtensions, VK_KHR_PRESENT_ID_2_EXTENSION_NAME);
+    }
+    if (m_presentCompletionDeviceEnabled) {
         appendDeviceExtensionIfMissing(enabledDeviceExtensions, VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME);
+    }
+#endif
+#if defined(VK_EXT_present_timing)
+    if (m_presentTimingDeviceEnabled) {
+        appendDeviceExtensionIfMissing(enabledDeviceExtensions, VK_EXT_PRESENT_TIMING_EXTENSION_NAME);
+        appendDeviceExtensionIfMissing(enabledDeviceExtensions, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
     }
 #endif
     if (m_supportsMemoryPriority) {
@@ -1733,6 +1780,8 @@ bool RendererBackend::createSwapchain() {
             idSupport.presentId2Supported && waitSupport.presentWait2Supported;
     }
 #endif
+    m_presentTimingSurfaceEnabled = m_presentTimingDeviceEnabled &&
+        PresentTimingCapture::supportsSurface(m_instance, m_physicalDevice, m_surface);
     const VkSurfaceFormatKHR surfaceFormat = chooseSwapchainFormat(support.formats);
     const VkPresentModeKHR presentMode = choosePresentMode(support.presentModes);
     std::string supportedPresentModes;
@@ -1776,6 +1825,11 @@ bool RendererBackend::createSwapchain() {
         createInfo.flags |= VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR | VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR;
     }
 #endif
+#if defined(VK_EXT_present_timing)
+    if (m_presentTimingSurfaceEnabled) {
+        createInfo.flags |= VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR;
+    }
+#endif
     createInfo.minImageCount = imageCount;
     createInfo.imageFormat = surfaceFormat.format;
     createInfo.imageColorSpace = surfaceFormat.colorSpace;
@@ -1793,10 +1847,11 @@ bool RendererBackend::createSwapchain() {
     createInfo.clipped = VK_TRUE;
 
     VkResult swapchainResult = vkCreateSwapchainKHR(m_device, &createInfo, nullptr, &m_swapchain);
-    if (swapchainResult != VK_SUCCESS && m_presentCompletionEnabled &&
+    if (swapchainResult != VK_SUCCESS && (m_presentCompletionEnabled || m_presentTimingSurfaceEnabled) &&
         swapchainResult != VK_ERROR_DEVICE_LOST && swapchainResult != VK_ERROR_SURFACE_LOST_KHR) {
         logVkFailure("vkCreateSwapchainKHR(present completion)", swapchainResult);
         m_presentCompletionEnabled = false;
+        m_presentTimingSurfaceEnabled = false;
         createInfo.flags = 0;
         VOX_LOGW("render") << "retrying swapchain without optional presentation completion";
         swapchainResult = vkCreateSwapchainKHR(m_device, &createInfo, nullptr, &m_swapchain);
@@ -1806,6 +1861,15 @@ bool RendererBackend::createSwapchain() {
         return false;
     }
     ++m_swapchainGeneration;
+    if (m_presentTimingSurfaceEnabled) {
+        if (!m_presentTimingCapture) m_presentTimingCapture = std::make_unique<PresentTimingCapture>();
+        m_presentTimingSurfaceEnabled = m_presentTimingCapture->begin(m_instance, m_physicalDevice, m_device, m_swapchain, m_swapchainGeneration);
+    }
+    if (m_presentTimingDeviceEnabled) {
+        VOX_LOGI("render") << "EXT present timing: surfaceEnabled="
+            << (m_presentTimingSurfaceEnabled ? "yes" : "no");
+    }
+
     VOX_LOGI("render") << "presentation completion: enabled=" << (m_presentCompletionEnabled ? "yes" : "no")
         << ", deviceEnabled=" << (m_presentCompletionDeviceEnabled ? "yes" : "no")
         << ", maxPending=" << PresentCompletionQueue::capacity << ", waitBudgetMs=20"
@@ -2155,6 +2219,8 @@ bool RendererBackend::recreateSwapchain() {
 
 
 void RendererBackend::destroySwapchain() {
+    if (m_presentTimingCapture) m_presentTimingCapture->end();
+    m_presentTimingSurfaceEnabled = false;
     m_presentCompletionEnabled = false;
     m_presentCompletionQueue.reset();
     resetDisplayTimingTracking();

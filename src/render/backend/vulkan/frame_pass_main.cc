@@ -100,13 +100,12 @@ void RendererBackend::recordMainScenePass(const FrameExecutionContext& context, 
     // Render a real planar reflection before the main scene. The transform in
     // imported_static.vert reflects world points across the selected water
     // plane, which is exactly equivalent to mirroring the camera, while the
-    // fragment shader clips geometry below the plane. The existing pipelines
-    // are single-sample in the showcase configuration, so the reflection
-    // target needs no multisample resolve image of its own.
+    // fragment shader clips geometry below the plane. Dedicated single-sample
+    // geometry, blend and sky pipelines keep this target independent of main
+    // scene MSAA; the reflection needs no multisample resolve image of its own.
     const bool canRenderPlanarWaterReflection =
         canDrawImportedWater &&
         m_waterReflectionPlaneValid &&
-        m_colorSampleCount == VK_SAMPLE_COUNT_1_BIT &&
         aoFrameIndex < m_waterReflectionImages.size() &&
         aoFrameIndex < m_waterReflectionImageViews.size() &&
         aoFrameIndex < m_waterReflectionImageInitialized.size() &&
@@ -115,8 +114,9 @@ void RendererBackend::recordMainScenePass(const FrameExecutionContext& context, 
         aoFrameIndex < m_waterReflectionDepthImageInitialized.size() &&
         m_waterReflectionImages[aoFrameIndex] != VK_NULL_HANDLE &&
         m_waterReflectionDepthImages[aoFrameIndex] != VK_NULL_HANDLE &&
-        m_importedStaticPipelineTwoSided != VK_NULL_HANDLE &&
-        m_importedStaticDepthPrewritePipelineTwoSided != VK_NULL_HANDLE &&
+        m_importedStaticReflectionPipelineTwoSided != VK_NULL_HANDLE &&
+        m_importedStaticReflectionPipelineBlended != VK_NULL_HANDLE &&
+        m_skyboxReflectionPipeline != VK_NULL_HANDLE &&
         importedVertexBuffer != VK_NULL_HANDLE &&
         importedIndexBuffer != VK_NULL_HANDLE &&
         !inputs.reflectionMeshDraws.empty();
@@ -315,7 +315,8 @@ void RendererBackend::recordMainScenePass(const FrameExecutionContext& context, 
             VOX_LOGI("render") << "reflection material culling: " << (enabled ? "enabled" : "disabled");
             return enabled;
         }();
-        if (!s_reflectionPrewrite && m_importedStaticReflectionPipelineTwoSided != VK_NULL_HANDLE) {
+        if ((!s_reflectionPrewrite || m_colorSampleCount != VK_SAMPLE_COUNT_1_BIT) &&
+            m_importedStaticReflectionPipelineTwoSided != VK_NULL_HANDLE) {
             const auto singleSided = s_reflectionMaterialCulling &&
                 m_importedStaticReflectionPipeline != VK_NULL_HANDLE
                 ? m_importedStaticReflectionPipeline : m_importedStaticReflectionPipelineTwoSided;
@@ -327,9 +328,29 @@ void RendererBackend::recordMainScenePass(const FrameExecutionContext& context, 
                                    m_importedStaticPipelineTwoSided);
         }
 
-        if (reflectionHasSky && m_skyboxPipeline != VK_NULL_HANDLE) {
+        // Coplanar LAND continuation passes retain source stack order in the
+        // reflection as well. Other transparent objects keep their existing
+        // reflection policy.
+        for (std::size_t i = 0; i < reflectionTerrainCount; ++i) {
+            const auto& draw = reflectionMeshDraws[i];
+            if (!draw.blended || !m_debugShowImportedTerrain ||
+                m_importedStaticReflectionPipelineBlended == VK_NULL_HANDLE) continue;
+            vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                m_importedStaticReflectionPipelineBlended);
+            reflectionPush.materialParams[0] = float(draw.alphaThreshold) / 255.0f;
+            reflectionPush.rigidAnimationParams[0] = 0.0f;
+            vkCmdPushConstants(commandBuffer, m_pipelineLayout,
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0, sizeof(reflectionPush), &reflectionPush);
+            pushImportedLodTransition(commandBuffer, draw.lodTransition);
+            countDrawCalls(m_debugDrawCallsMain, 1);
+            m_debugTrianglesTotal += draw.indexCount / 3u;
+            vkCmdDrawIndexed(commandBuffer, draw.indexCount, 1, draw.firstIndex, draw.vertexOffset, 0);
+        }
+
+        if (reflectionHasSky && m_skyboxReflectionPipeline != VK_NULL_HANDLE) {
             vkCmdBindPipeline(
-                commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_skyboxPipeline);
+                commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_skyboxReflectionPipeline);
             bindGraphicsDescriptorBuffers(commandBuffer);
             vkCmdPushConstants(
                 commandBuffer, m_pipelineLayout,
@@ -615,7 +636,9 @@ void RendererBackend::recordMainScenePass(const FrameExecutionContext& context, 
             m_visibleImportedNearTerrainDrawCount, terrainDrawCount);
         const bool tessellateTerrain = mergedDepthPrepass &&
             m_importedTerrainTessPipeline != VK_NULL_HANDLE && drawTerrain &&
-            tessTerrainDrawCount > 0u;
+            tessTerrainDrawCount > 0u &&
+            std::none_of(importedMeshDraws.begin(), importedMeshDraws.begin() + terrainDrawCount,
+                [](const ImportedMeshDraw& draw) { return draw.blended; });
         if (tessellateTerrain) {
             const auto includeTerrainDraw = [&](std::size_t drawIndex) {
                 return drawIndex < tessTerrainDrawCount;

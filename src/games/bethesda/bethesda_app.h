@@ -176,6 +176,10 @@ public:
         m_streamWorldspaceExplicit = true;
         m_explicitStart = true;
     }
+    void setWorldspaceCompositionPolicy(std::string path) {
+        m_worldspaceCompositionPolicy = std::move(path);
+        m_worldspaceCompositionExplicit = true;
+    }
     // Spawn on the doorstep of this interior cell. Empty means "centre of the
     // worldspace" instead.
     // Start inside a named interior cell -- the room is built and uploaded at
@@ -253,6 +257,7 @@ public:
     }
     void setOblivionAnvilHarborShowcase(std::string oblivionDataDirectory) {
         m_oblivionAnvilHarborShowcase = true;
+        if (!m_worldspaceCompositionExplicit) m_worldspaceCompositionPolicy = "assets/profiles/oblivion-open-anvil.json";
         if (!oblivionDataDirectory.empty()) {
             m_streamDirectory = std::move(oblivionDataDirectory);
         }
@@ -542,6 +547,7 @@ private:
     // is closed.
     void updateDebugStats();
     void drawPipBoyHud();
+    void drawOblivionHud();
     void drawTes3CharacterMenu();
     void drawTes3MessageBox();
     // The pause menu. Controller-navigable; returns nothing because every entry
@@ -552,7 +558,8 @@ private:
     void drawSkyrimQuestLog();
     void drawSkyrimMap();
     void drawSkyrimInventory();
-    ui::UiTextureId inventoryPreviewTexture(const std::string& path, bool alpha);
+    ui::UiTextureId inventoryPreviewTexture(const std::string& path, bool alpha,
+                                          std::uint32_t maxTextureSize = 512);
     void drawInventoryPreview(const odai::bethesda::RecordKey& item, const ui::UiRect& bounds);
     std::vector<std::size_t> visibleInventoryItems() const;
     void updateTes3JournalInput();
@@ -1008,6 +1015,7 @@ private:
     audio::SoundHandle m_windLoop{};
     audio::AmbientHandle m_rainAmbient{};
     audio::AmbientHandle m_windAmbient{};
+    std::unordered_map<std::string, audio::SoundHandle> m_weatherSounds;
     audio::MusicHandle m_musicTrack{};
     struct ActivePlacedAmbient {
         std::uint32_t descriptorFormId = 0;
@@ -1191,6 +1199,8 @@ private:
     std::string m_streamDirectory;
     std::string m_streamPlugin = "FalloutNV.esm";
     std::string m_streamWorldspace = "WastelandNV";
+    std::string m_worldspaceCompositionPolicy;
+    bool m_worldspaceCompositionExplicit = false;
     bool m_streamWorldspaceExplicit = false;
     // Where the game itself starts you: the doorstep of Doc Mitchell's house in
     // Goodsprings.
@@ -1218,6 +1228,10 @@ private:
     std::size_t m_captureFollowStep = 0;
     std::size_t m_captureWalkRouteStep = 0;
     float m_captureFollowRepathSeconds = 0.0f;
+    struct GameplayActivationPreparation {
+        std::atomic<bool> ready{false};
+        odai::bethesda::LivingWorldSimulation::PreparedPublication publication;
+    };
     struct BethesdaCollisionMesh : importer::bethesda::CellStreamer::PreparedCellData {
         std::vector<odai::math::Vector3> vertices;
         std::vector<std::uint32_t> indices;
@@ -1225,8 +1239,10 @@ private:
         std::vector<std::uint32_t> triangleSourceReferenceFormIds;
         odai::bethesda::PreparedStaticCollision prepared;
         odai::bethesda::PreparedStaticCollision terrainPrepared;
+        CollisionWorld::PreparedCell preparedCollision;
         std::optional<ActorNavigationWorld::GeneratedCell> preparedNavigation;
         std::optional<odai::bethesda::GameplayCellPayload> preparedGameplay;
+        std::shared_ptr<GameplayActivationPreparation> activationPreparation;
         bool awaitingPublication = false;
         std::unordered_set<std::uint32_t> preparedDisabledReferences;
     };

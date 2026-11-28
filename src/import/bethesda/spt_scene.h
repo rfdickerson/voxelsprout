@@ -11,8 +11,8 @@ namespace odai::importer::bethesda {
 
 // Renderer-independent subset of an Oblivion SpeedTree source. Retail SPT 2
 // stores a tagged procedural description rather than triangles; the importer
-// validates the stream and turns it into the same NifModel-shaped geometry the
-// single imported-scene path already consumes.
+// checks the header and scans texture strings; it does NOT decode or validate
+// the complete tagged grammar or authored branch/leaf geometry.
 struct OblivionSptTree {
     std::string sourcePath;
     std::string barkTexturePath;
@@ -37,9 +37,17 @@ bool parseOblivionSpt(
     OblivionSptTree& outTree,
     std::string& outError);
 
+// Explicit intermediate billboard preview; does not parse/generate SPT geometry.
+// Uses the whole per-species texture, BNAM dimensions and a base-centred Z-up
+// crossed-card convention. Invalid/absent metadata is an error, not a default.
+bool buildOblivionTreeBillboard(std::string_view sourcePath, float width, float height,
+    NifModel& outModel, std::string& outError);
+
 // Produces deterministic vegetation LOD geometry in Bethesda model space
-// (Z-up). The current safe fallback uses Oblivion's complete retail per-species
-// billboard rather than inventing branches from partially decoded splines.
+// (Z-up). Near geometry is an approximate cylinder and seeded leaf-card crown,
+// NOT the authored SpeedTree geometry. Missing bark uses the complete retail
+// billboard instead of displaying a crown without a trunk; medium/far LODs
+// always use that billboard. Full SpeedTree reconstruction remains unsupported.
 // Collision is intentionally absent: presentation must not invent gameplay
 // collision.
 bool buildOblivionSptModel(
