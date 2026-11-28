@@ -37,14 +37,18 @@ InspectionResult<SptInspection> inspect_spt(std::span<const std::byte> bytes,
         SptField field{*field_tag, offset, 0, SptValueKind::marker, {}};
         switch (*field_tag) {
         case 1001: case 1002: case 1003: case 1004: case 1005:
+        case 1007: case 1008: case 1009: case 1010: case 1011: case 1012:
         case 1015: case 1016: case 1017:
+        case 7000: case 7001: case 8000: case 8001:
+        case 9000: case 9001: case 9005: case 9006: case 10000: case 10001:
             break;
         // Verified wire shapes only: no branch roles, count-driven allocation,
         // spline evaluation or inferred payload sizes. Evidence: docs/formats/spt.md.
-        case 1014: case 6008: case 6009: {
+        case 1006: case 1014: case 3001: case 3008: case 6008: case 6009:
+        case 8002: case 8004: case 8007: case 8008: case 9002: case 9007: case 9011: {
             field.kind = SptValueKind::signed_integer;
             const auto value = reader.read_le<std::int32_t>();
-            if (!value) return fail(C::truncated, offset + 4, "SPT level/segment integer");
+            if (!value) return fail(C::truncated, offset + 4, "SPT signed integer");
             field.value = *value;
             break;
         }
@@ -62,7 +66,7 @@ InspectionResult<SptInspection> inspect_spt(std::span<const std::byte> bytes,
             field.value = std::vector<std::byte>(data->begin(), data->end());
             break;
         }
-        case 2000: {
+        case 2000: case 4003: {
             field.kind = SptValueKind::text;
             const auto length_offset = reader.position();
             const auto count = reader.read_le<std::uint32_t>();
@@ -84,7 +88,11 @@ InspectionResult<SptInspection> inspect_spt(std::span<const std::byte> bytes,
             break;
         }
         case 2001: case 2003: case 2006: case 2007:
-        case 6010: case 6011: case 6012: case 6013: case 6014: {
+        case 3000: case 3002: case 3004: case 3005: case 3007: case 3010:
+        case 4002: case 4007: case 5005:
+        case 6010: case 6011: case 6012: case 6013: case 6014:
+        case 8006: case 9003: case 9004: case 9008: case 9009: case 9010:
+        case 9012: case 9013: case 9014: {
             field.kind = SptValueKind::real;
             const auto value = reader.read_f32_le();
             if (!value) return fail(C::truncated, offset + 4, "SPT float");
@@ -92,11 +100,42 @@ InspectionResult<SptInspection> inspect_spt(std::span<const std::byte> bytes,
             field.value = *value;
             break;
         }
-        case 2002: case 6015: case 6016: {
+        case 2002: case 3003: case 3006: case 3009: case 4000: case 5006:
+        case 6015: case 6016: {
             field.kind = SptValueKind::byte;
             const auto value = reader.read_le<std::uint8_t>();
             if (!value) return fail(C::truncated, offset + 4, "SPT byte");
             field.value = static_cast<std::uint32_t>(*value);
+            break;
+        }
+        case 4001: case 4004: case 4005: case 4006:
+        case 5000: case 5001: case 5002: case 5003: case 5004:
+        case 8003: case 8005: case 8009:
+        case 10002: case 10003: case 10004: {
+            field.kind = SptValueKind::real_array;
+            std::size_t count = (*field_tag == 8003 || *field_tag == 8005 || *field_tag == 8009) ? 13 : 3;
+            if (*field_tag >= 10002) {
+                const auto quads = reader.read_le<std::int32_t>();
+                if (!quads) return fail(C::truncated, offset + 4, "SPT atlas quad count");
+                if (*quads < 0) return fail(C::invalid_format, offset + 4, "negative SPT atlas quad count");
+                if (static_cast<std::size_t>(*quads) > limits.max_array_values / 8)
+                    return fail(C::resource_limit, offset + 4, "SPT atlas coordinate budget");
+                count = static_cast<std::size_t>(*quads) * 8;
+            }
+            if (count > limits.max_array_values)
+                return fail(C::resource_limit, offset + 4, "SPT real array budget");
+            if (count > reader.remaining() / sizeof(float))
+                return fail(C::truncated, reader.position(), "SPT real array payload");
+            std::vector<float> values;
+            values.reserve(count);
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto at = reader.position();
+                const auto value = reader.read_f32_le();
+                if (!value) return fail(C::truncated, at, "SPT real array component");
+                if (!std::isfinite(*value)) return fail(C::invalid_format, at, "nonfinite SPT real array component");
+                values.push_back(*value);
+            }
+            field.value = std::move(values);
             break;
         }
         case 2005: {

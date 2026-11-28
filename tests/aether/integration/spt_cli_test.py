@@ -32,6 +32,12 @@ with tempfile.TemporaryDirectory() as root:
         assert json.loads(run(['inspect','spt','--profile','oblivion',asset],0).stdout)['status']=='known-prefix-at-eof'
         asset.write_bytes(fixture()[:10])
         assert json.loads(run(['inspect','spt','--profile','oblivion',asset],4).stdout)['error']=='truncated'
+        asset.write_bytes(fixture()[:20]+struct.pack('<II8fI',10002,1,0,0,1,0,1,1,0,1,11000))
+        result=json.loads(run(['inspect','spt','--profile','oblivion',asset],4).stdout)
+        assert result['fields'][0]=={'tag':10002,'offset':20,'size':40,'value':[0,0,1,0,1,1,0,1]}
+        assert result['unsupported']=={'tag':11000,'offset':60,'remaining_bytes':4}
+        assert not result['generation_supported']
+
     else:
         data=root/'Data';mod=root/'Mod'
         for directory,seed in [(data,17),(mod,88)]:

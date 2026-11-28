@@ -120,10 +120,10 @@ TEST_CASE("SPT level block wire fields retain opaque bytes and source ranges", "
         u32(b,6015);b.push_back(std::byte{0});u32(b,6016);b.push_back(std::byte{255});
         u32(b,1017);
     }
-    u32(b,1015);const auto stop=b.size();u32(b,3000);u32(b,1016);
+    u32(b,1015);const auto stop=b.size();u32(b,3999);u32(b,1016);
     const auto original=b;
     auto r=inspect_spt(b,Profile::oblivion);REQUIRE(r);REQUIRE(r->unsupported);
-    CHECK(b==original);CHECK(r->unsupported->tag==3000);CHECK(r->unsupported->offset==stop);
+    CHECK(b==original);CHECK(r->unsupported->tag==3999);CHECK(r->unsupported->offset==stop);
     CHECK(r->consumed_bytes==stop);CHECK(r->unsupported->remaining_bytes==8);
     CHECK(std::get<std::int32_t>(r->fields.front().value)==2);
     std::size_t offset=20, blobs=0;
@@ -173,4 +173,84 @@ TEST_CASE("SPT extended fields reject short payloads and enforce budgets", "[veg
     CHECK(r.error().code==InspectionErrorCode::resource_limit);CHECK(r.error().offset==28);
     b=spt();u32(b,6000);u32(b,8);u32(b,6999);u32(b,1017); // embedded tags stay opaque
     r=inspect_spt(b,Profile::oblivion);REQUIRE(r);CHECK(r->fields.size()==1);CHECK_FALSE(r->unsupported);
+}
+
+TEST_CASE("SPT leaf material LOD and atlas wire shapes are bounded", "[vegetation]") {
+    const auto check_field = [](std::uint32_t tag, SptValueKind kind, unsigned count) {
+        auto b=spt();u32(b,tag);
+        if(tag==4003) {u32(b,8);text(b,"leaf.dds");}
+        else if(kind==SptValueKind::byte) b.push_back(std::byte{255});
+        else if(kind==SptValueKind::signed_integer) u32(b,0xffffffff);
+        else if(kind==SptValueKind::real) real(b,-0.25f);
+        else if(kind==SptValueKind::real_array) {
+            if(tag>=10002) u32(b,count/8);
+            for(unsigned i=0;i<count;++i) real(b,float(i)*0.25f-0.5f);
+        }
+        const auto original=b;
+        const auto r=inspect_spt(b,Profile::oblivion);REQUIRE(r);REQUIRE_FALSE(r->unsupported);
+        REQUIRE(r->fields.size()==1);CHECK(r->fields[0].kind==kind);
+        CHECK(r->fields[0].offset==20);CHECK(r->fields[0].size==b.size()-20);
+        CHECK(r->consumed_bytes==b.size());CHECK(b==original);
+        if(kind==SptValueKind::real_array) {
+            const auto& values=std::get<std::vector<float>>(r->fields[0].value);
+            REQUIRE(values.size()==count);
+            for(unsigned i=0;i<count;++i) CHECK(values[i]==float(i)*0.25f-0.5f);
+        }
+        for(std::size_t n=21;n<b.size();++n) {
+            const auto short_result=inspect_spt(std::span{b}.first(n),Profile::oblivion);
+            REQUIRE_FALSE(short_result);CHECK(short_result.error().code==InspectionErrorCode::truncated);
+        }
+        if(kind==SptValueKind::real || kind==SptValueKind::real_array) {
+            const std::size_t begin=tag>=10002?28:24;
+            for(unsigned i=0;i<(kind==SptValueKind::real?1:count);++i) {
+                auto bad=b;patch32(bad,begin+i*4,0x7f800000);
+                const auto error=inspect_spt(bad,Profile::oblivion);REQUIRE_FALSE(error);
+                CHECK(error.error().code==InspectionErrorCode::invalid_format);
+                CHECK(error.error().offset==begin+i*4);
+            }
+        }
+    };
+    for(auto tag:{1007u,1008u,1009u,1010u,1011u,1012u,7000u,7001u,8000u,8001u,
+                  9000u,9001u,9005u,9006u,10000u,10001u}) check_field(tag,SptValueKind::marker,0);
+    for(auto tag:{1006u,3001u,3008u,8002u,8004u,8007u,8008u,9002u,9007u,9011u})
+        check_field(tag,SptValueKind::signed_integer,1);
+    for(auto tag:{3000u,3002u,3004u,3005u,3007u,3010u,4002u,4007u,5005u,8006u,
+                  9003u,9004u,9008u,9009u,9010u,9012u,9013u,9014u}) check_field(tag,SptValueKind::real,1);
+    for(auto tag:{3003u,3006u,3009u,4000u,5006u}) check_field(tag,SptValueKind::byte,1);
+    check_field(4003,SptValueKind::text,1);
+    for(auto tag:{4001u,4004u,4005u,4006u,5000u,5001u,5002u,5003u,5004u})
+        check_field(tag,SptValueKind::real_array,3);
+    for(auto tag:{8003u,8005u,8009u}) check_field(tag,SptValueKind::real_array,13);
+    for(auto tag:{10002u,10003u,10004u}) check_field(tag,SptValueKind::real_array,16);
+}
+
+TEST_CASE("SPT atlas budgets reject malicious counts without losing framing", "[vegetation]") {
+    for(auto tag:{10002u,10003u,10004u}) {
+        auto b=spt();u32(b,tag);u32(b,0);
+        auto r=inspect_spt(b,Profile::oblivion);REQUIRE(r);
+        CHECK(std::get<std::vector<float>>(r->fields[0].value).empty());
+        patch32(b,24,0xffffffff);r=inspect_spt(b,Profile::oblivion);REQUIRE_FALSE(r);
+        CHECK(r.error().code==InspectionErrorCode::invalid_format);CHECK(r.error().offset==24);
+        patch32(b,24,0x7fffffff);r=inspect_spt(b,Profile::oblivion);REQUIRE_FALSE(r);
+        CHECK(r.error().code==InspectionErrorCode::resource_limit);
+        patch32(b,24,1);for(int i=0;i<8;++i) real(b,float(i));
+        auto limits=SptLimits{};limits.max_array_values=7;
+        r=inspect_spt(b,Profile::oblivion,limits);REQUIRE_FALSE(r);
+        CHECK(r.error().code==InspectionErrorCode::resource_limit);
+        limits.max_array_values=8;r=inspect_spt(b,Profile::oblivion,limits);REQUIRE(r);
+        const auto stop=b.size();u32(b,11000);u32(b,4003);u32(b,0);
+        r=inspect_spt(b,Profile::oblivion);REQUIRE(r);REQUIRE(r->unsupported);
+        CHECK(r->unsupported->offset==stop);CHECK(r->consumed_bytes==stop);
+        CHECK(r->fields.size()==1);CHECK(r->unsupported->remaining_bytes==12);
+        std::ostringstream json;aether::app::spt_json(json,r);
+        CHECK(json.str().find("\"value\":[0,1,2,3,4,5,6,7]")!=std::string::npos);
+        CHECK(json.str().find("\"generation_supported\":false")!=std::string::npos);
+    }
+    auto b=spt();u32(b,4001);real(b,0);real(b,0);real(b,0);
+    auto limits=SptLimits{};limits.max_array_values=2;
+    CHECK_FALSE(inspect_spt(b,Profile::oblivion,limits));
+    b=spt();u32(b,4003);u32(b,4);text(b,"x");b.push_back(std::byte{0});text(b,"yz");
+    CHECK_FALSE(inspect_spt(b,Profile::oblivion));
+    limits=SptLimits{};limits.max_string_bytes=3;
+    CHECK_FALSE(inspect_spt(b,Profile::oblivion,limits));
 }

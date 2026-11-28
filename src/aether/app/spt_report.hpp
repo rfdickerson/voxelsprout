@@ -44,6 +44,14 @@ inline void spt_json(std::ostream& out, const formats::InspectionResult<formats:
                     }
                     out << "\"}";
                 }
+                else if constexpr (std::is_same_v<T, std::vector<float>>) {
+                    out << '[';
+                    for (std::size_t i = 0; i < value.size(); ++i) {
+                        if (i != 0) out << ',';
+                        out << value[i];
+                    }
+                    out << ']';
+                }
                 else out << value;
             }, field.value);
             out << '}';

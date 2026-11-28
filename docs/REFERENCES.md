@@ -150,3 +150,14 @@ identifies Heightmap shader type 3 and the separate BSShaderTextureSet height sl
 Used only as format evidence; no implementation or generated schema was copied.
 The existing NifTools licensing boundary remains unchanged. The relief algorithm
 is an independently written bounded ray march. Texture bytes remain user supplied.
+
+### SpeedTree parity audit
+
+The additional leaf/material/LOD wire shapes and documented atlas envelopes were
+independently implemented using the same historical spttools FORMAT facts and
+local byte-span checks. No code, SDK or complete tag schema was incorporated.
+[Current official Core documentation](https://docs.unity.com/en-us/speedtree-runtime-sdk/10/core-library-introduction)
+describes `.stsdk`; it does not establish legacy SPT generator equivalence. These
+commercial documentation references do not grant an SDK redistribution license.
+No licensed legacy SDK was supplied in this increment. Original-game or licensed
+computed-geometry references remain necessary to validate the planned generator.

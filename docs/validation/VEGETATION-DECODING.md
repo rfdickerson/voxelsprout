@@ -84,3 +84,29 @@ load-order/provenance tests remain in the full suite.
 
 This validates wire envelopes only. No tree generator, spline interpreter,
 hierarchy validator, rendering or frame-rate claim is introduced.
+
+## Parity increment: leaf/material/LOD prefix and bounded arrays
+
+Executed 2026-11-28. This supersedes the tag-3000 coverage boundary, not the
+unsupported geometry-generation status.
+
+- Debug and Release builds passed; 16/16 CTests passed in each (0.35/0.32 s).
+- ASan/UBSan build passed; 16/16 tests passed with leak detection (2.59 s).
+- Focused vegetation suite: 3291 assertions across 9 cases passed.
+- Legacy inspector rebuilt; synthetic VFS/BSA corpus regression passed (1/1).
+- Installed winning corpus: 113 assets, 750741 bytes, zero malformed prefixes;
+  all stop at unsupported tag 11000, expected exit 4. Single inspection run
+  66.138 ms (includes setup; not a renderer/frame-time benchmark).
+- Prefixes now cover 631092 bytes, including 407 leaf-map records and 339
+  thirteen-component material arrays. All 113 previous field prefixes and
+  provider/fingerprint objects compare equal to the prior report.
+- Local report: `/tmp/aether-spt-parity-corpus.json`; proprietary source bytes
+  used for independent local audit remain outside the repository.
+
+Every newly accepted shape has synthetic truncation tests; real-array components
+have nonfinite/offset checks. Counted arrays cover empty/negative/huge counts,
+value budgets, exact source envelope sizes, and unknown tails containing plausible
+tags. CLI JSON preserves array order and explicitly reports generation unsupported.
+The documented 10002–10004 atlas arrays did not occur before the local unsupported
+boundary, so their evidence is reference + synthetic only, not a retail atlas
+recovery claim. No live renderer, mesh generator or asset cache was changed.

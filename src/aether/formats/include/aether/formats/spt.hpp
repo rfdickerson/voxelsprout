@@ -6,13 +6,13 @@
 #include <vector>
 
 namespace aether::formats {
-enum class SptValueKind { marker, unsigned_integer, signed_integer, real, byte, text, opaque_bytes };
+enum class SptValueKind { marker, unsigned_integer, signed_integer, real, byte, text, opaque_bytes, real_array };
 struct SptField {
     std::uint32_t tag;
     std::size_t offset;
     std::size_t size; // Includes tag and any length word.
     SptValueKind kind;
-    std::variant<std::monostate, std::uint32_t, std::int32_t, float, std::string, std::vector<std::byte>> value;
+    std::variant<std::monostate, std::uint32_t, std::int32_t, float, std::string, std::vector<std::byte>, std::vector<float>> value;
 };
 struct SptUnsupported {
     std::uint32_t tag;
@@ -30,6 +30,7 @@ struct SptLimits {
     std::size_t max_fields = 4096;
     std::size_t max_string_bytes = 65536;
     std::size_t max_blob_bytes = 65536; // Unevaluated spline payload, per field.
+    std::size_t max_array_values = 65536; // Fixed vectors and counted atlas coordinates.
 };
 // Explicit Oblivion context is required; signature alone does not identify SDK/game.
 // Independent of I/O, archives, renderer and procedural geometry generation.

@@ -154,3 +154,9 @@ nearby. Same-camera visual and GPU regression evidence is recorded in the
 [rendering verification](validation/VEGETATION-RENDERING.md). The selected near
 mesh is still the existing approximate trunk and leaf clusters, not reconstructed
 original SpeedTree geometry.
+
+
+The current parity workstream is tracked in [SPEEDTREE-PARITY](SPEEDTREE-PARITY.md).
+The latest parser increment reaches 11000 across all 113 local assets, retaining
+leaf/material/LOD wire data; full decoding and original geometry generation are
+still unsupported. Better live approximate crowns do not satisfy parity gates.

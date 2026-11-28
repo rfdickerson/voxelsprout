@@ -127,3 +127,8 @@ card per cluster at the existing triangle budget. This remains approximate geome
 Generated leaves and whole-tree LOD cards are excluded from fallback collision;
 only generated wood participates. No new SPT field layouts or original leaf-atlas
 semantics are claimed. See validation/VEGETATION-RENDERING.md for regressions.
+
+Oblivion SPT headless inspection now includes leaf/material/LOD wire fields and
+bounded counted real arrays. All 113 audited assets still stop at unsupported
+11000; geometry, original seed generation and faithful SpeedTree rendering remain
+unsupported. [Parity contract](SPEEDTREE-PARITY.md).

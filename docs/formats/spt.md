@@ -1,6 +1,6 @@
 # Legacy Oblivion SPT inspection
 
-Status: bounded initial and level-block wire fields, November 28, 2026. This is not a
+Status: bounded initial, level, leaf/material and LOD wire fields, November 28, 2026. This is not a
 complete SPT parser or procedural tree generator. See [vegetation](../VEGETATION.md).
 
 ## Evidence and supported subset
@@ -98,3 +98,42 @@ this does not certify a valid tree. Missing/misordered markers are likewise not
 validated by this wire-prefix API. Unknown tags stop immediately, including
 inside a level block; no closing marker is sought to resume parsing. Empty or
 non-text spline payloads retain their bytes but carry no semantic support claim.
+
+## Parity investigation: leaf, material, LOD and counted-array wire fields
+
+The same public FORMAT notes were consulted for wire facts, independently checked
+against the winning local assets. No external implementation/schema was copied.
+New shapes (all integers/floats little-endian):
+
+| Tags | Wire payload |
+| --- | --- |
+| 1007–1012, 7000–7001, 8000–8001, 9000–9001, 9005–9006, 10000–10001 | Markers |
+| 1006, 3001, 3008, 8002, 8004, 8007, 8008, 9002, 9007, 9011 | Signed i32, retained without count-driven allocation |
+| 3000, 3002, 3004–3005, 3007, 3010, 4002, 4007, 5005, 8006, 9003–9004, 9008–9010, 9012–9014 | Finite f32 |
+| 3003, 3006, 3009, 4000, 5006 | Raw byte |
+| 4003 | Bounded ASCII path, same rules as 2000 |
+| 4001, 4004–4006, 5000–5004 | Three finite f32 values |
+| 8003, 8005, 8009 | Thirteen finite f32 values |
+| 10002–10004 | Nonnegative i32 quad count, then eight finite f32 per quad |
+
+The 5000-series roles remain uninterpreted; its three-component framing was
+corroborated by contiguous decoding through the later known markers in all 113
+assets. Values in arrays retain their source order, signs and magnitude; no
+coordinate conversion, normalization or atlas rotation is inferred. JSON uses
+numeric arrays and retains each envelope's offset/size. `max_array_values`
+defaults to 65536; counted-array multiplication and available bytes are checked
+before allocation. Negative/over-budget counts and nonfinite components fail.
+Fixed vectors obey the same value budget. EOF still means wire coverage only.
+
+All 113 local assets now reach 11000 without malformed known fields, preserving
+631092 of 750741 bytes as a decoded prefix. There are 407 leaf-map records and
+339 thirteen-value material records. Every provider/fingerprint matches the prior
+audit. Cottonwood reaches offset 5397, with 932 bytes still unsupported. The
+counted 10002–10004 arrays are reference-documented and synthetic-tested only:
+none occurred before the unsupported boundary in this corpus. Do not claim that
+this increment recovered retail atlas coordinates. All 113 trees still have
+unsupported tails and **zero** have verified geometry generation.
+
+Earlier tag-3000 boundary statements above describe the previous increment.
+The present boundary is 11000. Spline semantics, hierarchy, procedural generation,
+seed selection and later sections remain unresolved; see [parity gates](../SPEEDTREE-PARITY.md).

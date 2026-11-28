@@ -92,3 +92,9 @@ pixel verification. Original atlas/pivot/orientation fidelity and broad scene
 coverage remain open. Procedural reconstruction, broader GPU vegetation, faithful
 grass and performance acceptance remain separate later phases. No change to
 the broader M3 completion status is implied.
+
+
+The current parity workstream is tracked in [SPEEDTREE-PARITY](SPEEDTREE-PARITY.md).
+The latest parser increment reaches 11000 across all 113 local assets, retaining
+leaf/material/LOD wire data; full decoding and original geometry generation are
+still unsupported. Better live approximate crowns do not satisfy parity gates.
