@@ -483,6 +483,68 @@ bool verifyTes3TextureMapping(odai::render::Renderer& renderer) {
 // The mirrored view must preserve front-facing single-sided geometry while
 // retaining a reversed-winding DRAW_BOTH surface. Inspect reflected pixels,
 // below the water horizon, independently of the main-view panels.
+bool runReliefFixture(odai::render::Renderer& renderer) {
+    using namespace odai::importer;
+    ImportedScene scene;
+    scene.sourceTag = "synthetic-height-relief";
+    ImportedSceneTexture stripes;
+    stripes.sourcePath = "synthetic/stripes";
+    stripes.width = 64; stripes.height = 1;
+    for (unsigned x=0;x<64;++x) {
+        const std::uint8_t value = (x/4)%2 ? 240 : 20;
+        stripes.rgba8.insert(stripes.rgba8.end(), {value,value,value,255});
+    }
+    scene.textures.push_back(stripes);
+    ImportedSceneTexture height;
+    height.sourcePath = "synthetic/height";
+    height.width = height.height = 1;
+    height.rgba8 = {255,255,255,255};
+    scene.textures.push_back(height);
+    ImportedNifLightingMaterial material;
+    material.valid=1; material.shaderType=3; material.textures[3]=1;
+    scene.lightingMaterials.push_back(material);
+    for (unsigned i=0;i<4;++i) {
+        ImportedScenePackedVertex v{};
+        v.position[0]=(i==1 || i==2) ? 4 : -4;
+        v.position[1]=i>=2 ? 4 : -4;
+        v.normal[2]=1;
+        v.uv[0]=(i==1 || i==2) ? 1 : 0; v.uv[1]=i>=2 ? 1 : 0;
+        v.color[0]=v.color[1]=v.color[2]=1;
+        v.textureIndex=0;
+        scene.packedVertices.push_back(v);
+        scene.packedLightingMaterialIndices.push_back(0);
+    }
+    scene.packedIndices={0,1,2,0,2,3}; scene.packedDraws.push_back({0,6});
+    scene.boundsMin[0]=scene.boundsMin[1]=-4;
+    scene.boundsMax[0]=scene.boundsMax[1]=4;
+    odai::render::CameraPose camera{};
+    camera.x=2; camera.z=4; camera.yawDegrees=-116.565f; camera.fovDegrees=60;
+    renderer.setTaaEnabled(false);
+    renderer.setDebugView(odai::render::DebugView::Albedo);
+    renderer.setAutoExposureEnabled(false);
+    std::vector<std::uint8_t> images[3];
+    unsigned width=0,heightPixels=0;
+    for (unsigned mode=0;mode<3;++mode) {
+        scene.lightingMaterials[0].shaderType=mode==0 ? 0 : 3;
+        scene.textures[1].rgba8 = mode==2 ? std::vector<std::uint8_t>{0,0,0,255} : std::vector<std::uint8_t>{255,255,255,255};
+        if(!renderer.uploadImportedScene(scene)||!renderer.waitForImportedSceneUploads()) return false;
+        for(unsigned frame=0;frame<8;++frame) renderer.renderFrame(camera);
+        if(!renderer.prepareFrameCapture()) return false;
+        renderer.renderFrame(camera);
+        if(!renderer.captureFrameRgb(images[mode],width,heightPixels)) return false;
+    }
+    unsigned flatDifference=0,reliefDifference=0;
+    for(unsigned y=heightPixels/3;y<heightPixels*2/3;++y)
+        for(unsigned x=width/3;x<width*2/3;++x) {
+            auto at=(std::size_t(y)*width+x)*3;
+            flatDifference += std::abs(int(images[0][at])-int(images[1][at]))>2;
+            reliefDifference += std::abs(int(images[0][at])-int(images[2][at]))>8;
+        }
+    renderer.setDebugView(odai::render::DebugView::Off);
+    std::cout << "Relief flat differences=" << flatDifference << " displaced pixels=" << reliefDifference << '\n';
+    return flatDifference==0 && reliefDifference>100;
+}
+
 bool runReflectionSidednessFixture(odai::render::Renderer& renderer, bool localLighting = false) {
     using namespace odai::importer;
     ImportedScene scene;
@@ -1105,6 +1167,7 @@ int main(int argc, char** argv) {
         if (passed && !reflectionMsaa4) passed = runReflectionSidednessFixture(renderer);
         if (passed && !reflectionMsaa4) passed = runReflectionSidednessFixture(renderer, true);
         if (passed && !reflectionMsaa4) passed = runImportedGiFixture(renderer);
+        if (passed && !reflectionMsaa4) passed = runReliefFixture(renderer);
     }
 
     glfwDestroyWindow(window);

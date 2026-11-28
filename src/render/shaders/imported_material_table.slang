@@ -6,6 +6,7 @@ struct GpuImportedMaterial
     float4 specularStrength;
     uint4 textures;
     uint4 sourceFlags;
+    uint4 relief; // height slot, reserved
     float4 animationUv;
     float4 animationColor;
     float4 animationPalette;

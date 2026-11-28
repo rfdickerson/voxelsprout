@@ -2834,8 +2834,20 @@ void CellSceneBuilder::addCellStatics(const FalloutCellRecord& cell) {
                             m_stats.textureFailures.emplace(staticModelPath + ":" + shape.name,
                                 "textured shape is missing authored UV set " + std::to_string(shape.baseTextureUvSet));
                         }
+                        std::string normalPath = shape.normalTexturePath;
+                        if (normalPath.empty() && speedTree &&
+                            shape.sourceBlockType != "SPTBillboardGeometry") {
+                            const auto extension = shape.diffuseTexturePath.find_last_of('.');
+                            if (extension != std::string::npos) {
+                                const auto companion = shape.diffuseTexturePath.substr(0, extension) + "_n.dds";
+                                FalloutAssetSource::ResolvedAsset resolved;
+                                std::string error;
+                                if (m_assets.resolveTextureWithProvider(companion, resolved, error))
+                                    normalPath = resolved.canonicalVirtualPath;
+                            }
+                        }
                         const std::uint32_t normalTextureIndex =
-                            resolveTextureIndex(shape.normalTexturePath, /*linearData=*/true, clampMode);
+                            resolveTextureIndex(normalPath, /*linearData=*/true, clampMode);
                         for (std::size_t vertex = baseVertex; vertex < mesh.vertices.size(); ++vertex)
                             mesh.vertices[vertex].layerTextureIndex[0] = normalTextureIndex;
                         if (part.textureIndex == kNoTextureIndex &&

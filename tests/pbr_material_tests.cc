@@ -217,7 +217,7 @@ void testMaterialIndexPacking() {
     // The layout is worth asserting on its own: the GPU record is memcpy'd into
     // a descriptor range and mirrored in the shader, so a size change silently
     // reinterprets the entire table.
-    check(sizeof(GpuImportedMaterial) == 160u, "GpuImportedMaterial is 160 bytes");
+    check(sizeof(GpuImportedMaterial) == 176u, "GpuImportedMaterial is 176 bytes");
     check(alignof(GpuImportedMaterial) == 16u, "GpuImportedMaterial is 16-byte aligned");
     // 52 through v19, 68 through v20, 72 through v24; v21 widened the terrain
     // layer texture indices and a packed weight word, v25 appended colorAlpha.
@@ -392,6 +392,21 @@ void testAuthoredNifMaterials() {
     gpu = makeImportedNifGpuMaterial(source,slots);
     checkNear(gpu.emissiveRoughness[3],0.25,1e-6,"authored gloss controls GGX roughness");
     check(gpu.specularStrength[3] == 0 && gpu.emissiveRoughness[1] == 0,"disabled specular and non-emissive foliage stay disabled");
+    source.shaderType = 3;
+    source.textures[3] = 1;
+    check(makeImportedNifGpuMaterial(source,slots).relief[0] == 42,
+          "height material remaps the separate linear height texture");
+    source.textures[3] = 99;
+    check(makeImportedNifGpuMaterial(source,slots).relief[0] == 0xffffffffu,
+          "nonresident height texture disables relief");
+    source.textures[3] = 1;
+    source.flags1 = 1u << 12;
+    check(makeImportedNifGpuMaterial(source,slots).relief[0] == 0xffffffffu,
+          "model-space normal materials cannot use tangent relief");
+    source.flags1 = 0;
+    source.shaderType = 4;
+    check(makeImportedNifGpuMaterial(source,slots).relief[0] == 0xffffffffu,
+          "face detail texture is not interpreted as height");
     source.shaderType = 7;
     check(makeImportedNifGpuMaterial(source,slots).sourceFlags[3] == 0,"unsupported shader families retain explicit fallback");
     ImportedMaterialSlots pool;

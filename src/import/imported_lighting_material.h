@@ -12,7 +12,7 @@ inline GpuImportedMaterial makeImportedNifGpuMaterial(
     gpu.sourceFlags[0] = source.flags1;
     gpu.sourceFlags[1] = source.flags2;
     gpu.sourceFlags[2] = source.shaderType;
-    gpu.sourceFlags[3] = source.valid && source.shaderType <= 2 && (source.flags1 & (1u << 12)) == 0;
+    gpu.sourceFlags[3] = source.valid && source.shaderType <= 3 && (source.flags1 & (1u << 12)) == 0;
     gpu.emissiveRoughness[3] = std::clamp(std::pow(2.0f / (std::max(source.glossiness,0.0f) + 2.0f), 0.25f), 0.04f, 1.0f);
     for (int c = 0; c < 3; ++c) {
         gpu.specularStrength[c] = std::max(source.specular[c],0.0f);
@@ -31,6 +31,13 @@ inline GpuImportedMaterial makeImportedNifGpuMaterial(
     for (int role = 0; role < 4; ++role) {
         const auto texture = source.textures[roles[role]];
         gpu.textures[role] = texture < textureSlots.size() ? textureSlots[texture] : 0xffffffffu;
+    }
+    // Skyrim Heightmap (3) explicitly assigns texture-set slot 3 to height.
+    // Other families reuse this slot for unrelated data. Never use normal alpha.
+    if (source.valid && source.shaderType == 3 && source.animations.empty() &&
+        (source.flags1 & ((1u << 12) | 2u)) == 0) {
+        const auto height = source.textures[3];
+        gpu.relief[0] = height < textureSlots.size() ? textureSlots[height] : 0xffffffffu;
     }
     return gpu;
 }

@@ -221,7 +221,7 @@ float3 sampleTerrainNormal(uint textureIndex, uint properties, float2 uv,
     return float3(dot(world, tangent), dot(world, bitangent), dot(world, geometricNormal));
 }
 
-float3 applyAuthoredStaticNormalMap(FragmentInput input, float3 geometricNormal)
+float3 applyAuthoredStaticNormalMap(FragmentInput input, float3 geometricNormal, float2 surfaceUv)
 {
     if ((input.inFlags & ((1u << 14u) | 4u)) == (1u << 14u) && input.inLayerTextures.x != kInvalidImportedTextureIndex) {
         // Skyrim MSN uses image axes (X, -Z, Y), not NIF XYZ. Decode into
@@ -267,7 +267,7 @@ float3 applyAuthoredStaticNormalMap(FragmentInput input, float3 geometricNormal)
     const float3 bitangent = normalize(cross(geometricNormal, tangent)) * handedness;
     float3 tangentNormal = terrain
         ? sampleTerrainNormal(input.terrainNormals[0], input.terrainSurface[0], input.inUv, tangent, bitangent, geometricNormal)
-        : sampleAuthoredNormal(staticNormalTexture, input.inUv);
+        : sampleAuthoredNormal(staticNormalTexture, surfaceUv);
     if (terrain)
     {
         for (uint layer = 0u; layer < 4u; ++layer)
@@ -1456,8 +1456,49 @@ float4 debugViewColor(FragmentInput input, uint view, float3 normal, float viewD
     return float4(1.0, 0.0, 1.0, 1.0);
 }
 
+// Bounded relief for opaque static height materials. No depth/silhouette change.
+float2 reliefUv(FragmentInput input)
+{
+    const float2 uv = input.inUv;
+    const float2 dx = ddx(uv), dy = ddy(uv);
+    const float3 px = ddx(input.inWorldPosition), py = ddy(input.inWorldPosition);
+    if (input.lightingMaterial == kInvalidImportedTextureIndex ||
+        (input.inFlags & (kImportedMaterialFlagAlphaTest | kImportedMaterialFlagAlphaBlend |
+                         kImportedMaterialFlagTerrainLayers)) != 0u) return uv;
+    const uint height = importedMaterials[input.lightingMaterial].relief.x;
+    if (height == kInvalidImportedTextureIndex) return uv;
+    const float det = dx.x * dy.y - dx.y * dy.x;
+    if (abs(det) < 1e-8) return uv;
+    const float3 n = normalize(input.inWorldNormal);
+    float3 t = (px * dy.y - py * dx.y) / det;
+    t -= n * dot(n, t);
+    if (dot(t,t) < 1e-10) return uv;
+    t = normalize(t);
+    const float3 b0 = (py * dx.x - px * dy.x) / det;
+    const float3 b = cross(n,t) * (dot(cross(n,t),b0) < 0 ? -1.0 : 1.0);
+    const float3 v = normalize(camera.shadowVoxelGridSize.xyz - input.inWorldPosition);
+    const float facing = dot(n,v);
+    // Fade grazing angles instead of allowing long rays to crawl over edges.
+    const float scale = 0.025 * smoothstep(0.1,0.3,facing);
+    const float2 stepUv = -float2(dot(v,t),dot(v,b)) / max(facing,0.15) * (scale / 12.0);
+    float2 current = uv;
+    float previous = 0;
+    float depth = 0;
+    float delta = - (1.0 - bindlessTextures[NonUniformResourceIndex(height)].SampleGrad(current,dx,dy).r);
+    for (uint i=0; i<12 && delta<0; ++i) {
+        previous = delta;
+        current += stepUv;
+        depth += 1.0 / 12.0;
+        delta = depth - (1.0 - bindlessTextures[NonUniformResourceIndex(height)].SampleGrad(current,dx,dy).r);
+    }
+    const float blend = delta > 0 ? saturate(delta / max(delta-previous,1e-6)) : 0;
+    return current - stepUv * blend;
+}
+
 float4 main(FragmentInput input, bool isFrontFace : SV_IsFrontFace) : SV_Target0
 {
+    const FragmentInput originalInput = input;
+    input.inUv = reliefUv(input);
     applyImportedLodTransition(input.inWorldPosition);
     // The mirrored planar pass contains only geometry above the water. Without
     // this clip, the riverbed is reflected upward and appears as a second,
@@ -1482,7 +1523,7 @@ float4 main(FragmentInput input, bool isFrontFace : SV_IsFrontFace) : SV_Target0
         debugView != kDebugViewScreenSpaceGi)
     {
         const float3 debugNormal =
-            applyAuthoredStaticNormalMap(input, resolveShadingNormal(input.inWorldNormal, input.inFlags, isFrontFace));
+            applyAuthoredStaticNormalMap(originalInput, resolveShadingNormal(input.inWorldNormal, input.inFlags, isFrontFace), input.inUv);
         const float debugViewDepth =
             max(-mul(camera.view, float4(input.inWorldPosition, 1.0)).z, 0.0);
         return debugViewColor(input, debugView, debugNormal, debugViewDepth);
@@ -1528,7 +1569,7 @@ float4 main(FragmentInput input, bool isFrontFace : SV_IsFrontFace) : SV_Target0
     float3 normal = treeLodLighting ? float3(0.0, 1.0, 0.0) :
         resolveShadingNormal(input.inWorldNormal, input.inFlags, isFrontFace);
     const float3 geometricNormal = normal;
-    normal = applyAuthoredStaticNormalMap(input, normal);
+    normal = applyAuthoredStaticNormalMap(originalInput, normal, input.inUv);
     // Slope-based rock/cliff blending. Steep faces (terrain skirts, cliff rims)
     // read as exposed rock or lighter cliff stone; flat faces are unaffected.
     // The welded terrain's smooth normals make this correct at elevation transitions.

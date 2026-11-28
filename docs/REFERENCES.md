@@ -142,3 +142,11 @@ existing nlohmann JSON and legacy VFS dependencies.
 The 1014 follow-up consulted the same spttools FORMAT reference for level/block
 wire shapes and corroborated them against 113 local winning assets. No external
 implementation or schema was copied. See [SPT evidence](formats/spt.md).
+
+### Normal and height material roles (2026-11-28)
+
+[NifTools PyFFI format documentation](https://www.niftools.org/pyffi/pyffi/formats/nif.html)
+identifies Heightmap shader type 3 and the separate BSShaderTextureSet height slot.
+Used only as format evidence; no implementation or generated schema was copied.
+The existing NifTools licensing boundary remains unchanged. The relief algorithm
+is an independently written bounded ray march. Texture bytes remain user supplied.

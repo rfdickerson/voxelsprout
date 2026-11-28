@@ -7892,6 +7892,7 @@ void testOblivionSptImportIsBoundedAndDeterministic() {
         std::filesystem::remove_all(root);
         tes3_texture_fixture::write(root / "trees/synthetic.spt", tgaBytes);
         for (const auto path : {"textures/trees/branches/syntheticbark.dds",
+                                "textures/trees/branches/syntheticbark_n.dds",
                                 "textures/trees/leaves/syntheticleaves.dds",
                                 "textures/trees/billboards/synthetic.dds"})
             tes3_texture_fixture::write(root / path, tes3_texture_fixture::bc1Dds(4));
@@ -7921,6 +7922,18 @@ void testOblivionSptImportIsBoundedAndDeterministic() {
         }
         expectTrue(sawBillboard && sawWood,
                    "SPT assembly preserves opaque wood and billboard lighting marker");
+        bool sawNormal = false;
+        for (const auto& vertex : scene.packedVertices) {
+            if ((vertex.flags & kImportedSceneMaterialFlagAlphaTest) == 0) {
+                const auto normal = vertex.layerTextureIndex[0];
+                if (normal < scene.textures.size()) {
+                    expectTrue(scene.textures[normal].format == TextureFormat::BC1Linear,
+                               "tree normal is sampled as linear data");
+                    sawNormal = true;
+                }
+            }
+        }
+        expectTrue(sawNormal, "SPT bark companion normal reaches packed material data");
         tables.oblivionTreeBillboardPreview = true;
         std::filesystem::remove(root / "trees/synthetic.spt"); // no procedural decode is implied
         cell.references[0].scale = 2;

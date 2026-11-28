@@ -75,7 +75,7 @@ private:
     std::vector<std::uint32_t> free_;
 };
 
-// GPU-side material record. Six 16-byte vectors: the layout is then identical under
+// GPU-side material record. Eleven 16-byte vectors: the layout is then identical under
 // std140 and std430, which sidesteps the alignment question entirely and
 // matches the house style (every CameraUniform field is a float[4]). Metallic
 // and roughness ride in the .w lanes that would otherwise be padding.
@@ -86,12 +86,13 @@ struct alignas(16) GpuImportedMaterial {
     float specularStrength[4] = {1, 1, 1, 1};
     std::uint32_t textures[4] = {0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};
     std::uint32_t sourceFlags[4] = {}; // flags1, flags2, shader family, supported
+    std::uint32_t relief[4] = {0xffffffffu,0,0,0}; // height slot; remaining lanes reserved
     float animationUv[4] = {0,0,1,1}; // offset xy, scale zw; animated vertices retain source UVs
     float animationColor[4] = {1,1,1,1}; // effect tint RGB, material alpha
     float animationPalette[4] = {1,1,0,0}; // effect palette color row, emissive multiplier
     std::uint32_t animationState[4] = {0xffffffffu,0,0,0}; // diffuse frame, enabled, reserved
 };
-static_assert(sizeof(GpuImportedMaterial) == 160u,
+static_assert(sizeof(GpuImportedMaterial) == 176u,
               "GpuImportedMaterial is mirrored in imported_static.frag.slang and sized into the "
               "descriptor range; changing it silently reinterprets the whole table");
 static_assert(alignof(GpuImportedMaterial) == 16u);

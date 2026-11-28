@@ -97,3 +97,27 @@ bounds and existing reference transforms. It is a partial Phase 3 rendering
 slice; crossed-card/pivot conventions, seed variants and near-tree fidelity are
 not verified. Missing metadata/textures are explicit failures. Normal runtime
 presentation is unchanged. See [VEGETATION](VEGETATION.md).
+
+### Legacy renderer normal maps and surface relief
+
+The legacy playable renderer uses tangent-space normal maps for supported static
+NIF materials, layered terrain normals and water normals. Generated Oblivion SPT
+branch/leaf meshes now resolve existing `_n.dds` companions through the same
+content provider precedence as diffuse textures, sampling vectors linearly.
+Whole-tree billboards do not acquire companion normals. This does not extend
+Aether's headless NIF conversion subset or make procedural SPT reconstruction exact.
+
+Skyrim `BSLightingShaderProperty` Heightmap (type 3) now carries its separate
+texture-set slot 3 through GPU residency into bounded parallax relief. The
+renderer uses 12 steps, linear hit interpolation, a conservative 0.025 UV-depth
+scale and grazing-angle fade. Scale is a rendering approximation, not an inferred
+original-game parameter. White is the undisplaced top surface, black is deepest.
+Normal/gloss alpha is never interpreted as height. Missing/nonresident height
+textures leave UVs unchanged. Original paths and source flags remain retained.
+
+Relief excludes cutout/blended surfaces, terrain, skinned/model-space-normal and
+animated materials. Types 7 and 11 (occlusion-specific and multilayer properties),
+Morrowind/Oblivion height import, silhouette displacement, parallax self-shadowing,
+depth displacement and collision displacement remain unsupported. Normal mapping
+is not evidence that a height texture exists. No extra relief samples run for
+materials without a valid height binding; no sustained 60 fps claim is made.

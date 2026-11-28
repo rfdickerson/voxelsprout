@@ -119,3 +119,32 @@ fix adds shadow queries for previously skipped back-facing foliage pixels.
 Vulkan smoke passed in 21.73 seconds with no VUID/Validation Error log markers.
 This checks the existing rendering suite; the new shadow-decision regression
 executes the same shared policy used by Slang on the CPU.
+
+## Normal maps and height relief — 2026-11-28
+
+Generated SPT wood/leaf meshes now try an existing diffuse-basename `_n.dds`
+companion using content provider precedence. Missing companions retain geometric
+normals. Billboard normals are excluded. Streamed cell cache version 121 prevents
+old cooked tree materials from hiding the change. The synthetic bark test checks
+that a normal binding survives packing and uses BC1Linear rather than sRGB.
+
+GPU materials now explicitly carry a resident height binding. The CPU and Slang
+record stride is 176 bytes, with descriptor allocation still derived from sizeof.
+Only static Skyrim Heightmap type 3 enables relief; normal alpha is not height.
+The original UV derivatives still define the normal-map tangent frame, while
+height traversal uses explicit gradients. See COMPATIBILITY.md for exclusions.
+
+Validation: `odai`, regular and RT shader variants built. The Bethesda importer
+and PBR material CTests passed. Vulkan smoke passed in 22.37 seconds: the synthetic
+white-height surface had zero changed comparison pixels, and black-height relief
+shifted 840 pixels. No validation error/VUID was reported. RT execution was not
+tested. A 2133x1200 Anvil capture at the existing tree camera retained TAA and the
+cinematic configuration; the discovery overlay is visible. This capture verifies
+scene rendering, not Skyrim relief or sustained 60 fps. No proprietary capture
+or assets are committed.
+
+ASan/UBSan passed for the PBR material test (including the inline GPU material
+conversion) and for the Bethesda importer test with cell_builder.cc instrumented.
+Other linked legacy libraries used the normal build, so this is targeted CPU
+coverage rather than a fully sanitized engine. The test navigation map was stale;
+exact owning CTest targets were run directly.
