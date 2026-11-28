@@ -174,3 +174,10 @@ Initial tree structure now has a separate bounded validator through the first
 1001 marker. All 113 local assets pass, with ordered level/leaf-map blocks,
 matching counts and source ranges. JSON exposes this limited scope separately
 from wire coverage. Spline semantics and faithful generation remain unsupported.
+
+
+Spline follow-up: the separate decoder now interprets control-point grammar
+(position, tangent, weight) in all 4037 local spline payloads. Raw bytes and
+source provenance remain unchanged; header roles, curve evaluation and generator
+semantics are still unsupported. JSON reports evaluation_supported:false.
+See [the supported spline subset](formats/spt.md#verified-spline-control-point-interpretation).

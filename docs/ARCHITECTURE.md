@@ -168,3 +168,9 @@ The formats-only initial SPT structure pass consumes wire inspection values and
 returns ranges into their unchanged field array. It validates a documented
 prefix without introducing game-level procedural roles, renderer dependencies or
 a runtime bridge. The CLI reports its status separately from wire coverage.
+
+
+Spline text interpretation remains in formats, with typed control-point values
+and absolute numeric-token spans alongside unchanged wire fields. It neither
+evaluates game-specific parameter curves nor introduces a runtime dependency.
+The existing headless inspector bridge compiles the same independent decoder.

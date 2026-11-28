@@ -2,6 +2,7 @@
 #include <aether/formats/spt.hpp>
 #include <ostream>
 #include <type_traits>
+#include <limits>
 
 namespace aether::app {
 inline void json_string(std::ostream& out, std::string_view value) {
@@ -54,6 +55,47 @@ inline void spt_json(std::ostream& out, const formats::InspectionResult<formats:
                 }
                 else out << value;
             }, field.value);
+            out << '}';
+        }
+        out << ']';
+        out << ",\"splines\":[";
+        bool first_spline = true;
+        for (std::size_t index = 0; index < result->fields.size(); ++index) {
+            const auto& field = result->fields[index];
+            if (!((field.tag >= 6000 && field.tag <= 6007) || field.tag == 6017 || field.tag == 13005))
+                continue;
+            if (!first_spline) out << ',';
+            first_spline = false;
+            const auto spline = formats::decode_spt_spline(field);
+            out << "{\"field_index\":" << index << ",\"evaluation_supported\":false";
+            if (!spline) {
+                out << ",\"status\":\"uninterpreted\",\"error\":";
+                json_string(out, formats::error_name(spline.error().code));
+                out << ",\"offset\":" << spline.error().offset << ",\"context\":";
+                json_string(out, spline.error().context);
+            } else {
+                out << ",\"status\":\"control-points-decoded\",\"payload_offset\":" << spline->payload_offset
+                    << ",\"payload_size\":" << spline->payload_size << ",\"header_parameters\":[";
+                const auto number = [&](const auto& n) {
+                    const auto precision = out.precision(std::numeric_limits<float>::max_digits10);
+                    out << "{\"value\":" << n.value << ",\"offset\":" << n.offset << ",\"size\":" << n.size << '}';
+                    out.precision(precision);
+                };
+                for (std::size_t i = 0; i < 3; ++i) {
+                    if (i) out << ',';
+                    number(spline->header_parameters[i]);
+                }
+                out << "],\"control_points\":[";
+                bool first_point = true;
+                for (const auto& point : spline->points) {
+                    if (!first_point) out << ',';
+                    first_point = false;
+                    out << "{\"position\":["; number(point.position[0]); out << ','; number(point.position[1]);
+                    out << "],\"tangent\":["; number(point.tangent[0]); out << ','; number(point.tangent[1]);
+                    out << "],\"weight\":"; number(point.weight); out << '}';
+                }
+                out << ']';
+            }
             out << '}';
         }
         out << ']';

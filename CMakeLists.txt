@@ -631,7 +631,7 @@ endif()
 if(ODAI_BUILD_TOOLS)
     # Tool-only bridge to the standalone C++23 wire reader; no renderer edge.
     add_library(aether_spt_wire STATIC src/aether/core/io/binary_reader.cpp
-        src/aether/formats/common/inspection.cpp src/aether/formats/spt/spt.cpp)
+        src/aether/formats/common/inspection.cpp src/aether/formats/spt/spt.cpp src/aether/formats/spt/spline.cpp)
     target_include_directories(aether_spt_wire PUBLIC src/aether/core/include src/aether/formats/include)
     target_compile_features(aether_spt_wire PUBLIC cxx_std_23)
     add_executable(odai_spt_inspector src/tools/spt_inspector_main.cc)

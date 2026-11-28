@@ -1,6 +1,7 @@
 #pragma once
 #include <aether/formats/inspection.hpp>
 #include <optional>
+#include <array>
 #include <string>
 #include <variant>
 #include <vector>
@@ -53,5 +54,33 @@ struct SptTreePrefix {
 // Different layouts are explicitly unsupported; spline/generator semantics are
 // not validated. Ranges remain meaningful only with that unchanged inspection.
 [[nodiscard]] InspectionResult<SptTreePrefix> inspect_spt_tree_prefix(const SptInspection&);
+
+struct SptSplineNumber {
+    float value;
+    std::size_t offset; // Absolute source token span, not a rewritten number.
+    std::size_t size;
+};
+struct SptSplinePoint {
+    std::array<SptSplineNumber, 2> position;
+    std::array<SptSplineNumber, 2> tangent;
+    SptSplineNumber weight;
+};
+struct SptSpline {
+    std::uint32_t tag;
+    std::size_t field_offset;
+    std::size_t payload_offset;
+    std::size_t payload_size;
+    // Header roles/scaling are not inferred from numeric values.
+    std::array<SptSplineNumber, 3> header_parameters;
+    std::vector<SptSplinePoint> points;
+};
+struct SptSplineLimits {
+    std::size_t max_bytes = 65536;
+    std::size_t max_points = 4096;
+};
+// Decodes a supported length-prefixed spline field while leaving original bytes
+// untouched. No evaluation, tangent normalization or generator scaling implied.
+[[nodiscard]] InspectionResult<SptSpline> decode_spt_spline(
+    const SptField&, SptSplineLimits = {});
 
 }

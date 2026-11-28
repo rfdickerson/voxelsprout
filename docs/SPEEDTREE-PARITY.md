@@ -14,7 +14,7 @@ SpeedTree SDK reading `.stsdk` is not evidence that it reproduces this generator
 
 | Gate | Required evidence | Current state |
 | --- | --- | --- |
-| Wire data | Bounded complete decoding, exact field spans, unsupported sections explicit | All 113 local streams reach EOF; initial tree section validated separately; opaque semantics and later hierarchy unresolved |
+| Wire data | Bounded complete decoding, exact field spans, unsupported sections explicit | All 113 local streams reach EOF; initial tree section validated separately; spline control points decoded; evaluation, opaque shadow and later hierarchy unresolved |
 | Tree interpretation | Full SNAM array, CNAM roles, seed selection and effective override provenance | Headless arrays retained; live single-seed selection unverified |
 | Branches | Original seed/RNG sequence, recursive topology, spline evaluation, radii, normals and bark UVs | Unsupported; live cylinder is not authored branching |
 | Leaves/fronds | Authored sizes, origins, atlas quads, orientations, placement and frond topology | Leaf/material/LOD wire values retained; generator semantics unverified |
@@ -74,3 +74,9 @@ Initial-tree validation now checks ordered fields and level/leaf-map counts,
 returning exact source ranges for all 113 local trees. This is a bounded
 structural gate through the first 1001 marker; no procedural topology, spline
 evaluation or renderer integration is implied.
+
+
+Spline control-point grammar now decodes for all 4037 local payloads, preserving
+8673 points and per-number source spans. This satisfies bounded grammar/parameter
+extraction only. Evaluation, tangent-weight scaling, header roles, variance/RNG
+and procedural branching still require reference evidence before implementation.

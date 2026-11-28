@@ -84,6 +84,28 @@ with tempfile.TemporaryDirectory() as root:
         assert result['tree_structure']['offset']==offsets[1014]
         assert result['tree_structure']['context']=='SPT level count mismatch'
 
+        spline=b'BezierSpline 0 1 0 { 2 0 1 1 0 0.25 1 0 1 0 0.5 }'
+        asset.write_bytes(fixture()[:20]+struct.pack('<II',6004,len(spline))+spline)
+        result=json.loads(run(['inspect','spt','--profile','oblivion',asset],0).stdout)
+        decoded=result['splines'][0]
+        assert decoded['status']=='control-points-decoded' and not decoded['evaluation_supported']
+        assert decoded['field_index']==0 and decoded['payload_offset']==28
+        assert decoded['payload_size']==len(spline)
+        assert result['fields'][0]['value']['data']==spline.hex()
+        assert decoded['control_points'][0]['weight']['value']==0.25
+        assert decoded['control_points'][1]['position'][0]['value']==1
+        for point in decoded['control_points']:
+            for number in point['position']+point['tangent']+[point['weight']]:
+                token=spline[number['offset']-28:number['offset']-28+number['size']]
+                assert float(token)==number['value']
+        bad=spline.replace(b'0.25',b'nan')
+        asset.write_bytes(fixture()[:20]+struct.pack('<II',6004,len(bad))+bad)
+        result=json.loads(run(['inspect','spt','--profile','oblivion',asset],0).stdout)
+        assert result['status']=='known-prefix-at-eof'
+        assert result['splines'][0]['status']=='uninterpreted'
+        assert result['splines'][0]['offset']==28+bad.index(b'nan')
+        assert result['fields'][0]['value']['data']==bad.hex()
+
     else:
         data=root/'Data';mod=root/'Mod'
         for directory,seed in [(data,17),(mod,88)]:

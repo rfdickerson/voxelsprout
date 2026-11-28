@@ -161,3 +161,12 @@ describes `.stsdk`; it does not establish legacy SPT generator equivalence. Thes
 commercial documentation references do not grant an SDK redistribution license.
 No licensed legacy SDK was supplied in this increment. Original-game or licensed
 computed-geometry references remain necessary to validate the planned generator.
+
+
+Spline interpretation evidence (2026-11-28):
+[spttools README](https://raw.githubusercontent.com/anahuj/spttools/master/README)
+documents control-point component roles and knot ordering. Consulted as historical
+format evidence, corroborated against the user's local corpus. GPL-labelled;
+no code/schema copied and no licensing decision authorizing implementation reuse.
+Independent parser only. The README does not establish runtime evaluation,
+tangent-weight scaling, variance application or sampling semantics.

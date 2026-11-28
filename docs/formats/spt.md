@@ -1,7 +1,8 @@
 # Legacy Oblivion SPT inspection
 
 Status: wire coverage reaches EOF for all 113 local Oblivion assets, November 28, 2026.
-Opaque spline/shadow semantics remain unvalidated. Initial tree structure is
+Spline control-point grammar is interpreted separately; spline evaluation and
+opaque shadow semantics remain unvalidated. Initial tree structure is
 validated separately; later-section hierarchy remains unvalidated. This is not a
 complete SPT parser or procedural tree generator. See [vegetation](../VEGETATION.md).
 
@@ -242,3 +243,51 @@ Local results: 113 accepted initial sections, 436 levels, 407 leaf maps,
 594932 bytes through the initial closing markers. Wire fields and all provider
 objects are unchanged. Later-section hierarchy, spline interpretation, per-level
 roles, seed/RNG and geometry generation remain unsupported.
+
+
+## Verified spline control-point interpretation
+
+decode_spt_spline independently decodes the text retained for tags 6000–6007,
+6017 and 13005. The original field bytes remain authoritative and unchanged.
+Evidence: [spttools README](https://raw.githubusercontent.com/anahuj/spttools/master/README)
+identifies position, tangent and weight components and endpoint/knot ordering.
+All 4037 local payloads independently match the accepted grammar. This does not
+establish the procedural runtime's evaluation algorithm.
+
+Accepted grammar is whitespace-separated:
+BezierSpline, three finite decimal header numbers, opening brace, unsigned
+point count, five finite numbers per point, closing brace, optional whitespace.
+Point numbers represent x/y position, u/v tangent and weight. Counts must be at
+least two; first/last x are 0/1 and intermediate x are nondecreasing. Equal x
+is retained. Space/tab/CR/LF are accepted. Decimal signs/exponents are accepted;
+embedded NUL, non-ASCII, commas, hex syntax, nonfinite values, overflow/underflow,
+missing/extra tokens and unsupported markers fail explicitly. These restrictions
+define this supported subset, not every possible SpeedTree authoring version.
+
+The parser uses locale-independent from_chars, bounded byte/point budgets
+(default 65536/4096), source-envelope overflow checks and a minimum-input check
+before reserving storage. Errors and every decoded numeric token have absolute
+byte offsets. Each scalar retains its exact token length; the field/payload
+ranges and original bytes preserve spelling/whitespace independently of float
+rounding. Header values remain ordered header_parameters: roles and scaling are
+not guessed. Tangents/weights are preserved without normalization or clamping,
+including negative weights/nonunit vectors; this is not evaluation validation.
+
+JSON adds splines beside the unchanged wire fields. Each entry references its
+field index and reports control-points-decoded or uninterpreted with a diagnostic.
+Decoded entries include payload ranges, header_parameters and named position,
+tangent and weight values with source spans. Numeric JSON uses float round-trip
+precision. evaluation_supported is always false. Wire status/exit codes still
+describe wire parsing, so an uninterpreted spline does not erase its source bytes
+or change a known-prefix-at-eof report into a wire error.
+
+Local corpus: 4037 splines, 8673 control points; point-count distribution
+2:3506, 3:476, 4:45, 5:7, 6:3. All 113 providers/fingerprints, wire field arrays
+and initial-tree structure reports compare equal to the preceding audit.
+
+Not implemented: header remapping/variance application, weight-to-handle scaling,
+x inversion, duplicate-knot evaluation, endpoint extrapolation, original lookup
+sampling/rounding, RNG interaction or geometry generation. General Bezier
+mathematics alone would not verify these legacy runtime choices. No external
+implementation or SDK was copied; only documented format facts and local
+observations informed this independently written parser.

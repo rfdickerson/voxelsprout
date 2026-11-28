@@ -86,7 +86,8 @@ generator and placement questions. Phase 2 has a small first slice: initial SPT
 wire decoding, TREE/REFR metadata and JSON/corpus inspection. Full SPT decoding
 is unfinished. The second slice reads 1014 and the verified level-block wire fields, retaining
 opaque splines. The initial tree layout and level/leaf-map counts now have separate validation.
-Next: investigate spline semantics and later-section hierarchy with independent evidence.
+Spline control-point grammar now has bounded interpretation and per-token
+provenance. Next: verify curve evaluation and later-section hierarchy with independent evidence.
 Phase 3 now has an opt-in authored-texture billboard preview with synthetic GPU
 pixel verification. Original atlas/pivot/orientation fidelity and broad scene
 coverage remain open. Procedural reconstruction, broader GPU vegetation, faithful

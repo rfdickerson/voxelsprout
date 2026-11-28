@@ -179,3 +179,31 @@ source ranges, malformed caller ranges and JSON scope/errors. The first build
 caught a test-string quoting error, which was corrected before the successful
 builds/tests above. Later-section structure and all generator semantics remain
 unsupported. No GPU or visual parity claim is introduced.
+
+
+## Spline control-point interpretation
+
+Executed 2026-11-28:
+- Debug/Release builds and CTests: 16/16 each (0.38/0.33 s).
+- ASan/UBSan build and CTests: 16/16 (2.75 s), leak detection enabled outside
+  the sandbox, no sanitizer diagnostics.
+- Vegetation: 6764 assertions in 19 cases passed.
+- Legacy inspector rebuilt; synthetic VFS/BSA corpus test passed (1/1, 0.05 s).
+- Installed corpus: all 4037 splines decoded, 8673 control points, no failures.
+  All 113 provider/fingerprint, wire-field and tree-structure objects unchanged.
+- Report: /tmp/aether-spt-splines-corpus.json, not committed. Final run
+  107.686 ms includes inspection/serialization work within the tool's measured
+  scope; not a renderer performance result.
+
+Synthetic tests cover every supported spline tag, token/source spans, every
+character-prefix truncation, invalid grammar, count/byte budgets, count overflow,
+nonfinite/overflow/underflow and malformed numeric tokens at every numeric
+position, endpoint/knot order, equal knots, arbitrary tangent/weight preservation,
+unsupported trailing data/encoding, caller envelope overflow and JSON success
+and diagnostic paths. Tests preserve input bytes. No proprietary fixture or
+external implementation was committed.
+
+No spline evaluator or renderer change was made. The evidence validates text
+grammar and component roles, not the original runtime's curve sampling or
+tangent-weight mapping. Release compilation emitted a GCC vector-copy warning
+in an existing vegetation test; all executed tests and sanitizers passed.
