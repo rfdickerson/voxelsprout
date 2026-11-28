@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,7 +14,13 @@ namespace odai::importer::bethesda {
 // stores a tagged procedural description rather than triangles; the importer
 // checks the header and scans texture strings; it does NOT decode or validate
 // the complete tagged grammar or authored branch/leaf geometry.
+struct SptPreviewBranch {
+    std::array<float,3> start, end;
+    float radius;
+    std::size_t sourceLevelOffset;
+};
 struct OblivionSptTree {
+    std::vector<SptPreviewBranch> previewBranches; // Explicit experimental generator only.
     std::string sourcePath;
     std::string barkTexturePath;
     std::string leafTexturePath;
@@ -36,6 +43,11 @@ bool parseOblivionSpt(
     const float wind[8],
     OblivionSptTree& outTree,
     std::string& outError);
+
+// Opt-in diagnostic reconstruction, not original SpeedTree generation.
+// Rejects unsupported source structure; keeps decoded level provenance.
+bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
+    OblivionSptTree& tree, std::string& error);
 
 // Explicit intermediate billboard preview; does not parse/generate SPT geometry.
 // Uses the whole per-species texture, BNAM dimensions and a base-centred Z-up

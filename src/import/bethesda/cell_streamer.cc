@@ -669,7 +669,7 @@ bool CellStreamer::configureWorldspace(
             pluginFingerprint(m_esmPath, m_assets.modFingerprint(), m_maxTextureSize,
                               m_useLoadOrder ? m_loadOrder.fingerprint() : std::string(),
                               m_worldTables.oblivionTreeBillboardPreview) /
-            cacheWorld;
+            (cacheWorld + (m_worldTables.oblivionTreeMeshPreview ? "-spt-mesh-preview-v2" : ""));
         std::error_code createError;
         std::filesystem::create_directories(candidate, createError);
         if (createError) {

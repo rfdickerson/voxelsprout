@@ -311,10 +311,16 @@ bool buildOblivionSptModel(
     const float crownRadius = std::clamp(
         tree.billboardWidth * 0.46f, height * 0.18f, height * 0.48f);
     const float trunkPhase = rng.unit();
+    if (tree.previewBranches.empty()) {
     appendCylinder(
         highWood, {0.0f, 0.0f, 0.0f},
         {height * 0.012f, -height * 0.008f, height * 0.68f},
         height * 0.052f, height * 0.014f, 10, 0.0f, 0.35f, trunkPhase);
+    } else {
+        for (const auto& branch : tree.previewBranches)
+            appendCylinder(highWood, branch.start, branch.end, branch.radius,
+                branch.radius * 0.35f, 6, 0.f, 0.2f, trunkPhase);
+    }
 
     struct CrownLobe {
         std::array<float, 3> center;
@@ -331,7 +337,7 @@ bool buildOblivionSptModel(
         lowerSource.find("deodar") != std::string::npos ||
         lowerSource.find("redwood") != std::string::npos ||
         lowerSource.find("cypress") != std::string::npos;
-    constexpr int lobeCount = 64;
+    const int lobeCount = tree.previewBranches.empty() ? 64 : static_cast<int>(tree.previewBranches.size());
     for (int lobe = 0; lobe < lobeCount; ++lobe) {
         // Stratify the approximation by height and azimuth: independent random
         // points could leave entire crown sectors empty for particular seeds.
@@ -345,8 +351,11 @@ bool buildOblivionSptModel(
         const float radial = std::sqrt(rng.unit()) * crownRadius * verticalProfile;
         const float polar = (float(lobe % 8) + 0.2f + 0.6f * rng.unit() +
                              0.5f * float((lobe / 8) % 2)) * (2.0f * kPi / 8.0f);
+        const auto center = tree.previewBranches.empty()
+            ? std::array<float,3>{std::cos(polar) * radial, std::sin(polar) * radial, z}
+            : tree.previewBranches[static_cast<std::size_t>(lobe)].end;
         lobes.push_back({
-            {std::cos(polar) * radial, std::sin(polar) * radial, z},
+            center,
             rng.unit() * kPi, rng.unit(), lobe % 3});
     }
     highWood.sourceTriangleCount =

@@ -99,3 +99,8 @@ The current parity workstream is tracked in [SPEEDTREE-PARITY](SPEEDTREE-PARITY.
 The latest parser increment reaches EOF across all 113 local assets, retaining
 surface/flare/shadow/composite data alongside earlier fields. Opaque payload
 interpretation, later-section hierarchy validation and original geometry generation remain unsupported. Better live approximate crowns do not satisfy parity gates.
+
+The requested rendering experiment now has an opt-in decoded branch mesh path
+in the legacy importer (ADR 0010), with GPU capture and bounded synthetic tests.
+Original spline evaluation, topology/RNG and leaf distribution remain unresolved;
+the prototype is not an accepted replacement for compatibility rendering.

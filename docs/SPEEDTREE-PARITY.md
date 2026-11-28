@@ -80,3 +80,11 @@ Spline control-point grammar now decodes for all 4037 local payloads, preserving
 8673 points and per-number source spans. This satisfies bounded grammar/parameter
 extraction only. Evaluation, tangent-weight scaling, header roles, variance/RNG
 and procedural branching still require reference evidence before implementation.
+
+
+An opt-in decoded mesh experiment is now available via
+scripts/render-spt-mesh-preview.sh (ODAI_SPT_MESH_PREVIEW=1). It generates bounded
+branches using decoded level header values/windows and places approximate leaf
+clusters at their tips. This does not evaluate original splines or reproduce
+SpeedTree topology/RNG/LOD. Default rendering is unchanged; experiment caches and
+collision behavior are isolated. See [ADR 0010](decisions/0010-experimental-spt-mesh-preview.md).

@@ -35,8 +35,8 @@ flowchart LR
 
 The active implementation is isolated under `src/aether/` because this checkout
 contains an older engine with outstanding changes. `AETHER_BUILD_LEGACY=ON`
-selects that preserved build instead. The only current bridge is the headless
-SPT corpus tool described in [ADR 0009](decisions/0009-vegetation-inspection.md);
+selects that preserved build instead. The bounded SPT decoder bridge serves the headless corpus tool and the opt-in
+legacy mesh preview described in [ADR 0010](decisions/0010-experimental-spt-mesh-preview.md);
 Aether libraries have no legacy dependencies.
 See [ADR 0001](decisions/0001-foundation-and-migration.md). Existing `docs/architecture/`,
 `docs/capabilities/`, and `docs/PARITY.md` describe the legacy engine. Aether's
@@ -174,3 +174,8 @@ Spline text interpretation remains in formats, with typed control-point values
 and absolute numeric-token spans alongside unchanged wire fields. It neither
 evaluates game-specific parameter curves nor introduces a runtime dependency.
 The existing headless inspector bridge compiles the same independent decoder.
+
+
+The optional legacy mesh preview privately consumes the decoder at the importer
+boundary. Renderer-facing geometry remains format-neutral. See ADR 0010 for the
+explicit approximation policies, bounded geometry, cache and collision isolation.

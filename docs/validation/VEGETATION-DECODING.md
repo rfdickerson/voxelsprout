@@ -207,3 +207,31 @@ No spline evaluator or renderer change was made. The evidence validates text
 grammar and component roles, not the original runtime's curve sampling or
 tangent-weight mapping. Release compilation emitted a GCC vector-copy warning
 in an existing vegetation test; all executed tests and sanitizers passed.
+
+## Experimental decoded mesh rendering
+
+Executed 2026-11-28:
+- Optimized legacy runtime and preview/import test targets built successfully.
+- odai_spt_preview_tests and odai_bethesda_import_tests passed (2/2, 0.06 s).
+- Standalone ASan/UBSan build of the preview generator, legacy mesh emitter,
+  bounded wire/spline parser and synthetic tests passed with leak detection.
+- Aether Debug and sanitizer CTests passed (16/16 each, 0.40/1.77 s).
+- Monastery preview captured at 2133x1200 after 90 warmup frames. First capture
+  exposed oversized branches; radius/length/bounds were reduced for v2.
+- Revised image: /tmp/aether-spt-mesh-preview-v2.png.
+- A separate 30-frame GPU capture with VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+  completed with validation=on, no Validation Error/VUID messages in its log
+  and no renderer-owned live VkImage handles at shutdown.
+  Log: /tmp/aether-spt-mesh-validation.log.
+
+Synthetic tests check 32 seeds, deterministic endpoints, source-level offsets,
+64-branch budget, 768 wood/384 leaf triangle budgets, finite/bounded coordinates,
+valid indices, no model collision and rejection of truncated source/invalid bounds.
+Final revised generator was rerun under ASan/UBSan.
+
+The screenshot visibly remains an exploratory reconstruction: straight branches
+and sparse tip foliage, especially on the near right tree. Existing distant
+billboards remain. This is evidence of decoded parameters reaching real mesh
+rendering, not a visual parity or 60 FPS acceptance result. No stable frame-time
+benchmark was performed. The new behavior is opt-in and has an isolated v2 cache.
+Screenshots and proprietary inputs are not committed.

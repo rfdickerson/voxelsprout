@@ -153,3 +153,11 @@ Spline follow-up: the separate decoder now interprets control-point grammar
 source provenance remain unchanged; header roles, curve evaluation and generator
 semantics are still unsupported. JSON reports evaluation_supported:false.
 See [the supported spline subset](formats/spt.md#verified-spline-control-point-interpretation).
+
+
+An opt-in decoded mesh experiment is now available via
+scripts/render-spt-mesh-preview.sh (ODAI_SPT_MESH_PREVIEW=1). It generates bounded
+branches using decoded level header values/windows and places approximate leaf
+clusters at their tips. This does not evaluate original splines or reproduce
+SpeedTree topology/RNG/LOD. Default rendering is unchanged; experiment caches and
+collision behavior are isolated. See [ADR 0010](decisions/0010-experimental-spt-mesh-preview.md).

@@ -1312,6 +1312,8 @@ bool buildFalloutWorldTables(
     outTables = FalloutWorldTables{};
     const char* billboardPreview = std::getenv("ODAI_OBLIVION_TREE_BILLBOARDS");
     outTables.oblivionTreeBillboardPreview = billboardPreview && std::string_view(billboardPreview) == "1";
+    const char* meshPreview = std::getenv("ODAI_SPT_MESH_PREVIEW");
+    outTables.oblivionTreeMeshPreview = meshPreview && std::string_view(meshPreview) == "1";
     if (order.empty()) {
         outError = "empty load order";
         return false;
@@ -1423,6 +1425,8 @@ bool buildFalloutWorldTables(
     outTables = FalloutWorldTables{};
     const char* billboardPreview = std::getenv("ODAI_OBLIVION_TREE_BILLBOARDS");
     outTables.oblivionTreeBillboardPreview = billboardPreview && std::string_view(billboardPreview) == "1";
+    const char* meshPreview = std::getenv("ODAI_SPT_MESH_PREVIEW");
+    outTables.oblivionTreeMeshPreview = meshPreview && std::string_view(meshPreview) == "1";
     outTables.skyrim = toLowerAsciiCopy(esmPath.filename().string()) == "skyrim.esm";
 
     // Reject every worldspace group and every cell's contents: this pass wants
@@ -2386,7 +2390,12 @@ void CellSceneBuilder::addCellStatics(const FalloutCellRecord& cell) {
                         nifBytes, staticModelPath, record.treeLeafTexturePath,
                         record.treeSeed, record.treeBillboardWidth,
                         record.treeBillboardHeight, record.treeWind, tree, nifError) &&
+                        (!m_tables.oblivionTreeMeshPreview || prepareOblivionSptPreview(nifBytes, tree, nifError)) &&
                         buildOblivionSptModel(tree, nifModel, nifError);
+                    if (parsedModel && m_tables.oblivionTreeMeshPreview)
+                        std::cerr << "spt-mesh-preview: " << staticModelPath
+                                  << " branches=" << tree.previewBranches.size()
+                                  << " experimental placement/profile sampling; parity unsupported\n";
                 } else {
                     parsedModel = parseNifStaticMesh(nifBytes, nifModel, nifError);
                 }
@@ -2554,7 +2563,7 @@ void CellSceneBuilder::addCellStatics(const FalloutCellRecord& cell) {
                     for (const NifShape& shape : nifModel.shapes) {
                         // Generated SPT leaves and whole-tree LOD cards are
                         // visual coverage, never solid ground or collision.
-                        if (speedTree && shape.sourceBlockType != "SPTBranchGeometry")
+                        if (speedTree && (m_tables.oblivionTreeMeshPreview || shape.sourceBlockType != "SPTBranchGeometry"))
                             continue;
                         if (shape.alphaBlend ||
                             (shape.diffuseTexturePath.empty() && shapeIsPlanar(shape))) {

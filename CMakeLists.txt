@@ -289,6 +289,12 @@ if(ODAI_XESS_FOUND)
 endif()
 odai_warnings(odai_upscale)
 
+# Shared bounded decoder; importer uses it only for explicit experimental preview.
+add_library(aether_spt_wire STATIC src/aether/core/io/binary_reader.cpp
+    src/aether/formats/common/inspection.cpp src/aether/formats/spt/spt.cpp src/aether/formats/spt/spline.cpp)
+target_include_directories(aether_spt_wire PUBLIC src/aether/core/include src/aether/formats/include)
+target_compile_features(aether_spt_wire PUBLIC cxx_std_23)
+
 add_library(odai_bethesda_import STATIC
     src/bethesda/condition.cc
     src/import/dds.cc src/import/imported_scene.cc src/import/imported_scene_query.cc
@@ -301,7 +307,7 @@ add_library(odai_bethesda_import STATIC
     src/import/bethesda/esm_reader.cc src/import/bethesda/fallout_records.cc
     src/import/bethesda/kf_animation.cc src/import/bethesda/land_lod.cc src/import/bethesda/skyrim_lod_handoff.cc src/import/bethesda/lz4_frame.cc
     src/import/bethesda/tri_morph.cc src/import/bethesda/nif_scene.cc src/import/bethesda/nif_banner_cloth.cc src/import/bethesda/nif_particles.cc src/import/bethesda/plugin_load_order.cc
-    src/import/bethesda/spt_scene.cc src/import/bethesda/skyrim_tree_lod.cc
+    src/import/bethesda/spt_scene.cc src/import/bethesda/spt_preview.cc src/import/bethesda/skyrim_tree_lod.cc
     src/import/bethesda/skyrim_animation_assets.cc
     src/import/bethesda/character_asset_manifest.cc
     src/import/bethesda/strings_table.cc src/import/bethesda/weather_records.cc
@@ -310,6 +316,7 @@ odai_source_includes(odai_bethesda_import)
 target_include_directories(odai_bethesda_import SYSTEM PRIVATE "${BCDEC_INCLUDE_DIR}")
 target_link_libraries(odai_bethesda_import PUBLIC odai_core odai_anim odai_dialogue
     ZLIB::ZLIB Jolt::Jolt nlohmann_json::nlohmann_json)
+target_link_libraries(odai_bethesda_import PRIVATE aether_spt_wire)
 odai_warnings(odai_bethesda_import)
 
 add_library(odai_bethesda_runtime STATIC
@@ -432,6 +439,8 @@ if(BUILD_TESTING)
     target_link_libraries(odai_image_space_tests PRIVATE odai_bethesda_import)
     odai_plain_test(odai_material_animation_tests tests/material_animation_tests.cc)
     target_link_libraries(odai_material_animation_tests PRIVATE odai_bethesda_import)
+    odai_plain_test(odai_spt_preview_tests tests/spt_preview_tests.cc)
+    target_link_libraries(odai_spt_preview_tests PRIVATE odai_bethesda_import)
     odai_plain_test(odai_bethesda_import_tests tests/bethesda_import_tests.cc)
     target_link_libraries(odai_bethesda_import_tests PRIVATE odai_bethesda_runtime)
     odai_plain_test(odai_morrowind_terrain_lod_tests tests/morrowind_terrain_lod_tests.cc)
@@ -629,11 +638,6 @@ if(ODAI_BUILD_RUNTIME)
 endif()
 
 if(ODAI_BUILD_TOOLS)
-    # Tool-only bridge to the standalone C++23 wire reader; no renderer edge.
-    add_library(aether_spt_wire STATIC src/aether/core/io/binary_reader.cpp
-        src/aether/formats/common/inspection.cpp src/aether/formats/spt/spt.cpp src/aether/formats/spt/spline.cpp)
-    target_include_directories(aether_spt_wire PUBLIC src/aether/core/include src/aether/formats/include)
-    target_compile_features(aether_spt_wire PUBLIC cxx_std_23)
     add_executable(odai_spt_inspector src/tools/spt_inspector_main.cc)
     target_link_libraries(odai_spt_inspector PRIVATE odai_bethesda_import aether_spt_wire)
     odai_source_includes(odai_spt_inspector)

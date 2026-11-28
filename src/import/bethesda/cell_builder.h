@@ -56,6 +56,7 @@ void writeBethesdaPlacementTransform(
 struct FalloutWorldTables {
     // Explicit preview policy, snapshotted before cell builds; not format support.
     bool oblivionTreeBillboardPreview = false;
+    bool oblivionTreeMeshPreview = false;
     std::unordered_map<std::uint32_t, FalloutWaterRecord> watersByFormId;
     // STAT formID -> MODL path, relative to Data\Meshes.
     std::unordered_map<std::uint32_t, std::string> staticModelPaths;
