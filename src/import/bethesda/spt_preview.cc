@@ -20,7 +20,7 @@ bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
           std::isfinite(tree.billboardWidth) && tree.billboardWidth>0 && tree.billboardWidth<=100000)) {
         error="experimental SPT preview bounds outside supported range";return false;
     }
-    struct Level {float length, radius, angle, first, last, frequency; std::size_t offset; SptSpline gravity, disturbance, radiusProfile;};
+    struct Level {float length, radius, angle, first, last, frequency; std::size_t offset; SptSpline gravity, disturbance, radiusProfile, lengthProfile;};
     std::vector<Level> levels;
     for(const auto& range:hierarchy->levels) {
         Level level{};level.offset=range.offset;
@@ -34,7 +34,7 @@ bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
                 if(f.tag==6000)level.disturbance=*curve;
                 if(f.tag==6001)level.gravity=*curve;
                 if(f.tag==6006)level.radiusProfile=*curve;
-                if(f.tag==6004)level.length=std::clamp(mean,0.f,10.f);
+                if(f.tag==6004){level.length=std::clamp(mean,0.f,10.f);level.lengthProfile=*curve;}
                 if(f.tag==6005)level.radius=std::clamp(mean,0.f,1.f);
                 if(f.tag==6007)level.angle=std::clamp(mean,-90.f,90.f);
             }
@@ -86,24 +86,52 @@ bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
         return p;
     };
     std::vector<SptPreviewBranch> branches;
-    branches.push_back({{0,0,0},{0,0,height*0.65f},
+    const float lengthScale=height*0.65f/std::max({levels[0].length,levels[1].length,0.01f});
+    branches.push_back({{0,0,0},{0,0,lengthScale*levels[0].length},
         height*std::clamp(levels[0].radius/std::max(levels[0].length,0.01f),0.008f,0.025f),levels[0].offset});
     shape(branches.back(),levels[0],true);
     std::size_t begin=0,end=1;
     for(std::size_t depth=1;depth+1<levels.size() && branches.size()<64;++depth) {
         const auto& parent=levels[depth-1];const auto& current=levels[depth];
         const auto nextBegin=branches.size();
-        const unsigned children=static_cast<unsigned>(std::min(parent.frequency,8.f));
+        const unsigned children=static_cast<unsigned>(std::min(parent.frequency,depth==1?16.f:8.f));
+        const std::size_t parentCount=end-begin, available=64-branches.size();
+        const float phase=random()*6.283185307f;
         for(unsigned c=0;c<children && branches.size()<64;++c) {
             for(std::size_t p=begin;p<end && branches.size()<64;++p) {
+                const auto quota=std::min<std::size_t>(children,available/parentCount+
+                    ((p-begin)<available%parentCount?1:0));
+                if(c>=quota)continue;
                 const auto stem=branches[p];
-                const float t=parent.first+(parent.last-parent.first)*(float(c)+0.5f)/float(children);
+                // Distribute the capped quota over the complete authored window.
+                const float t=parent.first+(parent.last-parent.first)*(float(c)+0.5f)/float(quota);
                 const auto a=along(stem,t);
-                const float azimuth=random()*6.283185307f;
+                const float azimuth=phase+float(c)*2.39996323f+float(p)*1.618034f+(random()-0.5f)*0.5f;
                 const float angle=std::clamp(std::abs(current.angle),35.f,80.f)*0.017453293f;
-                const float length=height*std::clamp(current.length/std::max(levels[0].length,0.01f)*0.22f,0.025f,0.35f)/float(depth);
-                std::array<float,3>b{a[0]+std::cos(azimuth)*std::sin(angle)*length,
-                    a[1]+std::sin(azimuth)*std::sin(angle)*length,a[2]+std::cos(angle)*length};
+                // Preview mapping only: interpolate the retained header range with
+                // the linear control polygon at the parent attachment position.
+                const float weight=std::clamp(profile(current.lengthProfile,t),0.f,1.f);
+                const float authoredLength=std::clamp(
+                    current.lengthProfile.header_parameters[0].value*(1.f-weight)+
+                    current.lengthProfile.header_parameters[1].value*weight,0.f,10.f);
+                const float length=std::min(height*0.55f,lengthScale*authoredLength);
+                // Build a local frame from the sampled parent tangent. Angular
+                // conventions remain preview policy, not original runtime parity.
+                const auto before=along(stem,std::max(0.f,t-0.02f));
+                const auto after=along(stem,std::min(1.f,t+0.02f));
+                std::array<float,3> axis{after[0]-before[0],after[1]-before[1],after[2]-before[2]};
+                const float axisLength=std::hypot(axis[0],axis[1],axis[2]);
+                if(axisLength>0.00001f)for(auto& v:axis)v/=axisLength;
+                else axis={0,0,1};
+                const float horizontal=std::hypot(axis[0],axis[1]);
+                const std::array<float,3> side=horizontal>0.00001f?
+                    std::array<float,3>{-axis[1]/horizontal,axis[0]/horizontal,0}:
+                    std::array<float,3>{1,0,0};
+                const std::array<float,3> up{axis[1]*side[2]-axis[2]*side[1],
+                    axis[2]*side[0]-axis[0]*side[2],axis[0]*side[1]-axis[1]*side[0]};
+                std::array<float,3>b{};
+                for(int k=0;k<3;++k)b[k]=a[k]+length*(axis[k]*std::cos(angle)+
+                    (side[k]*std::cos(azimuth)+up[k]*std::sin(azimuth))*std::sin(angle));
                 const float radius=std::min(stem.radius*0.3f,length*std::clamp(current.radius/std::max(current.length,0.01f),0.005f,0.025f));
                 branches.push_back({a,b,radius,current.offset});
                 shape(branches.back(),current,false);

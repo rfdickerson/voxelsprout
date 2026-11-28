@@ -261,3 +261,18 @@ but the upper trunk of the near tree remains sparse and the crown silhouette
 is not faithful. Linear control-polygon sampling, header mappings, leaf scaling
 and atlas selection remain experimental. No original spline-evaluation parity
 or stable-60-FPS result is claimed. Screenshots remain local, not committed.
+
+## 2026-11-28 upper-canopy visual experiment
+
+Built `odai` successfully in `build-linux-relwithdebinfo` after adjusting the
+opt-in preview's length-profile sampling, parent-tangent orientation and child
+quota placement. Captured and visually inspected the Weynon view through
+`scripts/render-spt-mesh-preview.sh --screenshot /tmp/aether-spt-canopy-v8.ppm 90`.
+The local PNG is `/tmp/aether-spt-canopy-v8.png`; proprietary scene captures are
+not committed. Upper crowns are fuller, with more branching around the leader.
+Some narrow, patchy crowns and conspicuous straight basal limbs remain. Original
+SpeedTree evaluation, leaf placement and atlas mapping are still unsupported.
+Source provenance and the 64-branch/384-cluster caps remain intact. No frame-rate
+benchmark was performed. Tests and sanitizers were explicitly skipped at the
+user's request for this visual iteration; earlier results do not validate this
+revision.

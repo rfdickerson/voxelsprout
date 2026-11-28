@@ -26,7 +26,7 @@ At most 64 branches with four six-sided segments each and 384 three-card leaf
 clusters are emitted: 3072 wood and 2304 leaf triangles, excluding distant LODs.
 Unsupported structure/splines fail explicitly; the preview does not silently
 fall back to a compatible geometry claim. Generated preview geometry contributes
-no gameplay collision. A dedicated -spt-mesh-preview-v5 cell-cache namespace
+no gameplay collision. A dedicated -spt-mesh-preview-v8 cell-cache namespace
 prevents reuse as normal scene data. Change that suffix when generation changes.
 
 This is an experiment for visual iteration, not completion of SpeedTree parity.
@@ -49,3 +49,17 @@ A zero leaf frequency emits no leaf clusters. Positive frequencies determine a
 bounded cluster count; clusters span outer branch paths, with trunk foliage
 restricted to its upper section. Each cluster retains the 4005 source offset.
 Leaf-map origins, atlas mapping and true leaf placement remain unverified.
+
+Upper-canopy visual revision (2026-11-28): normalize root and child lengths
+against the larger of the first two decoded level lengths. Child length uses
+its header endpoints interpolated by the linearly sampled length control
+polygon at attachment position. Remove the additional per-depth shortening.
+Distribute each parent's bounded child quota across its entire placement window,
+with seeded golden-angle azimuth spacing; orient children in the sampled parent
+tangent frame. These are explicitly experimental generation choices, not verified
+SpeedTree semantics. Source offsets, default rendering, and geometry caps remain
+unchanged. Cache v8 separates this result from earlier visual iterations.
+
+The first woody child level can use up to 16 attachments (later levels up to
+eight), still sharing the overall 64-branch budget, to reduce large gaps along
+the leader without increasing triangle limits.
