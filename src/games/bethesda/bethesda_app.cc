@@ -4150,6 +4150,15 @@ bool BethesdaApp::onInit() {
     }
     m_renderer.setSsaoEnabled(aoMode != render::AoMode::Off);
     m_renderer.setAmbientOcclusionMode(aoMode);
+    // Captures skip input/camera updates; initialize the outdoor lens here too.
+    if (const char* dof = std::getenv("ODAI_FNV_WALK_DOF");
+        dof && std::string_view(dof) == "1") {
+        int width = 0, height = 0;
+        framebufferSize(width, height);
+        const float scale = height > 0 ? float(height) / 1080.0f : 1.0f;
+        m_renderer.setDepthOfField(true, 1500.0f, 1000.0f, 2.0f * scale, 0.25f);
+    }
+
     // ODAI_FNV_DEBUGVIEW selects a whole-frame debug visualization by name (see
     // DebugView in renderer_types.h). It exists because a --screenshot run
     // cannot operate the ImGui combo -- F4 is the interactive way in, and this
@@ -7363,7 +7372,7 @@ void BethesdaApp::updateCamera(float deltaSeconds) {
             // Broad outdoor focus keeps the path readable while softening
             // distant scenery. Dialogue temporarily takes over the lens.
             m_renderer.setDepthOfField(
-                true, 1500.0f, 1000.0f, 4.0f * resolutionScale, 0.25f);
+                true, 1500.0f, 1000.0f, 2.0f * resolutionScale, 0.25f);
             m_dialogueDofActive = false;
         } else if (m_dialogueDofActive) {
             // Hand it back once, flipping only the enable so anything dialled

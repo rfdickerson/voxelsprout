@@ -10,6 +10,9 @@ export ODAI_TAA=1
 export ODAI_UPSCALER=temporal
 export ODAI_WATER_DEBUG=0
 export ODAI_WATER_TRANSMISSION_DISTANCE=${ODAI_WATER_TRANSMISSION_DISTANCE:-48}
+# Existing depth-aware outdoor lens: broad focus, restrained near blur.
+# Set to 0 to retain the fully sharp cinematic view.
+export ODAI_FNV_WALK_DOF=${ODAI_FNV_WALK_DOF:-1}
 export ODAI_FNV_COLOR_LOOK=cinematic
 export ODAI_FNV_LIGHT_WEIGHT=0.8
 export ODAI_FNV_DIFFUSE_WRAP=0.08

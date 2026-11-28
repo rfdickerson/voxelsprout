@@ -141,3 +141,23 @@ Four focused CPU suites passed, shell syntax and diff checks passed. No C++ or
 shader changes, rebuild or new sanitizer run were needed for this profile-only
 adjustment. Evidence is in captures/anvil-cinematic/water-taa-ao2.png and
 water-taa-ao2-{performance,long,pan}.csv.
+
+## Subtle outdoor depth of field
+
+The cinematic launcher defaults `ODAI_FNV_WALK_DOF=1`; setting it to `0`
+disables this optional lens. The existing depth-aware tone-map gather uses a
+1500-unit focus distance, a 1000-unit far falloff, a gentle 0.25 near-blur scale
+and a maximum radius of 2 pixels at 1080p (scaled with framebuffer height).
+Dialogue retains its speaker focus and restores outdoor focus afterward. This
+is fixed broad focus, not autofocus. UI is composited afterward and stays sharp.
+The lens initializes at startup so stationary screenshot mode also receives it.
+TAA, planar reflections and the cinematic grade keep their existing settings.
+
+Validation: launcher syntax and `odai` build passed; imported rendering policy
+and Vulkan smoke tests passed (GPU smoke 19.06 seconds). Matching on/off Anvil
+captures confirmed a softer static wall region (mean adjacent-pixel edge measure
+8.63 enabled versus 10.24 disabled); the native HUD stayed visually sharp.
+Capture comparison used pixels x=1500..1999, y=100..349 at 2133x1200, away from
+foliage and the discovery overlay. No shader or resource layout changed, and
+sanitizers were not rerun for this profile/application-setting change. Sustained
+frame pacing with the effect remains unmeasured.
