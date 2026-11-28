@@ -377,11 +377,11 @@ struct WeatherSkyParams {
 // mistuned, it looks broken, and no amount of scale tuning recovers it. Which
 // one is right is a property of how the ART WAS DRAWN, so it is per layer.
 enum class WeatherCloudMapping : std::uint32_t {
-    // Fallout and Oblivion: one fisheye image of the whole sky, zenith at the
+    // Fallout dome artwork: one fisheye image of the whole sky, zenith at the
     // centre and horizon on the rim of the inscribed circle. Sampled exactly
     // once, so it must never wrap, and it drifts by ROTATING about the zenith.
     DomeFisheye = 0,
-    // Skyrim's overhead decks (SkyrimCloudsUpper*, SkyrimCloudsLower*): a
+    // Oblivion cloud fields and Skyrim overhead decks: a
     // seamlessly tiling cloud field with no radial structure at all, sampled
     // many times across a dome with wrap addressing, drifting by translation.
     TilingPlane = 1,

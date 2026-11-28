@@ -174,3 +174,11 @@ last-level length profiles bound the leaf spread. This is opt-in approximation,
 not verified curve evaluation or SpeedTree generation. Source provenance and
 geometry caps remain unchanged; tests/sanitizers were skipped for this visual
 iteration at the user's request. See ADR 0010 and the vegetation validation log.
+
+The v11 opt-in vegetation preview separates leaf cards into decoded-profile
+sprays and reserves branches for deeper woody levels; this changes no parity
+status. The legacy Oblivion weather adapter now uses planar cloud sheets rather
+than a Fallout-style fisheye projection. Locally inspected Clear-weather source
+textures and two Weynon captures support that presentation correction; original
+sky UVs and other/modded weathers remain unverified. See the vegetation validation
+log for the visual-only evidence and explicitly skipped tests/sanitizers.

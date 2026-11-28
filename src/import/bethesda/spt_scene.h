@@ -25,6 +25,9 @@ struct SptPreviewLeaf {
     std::array<float,3> center;
     float width, height;
     std::size_t sourceMapOffset;
+    std::array<float,3> tangent{0,0,1};
+    float twigSpread = 0.f;
+    std::size_t sourceLeafLevelOffset = 0;
 };
 struct OblivionSptTree {
     std::vector<SptPreviewLeaf> previewLeaves;

@@ -293,3 +293,39 @@ are still unsupported; no parity or frame-rate result is claimed.
 Only compilation and a real renderer capture were performed. Tests and sanitizers
 were explicitly skipped at the user's request for visual experimentation.
 The source data and captures remain local; no proprietary assets are committed.
+
+
+## 2026-11-28 leaf sprays and terminal canopy coverage
+
+Successfully built `odai` using the optimized build directory and
+`CCACHE_DIR=/tmp/aether-ccache`, with `cmake --build build-linux-relwithdebinfo --target odai --parallel 4`.
+Rendered and inspected `/tmp/aether-canopy-sky-v11.png` from
+`scripts/render-spt-mesh-preview.sh --screenshot /tmp/aether-canopy-sky-v11.ppm 90`.
+The 2133x1200 capture uses the same Weynon camera, Clear weather and cinematic
+profile as the prior iteration. Cards are separated around supporting twig
+frames; the five-level oak now includes its terminal woody level. Coverage is
+less regularly clumped, but some sparse tips and conspicuous cards remain.
+Atlas mapping and original generator fidelity remain unresolved. Geometry caps
+are unchanged; no frame-rate benchmark was performed.
+
+Tests and sanitizers were explicitly skipped at the user's request. The build
+and actual screenshots are visual-iteration evidence, not regression acceptance.
+
+## 2026-11-28 Oblivion cloud projection inspection
+
+Inspected the installed base-game Clear WTHR (0x38eee): CNAM references
+`Sky\CloudsClear02.dds`, DNAM `Sky\CloudsClear.dds`. Both 1024x1024 textures
+were read locally from `Oblivion - Textures - Compressed.bsa` and visually
+inspected. Their cloud fields have no fisheye-disc layout. The old application
+adapter classified them with Fallout's rotating circular dome projection.
+The Oblivion adapter now uses translating planar sheets at layer scales 0.65
+and 0.85. These scales/drift rates are presentation choices; original sky mesh
+UVs and non-Clear/modded weather appearances have not been verified.
+
+The final capture log reports two authored layers using tiling sheets. Also
+rendered and inspected `/tmp/aether-canopy-sky-v11-up.png`, using the same command
+with `ODAI_FNV_PITCH=35` and screenshot path `/tmp/aether-canopy-sky-v11-up.ppm`.
+Cloud detail is continuous in the inspected overhead view and no longer uses
+the rotating radial projection. Fallout's dome path and Skyrim's mesh path
+were left separate; their scenes were not retested. No proprietary textures or
+captures are committed. Tests and sanitizers were skipped as requested.

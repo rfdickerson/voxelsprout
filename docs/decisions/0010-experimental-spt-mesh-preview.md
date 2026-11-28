@@ -26,7 +26,7 @@ At most 64 branches with four six-sided segments each and 384 three-card leaf
 clusters are emitted: 3072 wood and 2304 leaf triangles, excluding distant LODs.
 Unsupported structure/splines fail explicitly; the preview does not silently
 fall back to a compatible geometry claim. Generated preview geometry contributes
-no gameplay collision. A dedicated -spt-mesh-preview-v9 cell-cache namespace
+no gameplay collision. A dedicated -spt-mesh-preview-v11 cell-cache namespace
 prevents reuse as normal scene data. Change that suffix when generation changes.
 
 This is an experiment for visual iteration, not completion of SpeedTree parity.
@@ -81,3 +81,17 @@ has supporting branches. The assumed final leaf level's decoded 6004 profile
 controls a bounded twig envelope around each attachment. Existing 4005 map
 provenance, source level offsets, leaf-card dimensions and atlas approximation
 are retained. Geometry budgets and compatibility status are unchanged.
+
+Leaf-spray visual revision (2026-11-28, cache v11): carry each cluster's sampled
+parent tangent, bounded twig spread and source leaf-level offset into the legacy
+scene conversion. Distribute the same three cards around that local frame with
+small seeded size/orientation variation instead of intersecting them at one
+point. The twig spread is derived from the decoded final-level length profile;
+map dimensions and map provenance remain intact. The fan, variance and atlas
+selection are explicitly approximate. No new triangles are introduced.
+
+Reserve the remaining branch budget across all remaining decoded woody levels.
+The loaded TreeEnglishOakForest01SU has five levels; the prior budget could
+consume all 64 branches before generating its terminal woody level. The new
+allocation reaches that level while retaining the global cap. This is a preview
+topology improvement, not proof of original SpeedTree branching semantics.

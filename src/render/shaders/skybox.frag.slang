@@ -20,7 +20,7 @@ float smoothStep(float edge0, float edge1, float x)
 
 // TWO GENERATIONS, TWO PROJECTIONS, AND THEY ARE NOT INTERCHANGEABLE.
 //
-// Fallout and Oblivion cloud layers are SKY DOME MAPS: each texture is a
+// Fallout dome artwork uses SKY DOME MAPS: each texture is a
 // fisheye of the whole sky, zenith at the centre of the image and horizon at
 // the rim of an inscribed circle. Nevada Skies' WesternSky1.dds is unmistakable
 // about it -- a bright cloud disc with sun rays radiating into the dark corners.
@@ -34,7 +34,7 @@ float smoothStep(float edge0, float edge1, float x)
 // the hemisphere onto the unit disc exactly once: angle from the zenith becomes
 // radius, compass direction becomes angle, and every UV lands inside one copy.
 //
-// SKYRIM'S ARE THE OPPOSITE. Sky\SkyrimCloudsLower01.dds has no radial
+// Oblivion CloudsClear and SkyrimCloudsLower01.dds have no radial
 // structure at all: it is a seamlessly tileable cloud field whose shape is in
 // its alpha, meant to be repeated across a dome many times over. Drawn through
 // the fisheye mapping it is one enormous smeared copy of a cloud field, which
@@ -157,7 +157,7 @@ float3 applyWeatherClouds(float3 sky, float3 dir, float time)
         float4 sampled;
         if (mapping == 0)
         {
-            // Oblivion/Fallout dome maps cover an entire hemisphere with one
+            // Fallout dome maps cover an entire hemisphere with one
             // relatively small texture. Implicit derivatives select a coarse
             // mip across the curved projection, which makes a 1080p sky look
             // lower resolution than the source. Reconstruct from mip 0 and use

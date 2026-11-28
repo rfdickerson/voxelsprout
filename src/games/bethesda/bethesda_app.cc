@@ -5465,6 +5465,15 @@ void BethesdaApp::selectWeather(std::uint32_t weatherFormId) {
                 target.scrollU = layer.driftX * 0.010f;
                 target.scrollV = layer.driftY * 0.010f;
                 applySkyrimCloudBand(layer.band, target);
+            } else if (m_streamIsOblivion) {
+                // The local Clear WTHR's CloudsClear/CloudsClear02 images are
+                // non-radial cloud fields, not Fallout-style fisheye discs.
+                // Keep this projection policy separate from Skyrim's mesh path.
+                // Scale/drift are visual approximations, not retail sky-NIF UVs.
+                target.mapping = render::WeatherCloudMapping::TilingPlane;
+                target.scrollU = layer.driftX * 0.010f;
+                target.scrollV = layer.driftY * 0.010f;
+                target.scale = layer.index == 0 ? 0.65f : 0.85f;
             } else {
                 // Radians per second about the zenith -- a dome map rotates, it
                 // does not translate.
@@ -5481,7 +5490,7 @@ void BethesdaApp::selectWeather(std::uint32_t weatherFormId) {
         }
         VOX_LOGI("bethesda") << "cloud layers: " << loadedLayers << " of "
                              << active->cloudLayers.size() << " authored in use ("
-                             << (tiling ? "tiling sheets" : "dome fisheye") << ")";
+                             << ((tiling || m_streamIsOblivion) ? "tiling sheets" : "dome fisheye") << ")";
         if (tiling) {
             render::WeatherCloudMesh cloudMesh;
             std::string cloudMeshError;

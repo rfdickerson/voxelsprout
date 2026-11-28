@@ -202,3 +202,11 @@ last-level length profiles bound the leaf spread. This is opt-in approximation,
 not verified curve evaluation or SpeedTree generation. Source provenance and
 geometry caps remain unchanged; tests/sanitizers were skipped for this visual
 iteration at the user's request. See ADR 0010 and the vegetation validation log.
+
+The v11 visual iteration separates the three cards in each cluster into a
+parent-tangent-aligned leaf spray using the decoded leaf-length envelope. Branch
+allocation now reserves capacity for every remaining woody level, including the
+five-level oak seen at Weynon. The maximum remains 64 branches and 384 three-card
+clusters. Source level/map offsets are retained; original atlas/leaf placement
+is still unverified. Build and captures only; tests/sanitizers were skipped on
+request for this visual iteration.

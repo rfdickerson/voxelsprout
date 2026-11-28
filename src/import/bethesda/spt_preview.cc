@@ -103,7 +103,11 @@ bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
         const auto& parent=levels[depth-1];const auto& current=levels[depth];
         const auto nextBegin=branches.size();
         const unsigned children=static_cast<unsigned>(std::min(parent.frequency,depth==1?16.f:8.f));
-        const std::size_t parentCount=end-begin, available=64-branches.size();
+        // Reserve slots for every remaining decoded woody level. Five-level
+        // trees previously exhausted the budget before their terminal twigs.
+        const std::size_t parentCount=end-begin;
+        const std::size_t remainingLevels=levels.size()-1-depth;
+        const std::size_t available=(64-branches.size())/remainingLevels;
         const float phase=random()*6.283185307f;
         for(unsigned c=0;c<children && branches.size()<64;++c) {
             for(std::size_t p=begin;p<end && branches.size()<64;++p) {
@@ -220,10 +224,18 @@ bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
                 // twig envelope, not an invented fixed-size spherical crown.
                 const float spread=std::min(height*0.08f,
                     lengthScale*rangedProfile(levels.back().lengthProfile,t,0.f,10.f));
-                p[0]+=std::cos(azimuth)*(map.width*0.25f+spread);
-                p[1]+=std::sin(azimuth)*(map.width*0.25f+spread);
-                p[2]+=(random()-0.5f)*spread;
-                leaves.push_back({p,map.width,map.height,map.offset});
+                // Keep the cluster near its supporting wood; individual cards
+                // fan out in its tangent frame when converted to scene geometry.
+                p[0]+=std::cos(azimuth)*spread*0.35f;
+                p[1]+=std::sin(azimuth)*spread*0.35f;
+                p[2]+=(random()-0.5f)*spread*0.25f;
+                const auto before=along(branches[i],std::max(0.f,t-0.02f));
+                const auto after=along(branches[i],std::min(1.f,t+0.02f));
+                std::array<float,3> tangent{after[0]-before[0],after[1]-before[1],after[2]-before[2]};
+                const float magnitude=std::hypot(tangent[0],tangent[1],tangent[2]);
+                if(magnitude>0.00001f)for(auto& v:tangent)v/=magnitude;
+                else tangent={0,0,1};
+                leaves.push_back({p,map.width,map.height,map.offset,tangent,spread,levels.back().offset});
             }
         }
     }

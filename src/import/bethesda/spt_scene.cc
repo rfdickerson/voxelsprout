@@ -381,18 +381,38 @@ bool buildOblivionSptModel(
         const bool largeCluster = lobe.atlasRegion == 2;
         const float cardWidth = tree.previewBranches.empty() ? crownRadius * (largeCluster ? 0.43f : 0.30f) : tree.previewLeaves[leafIndex].width;
         const float cardHeight = tree.previewBranches.empty() ? height * (largeCluster ? 0.14f : 0.10f) : tree.previewLeaves[leafIndex].height;
-        ++leafIndex;
         const auto& uv = leafAtlasRegions[static_cast<std::size_t>(lobe.atlasRegion)];
         for (int plane = 0; plane < 3; ++plane) {
+            auto cardCenter=lobe.center;
+            float width=cardWidth, cardHeightScaled=cardHeight;
+            float angle=lobe.angle+kPi*float(plane)/3.f;
+            float tilt=plane==2?kPi*0.5f+(rng.unit()-0.5f)*0.3f:(rng.unit()-0.5f)*1.15f;
+            if(!tree.previewBranches.empty()) {
+                const auto& leaf=tree.previewLeaves[leafIndex];
+                const auto& axis=leaf.tangent;
+                const float horizontal=std::hypot(axis[0],axis[1]);
+                const std::array<float,3> side=horizontal>0.00001f?
+                    std::array<float,3>{-axis[1]/horizontal,axis[0]/horizontal,0}:
+                    std::array<float,3>{1,0,0};
+                const std::array<float,3> cross{axis[1]*side[2]-axis[2]*side[1],
+                    axis[2]*side[0]-axis[0]*side[2],axis[0]*side[1]-axis[1]*side[0]};
+                const float fan=lobe.angle+float(plane)*2.39996323f;
+                const float reach=leaf.twigSpread+std::min(cardWidth,cardHeight)*0.3f;
+                for(int k=0;k<3;++k)cardCenter[k]+=reach*(
+                    (float(plane)-1.f)*axis[k]*0.55f+
+                    (side[k]*std::cos(fan)+cross[k]*std::sin(fan))*0.65f);
+                // Separate overlapping leaf sprays instead of a three-plane star.
+                // Small deterministic variation keeps authored map proportions.
+                const float size=0.90f+0.18f*rng.unit();
+                width*=size;cardHeightScaled*=size;
+                angle=std::atan2(axis[1],axis[0])+fan;
+                tilt=(plane==2?1.15f:0.35f)+(rng.unit()-0.5f)*0.7f;
+            }
             appendLeafCard(
-                highLeaves, lobe.center, cardWidth, cardHeight,
-                lobe.angle + kPi * static_cast<float>(plane) / 3.0f,
-                lobe.phase, uv,
-                // A horizontal card closes the edge-on hole seen from below.
-                // Reorient one existing card; keep the triangle budget fixed.
-                plane == 2 ? kPi * 0.5f + (rng.unit() - 0.5f) * 0.3f
-                           : (rng.unit() - 0.5f) * 1.15f);
+                highLeaves, cardCenter, width, cardHeightScaled,
+                angle, lobe.phase, uv, tilt);
         }
+        ++leafIndex;
     }
     highLeaves.sourceTriangleCount =
         static_cast<std::uint32_t>(highLeaves.triangleIndices.size() / 3u);
