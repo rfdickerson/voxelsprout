@@ -132,3 +132,10 @@ Oblivion SPT headless inspection now includes leaf/material/LOD wire fields and
 bounded counted real arrays. All 113 audited assets still stop at unsupported
 11000; geometry, original seed generation and faithful SpeedTree rendering remain
 unsupported. [Parity contract](SPEEDTREE-PARITY.md).
+
+
+The follow-up wind/collision/frond wire increment now reaches tag 15000 in all
+113 local trees with zero malformed prefixes. Sphere/capsule source values and
+opaque frond profiles retain exact spans and provenance. Runtime collision,
+wind, frond generation and full SpeedTree parity remain unsupported; the live
+approximation is unchanged. See [SPT evidence](formats/spt.md).

@@ -143,9 +143,9 @@ TEST_CASE("SPT level block wire fields retain opaque bytes and source ranges", "
 
 TEST_CASE("SPT extended fields reject short payloads and enforce budgets", "[vegetation]") {
     for(auto tag : {1014u,6008u,6009u,6010u,6011u,6012u,6013u,6014u,6015u,6016u,
-                   6000u,6001u,6002u,6003u,6004u,6005u,6006u,6007u,6017u}) {
+                   6000u,6001u,6002u,6003u,6004u,6005u,6006u,6007u,6017u,13005u}) {
         auto b=spt();u32(b,tag);
-        const bool blob=(tag>=6000&&tag<=6007)||tag==6017;
+        const bool blob=(tag>=6000&&tag<=6007)||tag==6017||tag==13005;
         if(blob) {u32(b,3);text(b,"abc");}
         else if(tag==6015||tag==6016) b.push_back(std::byte{1});
         else u32(b,0); // finite 0.0 or signed zero
@@ -178,12 +178,12 @@ TEST_CASE("SPT extended fields reject short payloads and enforce budgets", "[veg
 TEST_CASE("SPT leaf material LOD and atlas wire shapes are bounded", "[vegetation]") {
     const auto check_field = [](std::uint32_t tag, SptValueKind kind, unsigned count) {
         auto b=spt();u32(b,tag);
-        if(tag==4003) {u32(b,8);text(b,"leaf.dds");}
+        if(tag==4003 || tag==14002) {u32(b,8);text(b,"leaf.dds");}
         else if(kind==SptValueKind::byte) b.push_back(std::byte{255});
         else if(kind==SptValueKind::signed_integer) u32(b,0xffffffff);
         else if(kind==SptValueKind::real) real(b,-0.25f);
         else if(kind==SptValueKind::real_array) {
-            if(tag>=10002) u32(b,count/8);
+            if(tag>=10002 && tag<=10004) u32(b,count/8);
             for(unsigned i=0;i<count;++i) real(b,float(i)*0.25f-0.5f);
         }
         const auto original=b;
@@ -201,7 +201,7 @@ TEST_CASE("SPT leaf material LOD and atlas wire shapes are bounded", "[vegetatio
             REQUIRE_FALSE(short_result);CHECK(short_result.error().code==InspectionErrorCode::truncated);
         }
         if(kind==SptValueKind::real || kind==SptValueKind::real_array) {
-            const std::size_t begin=tag>=10002?28:24;
+            const std::size_t begin=(tag>=10002 && tag<=10004)?28:24;
             for(unsigned i=0;i<(kind==SptValueKind::real?1:count);++i) {
                 auto bad=b;patch32(bad,begin+i*4,0x7f800000);
                 const auto error=inspect_spt(bad,Profile::oblivion);REQUIRE_FALSE(error);
@@ -211,13 +211,16 @@ TEST_CASE("SPT leaf material LOD and atlas wire shapes are bounded", "[vegetatio
         }
     };
     for(auto tag:{1007u,1008u,1009u,1010u,1011u,1012u,7000u,7001u,8000u,8001u,
-                  9000u,9001u,9005u,9006u,10000u,10001u}) check_field(tag,SptValueKind::marker,0);
-    for(auto tag:{1006u,3001u,3008u,8002u,8004u,8007u,8008u,9002u,9007u,9011u})
+                  9000u,9001u,9005u,9006u,10000u,10001u,
+                  11000u,11001u,12000u,12001u,13000u,13001u,14000u,14001u}) check_field(tag,SptValueKind::marker,0);
+    for(auto tag:{1006u,3001u,3008u,8002u,8004u,8007u,8008u,9002u,9007u,9011u,11002u,13002u,13003u,13004u,13006u,13008u,13009u,14007u,14008u})
         check_field(tag,SptValueKind::signed_integer,1);
     for(auto tag:{3000u,3002u,3004u,3005u,3007u,3010u,4002u,4007u,5005u,8006u,
-                  9003u,9004u,9008u,9009u,9010u,9012u,9013u,9014u}) check_field(tag,SptValueKind::real,1);
-    for(auto tag:{3003u,3006u,3009u,4000u,5006u}) check_field(tag,SptValueKind::byte,1);
+                  9003u,9004u,9008u,9009u,9010u,9012u,9013u,9014u,13010u,13011u,13012u,13013u,14003u,14004u,14005u,14006u}) check_field(tag,SptValueKind::real,1);
+    for(auto tag:{3003u,3006u,3009u,4000u,5006u,13007u}) check_field(tag,SptValueKind::byte,1);
     check_field(4003,SptValueKind::text,1);
+    check_field(14002,SptValueKind::text,1);
+    for(auto tag:{12002u,12003u,12004u}) check_field(tag,SptValueKind::real_array,tag-11998);
     for(auto tag:{4001u,4004u,4005u,4006u,5000u,5001u,5002u,5003u,5004u})
         check_field(tag,SptValueKind::real_array,3);
     for(auto tag:{8003u,8005u,8009u}) check_field(tag,SptValueKind::real_array,13);
@@ -238,7 +241,7 @@ TEST_CASE("SPT atlas budgets reject malicious counts without losing framing", "[
         r=inspect_spt(b,Profile::oblivion,limits);REQUIRE_FALSE(r);
         CHECK(r.error().code==InspectionErrorCode::resource_limit);
         limits.max_array_values=8;r=inspect_spt(b,Profile::oblivion,limits);REQUIRE(r);
-        const auto stop=b.size();u32(b,11000);u32(b,4003);u32(b,0);
+        const auto stop=b.size();u32(b,11999);u32(b,4003);u32(b,0);
         r=inspect_spt(b,Profile::oblivion);REQUIRE(r);REQUIRE(r->unsupported);
         CHECK(r->unsupported->offset==stop);CHECK(r->consumed_bytes==stop);
         CHECK(r->fields.size()==1);CHECK(r->unsupported->remaining_bytes==12);
@@ -253,4 +256,44 @@ TEST_CASE("SPT atlas budgets reject malicious counts without losing framing", "[
     CHECK_FALSE(inspect_spt(b,Profile::oblivion));
     limits=SptLimits{};limits.max_string_bytes=3;
     CHECK_FALSE(inspect_spt(b,Profile::oblivion,limits));
+}
+
+TEST_CASE("SPT wind collision and frond fields preserve contiguous provenance", "[vegetation]") {
+    auto b=spt();
+    u32(b,11000);u32(b,11002);u32(b,2);u32(b,11001);u32(b,12000);
+    for(auto tag:{12002u,12003u,12004u}) {
+        u32(b,tag);
+        for(unsigned i=0;i<tag-11998;++i) real(b,float(i)-2.f);
+    }
+    u32(b,12001);u32(b,13000);u32(b,13007);b.push_back(std::byte{255});
+    const Bytes opaque{std::byte{0},std::byte{255},std::byte{10}};
+    u32(b,13005);u32(b,3);append(b,opaque);
+    u32(b,14000);u32(b,14002);u32(b,9);text(b,"frond.dds");
+    u32(b,14001);u32(b,13001);
+    const auto stop=b.size();u32(b,15000);u32(b,12002);real(b,1);
+    const auto original=b;
+    auto r=inspect_spt(b,Profile::oblivion);REQUIRE(r);REQUIRE(r->unsupported);
+    CHECK(r->unsupported->tag==15000);CHECK(r->unsupported->offset==stop);
+    CHECK(r->unsupported->remaining_bytes==12);CHECK(r->consumed_bytes==stop);
+    CHECK(b==original);
+    std::size_t offset=20;
+    for(const auto& field:r->fields) {
+        CHECK(field.offset==offset);offset+=field.size;
+        if(field.tag==13005) CHECK(std::get<Bytes>(field.value)==opaque);
+        if(field.tag==14002) CHECK(std::get<std::string>(field.value)=="frond.dds");
+    }
+    CHECK(offset==stop);
+    for(auto tag:{12002u,12003u,12004u}) {
+        auto collision=spt();u32(collision,tag);
+        for(unsigned i=0;i<tag-11998;++i) real(collision,1.f);
+        auto limits=SptLimits{};limits.max_array_values=tag-11999;
+        const auto limited=inspect_spt(collision,Profile::oblivion,limits);
+        REQUIRE_FALSE(limited);CHECK(limited.error().code==InspectionErrorCode::resource_limit);
+        CHECK(limited.error().offset==24);
+    }
+    auto path=spt();u32(path,14002);u32(path,2);text(path,"xy");
+    auto limits=SptLimits{};limits.max_string_bytes=1;
+    CHECK_FALSE(inspect_spt(path,Profile::oblivion,limits));
+    path.back()=std::byte{255};
+    CHECK_FALSE(inspect_spt(path,Profile::oblivion));
 }

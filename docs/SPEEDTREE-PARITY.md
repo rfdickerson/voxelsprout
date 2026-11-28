@@ -14,13 +14,13 @@ SpeedTree SDK reading `.stsdk` is not evidence that it reproduces this generator
 
 | Gate | Required evidence | Current state |
 | --- | --- | --- |
-| Wire data | Bounded complete decoding, exact field spans, unsupported sections explicit | Partial; all 113 local trees stop at 11000 |
+| Wire data | Bounded complete decoding, exact field spans, unsupported sections explicit | Partial; all 113 local trees stop at 15000 |
 | Tree interpretation | Full SNAM array, CNAM roles, seed selection and effective override provenance | Headless arrays retained; live single-seed selection unverified |
 | Branches | Original seed/RNG sequence, recursive topology, spline evaluation, radii, normals and bark UVs | Unsupported; live cylinder is not authored branching |
 | Leaves/fronds | Authored sizes, origins, atlas quads, orientations, placement and frond topology | Leaf/material/LOD wire values retained; generator semantics unverified |
 | LOD | Original near/reduced geometry, billboard views/pivots and transition behavior | Approximate live selection and crossed billboards |
 | Wind | Branch weights and leaf rocking/rustling measured at controlled time/wind | Approximate shader animation |
-| Collision | Decoded original primitives with placed transform/provenance | Unsupported; generated trunk fallback is not compatibility collision |
+| Collision | Decoded original primitives with placed transform/provenance | Sphere/capsule wire values retained; runtime transforms/semantics unsupported; trunk fallback is not compatibility collision |
 | Rendering | Matched camera/light/exposure, reference silhouettes and material response | Existing synthetic GPU tests are not original-game parity tests |
 | Performance | Representative near/mid/far forest runs with streaming and frame-time percentiles | No parity performance acceptance yet |
 
@@ -64,6 +64,7 @@ before the local corpus's next boundary. The original data/provenance is unchang
 No live tree geometry, seed-selection rule or visual parity claim is introduced.
 See [wire evidence](formats/spt.md) and [executed checks](validation/VEGETATION-DECODING.md).
 
-Next evidence: decode wind/collision and later texture sections without skipping
+Wind/collision and frond wire fields now decode through the tag-15000 boundary;
+no runtime behavior changed. Next evidence: decode later texture sections without skipping
 unknown tags; verify hierarchy and spline grammar; obtain original computed-mesh
 references before implementing recursive generation or changing leaf atlas policy.

@@ -110,3 +110,24 @@ tags. CLI JSON preserves array order and explicitly reports generation unsupport
 The documented 10002–10004 atlas arrays did not occur before the local unsupported
 boundary, so their evidence is reference + synthetic only, not a retail atlas
 recovery claim. No live renderer, mesh generator or asset cache was changed.
+
+
+## Wind/collision/frond increment
+
+Executed 2026-11-28:
+- Debug and Release builds passed; 16/16 CTests passed (0.34/0.26 s).
+- ASan/UBSan build passed; 16/16 CTests passed (2.71 s), including leak
+  detection outside the sandbox; no sanitizer diagnostics.
+- Focused vegetation suite: 4141 assertions in 10 cases passed.
+- Legacy inspector rebuilt; synthetic corpus regression passed (1/1, 0.04 s).
+- Installed corpus: 113 assets, 750741 bytes, zero malformed prefixes; all
+  stop at 15000 (expected exit 4). Single inspection run 56.618 ms.
+- Decoded prefixes total 684251 bytes. All prior fields and provider/fingerprint
+  objects compared equal. Nine sphere and nine capsule fields were observed;
+  box fields have synthetic/reference coverage only.
+- Local report: /tmp/aether-spt-fronds-corpus.json (not committed).
+
+Tests cover every new wire shape, every truncated prefix, finite array components,
+array/string/blob budgets, exact ranges, opaque bytes, unchanged input, unknown
+tails with plausible tags, and JSON values/unsupported generation. The runtime
+renderer and generator are unchanged; no new GPU or frame-rate claim is made.

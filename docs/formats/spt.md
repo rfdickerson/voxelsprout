@@ -1,6 +1,6 @@
 # Legacy Oblivion SPT inspection
 
-Status: bounded initial, level, leaf/material and LOD wire fields, November 28, 2026. This is not a
+Status: bounded initial, level, leaf/material, LOD, wind/collision and frond wire fields, November 28, 2026. This is not a
 complete SPT parser or procedural tree generator. See [vegetation](../VEGETATION.md).
 
 ## Evidence and supported subset
@@ -135,5 +135,36 @@ this increment recovered retail atlas coordinates. All 113 trees still have
 unsupported tails and **zero** have verified geometry generation.
 
 Earlier tag-3000 boundary statements above describe the previous increment.
-The present boundary is 11000. Spline semantics, hierarchy, procedural generation,
+That increment reached 11000; the current boundary is 15000 (below). Spline semantics, hierarchy, procedural generation,
 seed selection and later sections remain unresolved; see [parity gates](../SPEEDTREE-PARITY.md).
+
+
+## Wind, collision and frond wire increment
+
+The historical FORMAT reference above documents these additional payload shapes.
+They were implemented independently; no external implementation or SDK was copied.
+
+| Tags | Wire payload |
+| --- | --- |
+| 11000–11001, 12000–12001, 13000–13001, 14000–14001 | Zero-payload markers |
+| 11002, 13002–13004, 13006, 13008–13009, 14007–14008 | Signed i32 |
+| 12002, 12003, 12004 | Four, five, six finite f32 values respectively |
+| 13005 | Bounded length-prefixed opaque spline bytes |
+| 13007 | Raw byte |
+| 13010–13013, 14003–14006 | Finite f32 |
+| 14002 | Bounded ASCII path, same rules as 2000 |
+
+The reference associates 12002–12004 with sphere/capsule/box collision data.
+The reader preserves component order and negative positions; it does not infer
+box conventions, coordinate transforms, positive dimensions or runtime collision
+validity. Frond profile bytes remain uninterpreted. Declared counts do not drive
+allocation or certify hierarchy. Wind is retained data, not simulated behavior.
+
+All 113 local assets reach **15000**, with zero malformed known prefixes.
+The decoded prefixes cover 684251 of 750741 bytes. All contain the wind and frond
+sections, including 113 opaque frond profiles and 113 texture paths. Nine contain
+one sphere and one capsule each. No box was observed: box framing has reference
+and synthetic evidence only. Every prior field and provider/fingerprint compares
+equal to the previous report. Unknown tails still stop without resynchronization.
+Geometry generation, spline grammar, hierarchy and faithful rendering remain
+unsupported.
