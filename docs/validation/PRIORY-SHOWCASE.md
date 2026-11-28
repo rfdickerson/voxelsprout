@@ -37,3 +37,26 @@ Sun shafts remain disabled; this shot does not establish volumetric lighting.
 `bash -n scripts/render-priory-showcase.sh` passed. No C++ or shader implementation
 changed, so unit tests and sanitizers were not rerun for this profile iteration.
 Screenshots and original game assets are not committed.
+
+## God-ray variation
+
+`scripts/render-priory-god-rays.sh` enables the existing shadow-tested volumetric
+sun-shaft raymarch. It uses morning backlighting (08:30), fog density 0.00008 and
+scattering 1.5 so the chapel and canopy interrupt the illuminated mist. The evening
+preset remains unchanged. These are optional presentation values, not authored
+weather compatibility changes. Override the hour with a trailing `--hour` option.
+
+The final capture used native 2133x1200 output with TAA and 0.70 internal render
+scale. Over frames 180–359, median frame interval was 17.916 ms (~56 FPS), p95
+20.5451 ms; median GPU time 17.54475 ms, p95 19.6964 ms. The sun-shaft pass itself
+measured 1.536825 ms median. At the previous 0.75 scale the morning capture ran
+at about 52 FPS. This preset is close to, but does not maintain, 60 FPS.
+
+The rendered screenshot was inspected. The beams are soft and view-dependent;
+front-lit evening geometry gives much weaker visible scattering. No motion or
+all-weather quality claim is made. `bash -n` passed for the new script; no C++ or
+shader source changed, and unit tests/sanitizers were not rerun.
+
+```sh
+scripts/render-priory-god-rays.sh --screenshot /tmp/priory-god-rays.ppm 360
+```
