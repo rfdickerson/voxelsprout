@@ -203,12 +203,13 @@ bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
                 const auto& a=branches[i].path[k-1];const auto& b=branches[i].path[k];
                 pathLength+=std::hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2]);
             }
-            const float density=std::clamp(std::sqrt(leafParent.frequency)*0.5f,1.f,8.f);
+            const float density=std::clamp(std::sqrt(leafParent.frequency)*0.65f,1.f,8.f);
             site.request=static_cast<unsigned>(std::clamp(
-                (1.f+pathLength*(site.last-site.first)/std::max(meanMapHeight,0.001f))*density,4.f,24.f));
+                (1.f+pathLength*(site.last-site.first)/std::max(meanMapHeight,0.001f))*density,4.f,32.f));
             requested+=site.request;
         }
-        const unsigned budget=std::min(requested,384u);
+        // Bounded near-canopy coverage; decoded windows and map sizes remain intact.
+        const unsigned budget=std::min(requested,512u);
         unsigned accumulated=0,assigned=0;
         for(std::size_t i=0;i<branches.size() && requested>0;++i) {
             const auto& site=coverage[i];

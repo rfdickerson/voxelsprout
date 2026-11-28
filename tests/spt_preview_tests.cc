@@ -45,7 +45,14 @@ int main(){
     std::string error;assert(prepareOblivionSptPreview(bytes,tree,error));
     assert(bytes==original && tree.previewBranches.size()==64);
     const auto branches=tree.previewBranches;
+    const auto leaves=tree.previewLeaves;
     assert(prepareOblivionSptPreview(bytes,tree,error));
+    assert(leaves.size()==tree.previewLeaves.size());
+    for(std::size_t i=0;i<leaves.size();++i) {
+        assert(leaves[i].center==tree.previewLeaves[i].center);
+        assert(leaves[i].sourceMapOffset==tree.previewLeaves[i].sourceMapOffset);
+        assert(leaves[i].sourceLeafLevelOffset==tree.previewLeaves[i].sourceLeafLevelOffset);
+    }
     for(std::size_t i=0;i<branches.size();++i){
         assert(branches[i].start==tree.previewBranches[i].start);
         assert(branches[i].end==tree.previewBranches[i].end);
@@ -62,8 +69,8 @@ int main(){
         NifModel model;assert(buildOblivionSptModel(tree,model,error));assert(model.shapes.size()==4);
         assert(model.collisionTriangles.empty());
         assert(model.shapes[0].triangleIndices.size()/3==64*48);
-        assert(tree.previewLeaves.size()==384);
-        assert(model.shapes[1].triangleIndices.size()/3==384*6);
+        assert(tree.previewLeaves.size()==512);
+        assert(model.shapes[1].triangleIndices.size()/3==512*6);
         for(const auto& leaf:tree.previewLeaves) {
             assert(leaf.sourceMapOffset>20 && leaf.width>0 && leaf.height>0);
             for(float p:leaf.center)assert(std::isfinite(p));

@@ -217,3 +217,9 @@ Only the available authored far assets are used; unflagged/missing building LOD
 and other base types are unsupported. Tree card orientation/pivot and transitions
 remain approximate; runtime script-driven remote enable changes and full SpeedTree
 parity are not established. See [validation and sources](validation/OBLIVION-DISTANT-SCENERY.md).
+
+The optional decoded SPT preview now permits up to 512 leaf clusters per near tree
+and slightly fuller overlapping sprays. Decoded map sizes/source offsets and far
+billboards remain intact; this does not change SpeedTree parity status. See the
+[vegetation validation log](validation/VEGETATION-RENDERING.md) for regression and
+sanitizer coverage.

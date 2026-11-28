@@ -176,3 +176,30 @@ libraries are not fully sanitized). Vulkan smoke passed in 19.14 seconds and the
 capture was visually inspected. The final image retains natural canopy openings; original
 SpeedTree geometry fidelity remains unsupported. No sustained 60 fps measurement
 was made, and changed card orientation can change overdraw despite equal triangles.
+
+## Fuller decoded-preview crowns
+
+The opt-in decoded SPT preview now budgets up to 512 leaf clusters per tree
+(previously 384), with a higher bounded path-coverage request derived from the
+same decoded leaf frequency. Leaf-map dimensions, branch attachment windows,
+branch topology, source offsets and the zero-frequency leafless case remain
+intact. The scene converter raises the minimum spray scale from 0.90 to 1.0,
+retaining its seeded size variation so neighboring sprays overlap more naturally.
+The near mesh has at most 3,072 leaf triangles; medium/far billboards are unchanged.
+This is visual reconstruction policy, not verified original SpeedTree semantics.
+Cell build version 124 invalidates previously cooked sparse crowns.
+
+Verification: the preview and Bethesda importer CTests passed (2/2). The preview
+suite exercises 32 seeds, finite bounds/indices, deterministic leaf placement and
+source offsets, malformed input and zero leaf frequency. A separately compiled
+ASan/UBSan executable instrumenting both generator sources and the SPT wire/spline
+readers passed with leak detection enabled. This is CPU generator coverage, not a
+fully sanitized renderer.
+
+The optimized runtime built successfully and the priory god-ray capture was
+visually inspected. At unchanged 0.70 render scale, frames 180–359 measured
+20.5326 ms median frame interval (~49 FPS), 24.0374 ms p95; median GPU time
+20.0973 ms, 22.9939 ms p95. The previous sparse-crown capture measured ~56 FPS.
+These separate stationary captures indicate a material foliage cost, not a
+controlled isolated pass benchmark. The fuller crowns remain below the 60 FPS
+target; no quality reduction elsewhere was used to conceal that cost.

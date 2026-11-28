@@ -403,7 +403,7 @@ bool buildOblivionSptModel(
                     (side[k]*std::cos(fan)+cross[k]*std::sin(fan))*0.65f);
                 // Separate overlapping leaf sprays instead of a three-plane star.
                 // Small deterministic variation keeps authored map proportions.
-                const float size=0.90f+0.18f*rng.unit();
+                const float size=1.0f+0.18f*rng.unit();
                 width*=size;cardHeightScaled*=size;
                 angle=std::atan2(axis[1],axis[0])+fan;
                 tilt=(plane==2?1.15f:0.35f)+(rng.unit()-0.5f)*0.7f;
