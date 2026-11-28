@@ -204,6 +204,10 @@ if(SLANGC_EXECUTABLE)
         add_custom_command(OUTPUT "${ODAI_RESOURCE_DIR}/shaders/${temporalShader}.comp.slang.spv" APPEND
             DEPENDS "${CMAKE_SOURCE_DIR}/src/render/taa_depth_policy.h")
     endforeach()
+    foreach(foliageShader imported_static.frag imported_static_rt.frag)
+        add_custom_command(OUTPUT "${ODAI_RESOURCE_DIR}/shaders/${foliageShader}.slang.spv" APPEND
+            DEPENDS "${CMAKE_SOURCE_DIR}/src/render/foliage_lighting_policy.h")
+    endforeach()
     foreach(waterShader imported_water.frag imported_water_rt.frag)
         add_custom_command(OUTPUT "${ODAI_RESOURCE_DIR}/shaders/${waterShader}.slang.spv" APPEND
             DEPENDS "${CMAKE_SOURCE_DIR}/src/render/water_depth_policy.h"

@@ -1,3 +1,4 @@
+#include "../foliage_lighting_policy.h"
 import camera_uniform;
 import chunk_push_constants;
 import pbr;
@@ -1633,14 +1634,10 @@ float4 main(FragmentInput input, bool isFrontFace : SV_IsFrontFace) : SV_Target0
     const float ndotl = treeLodLighting ? 0.5 : max(dot(normal, -sunDirection), 0.0);
     const bool interiorMode = chunkPc.cascadeData.y > 0.5;
     const float diffuseWrap = interiorMode ? 0.35 : camera.importedExteriorConfig.x;
-    // Two-sided Skyrim foliage uses a restrained view-independent transmission
-    // lobe. This keeps backlit needles colored by the authored albedo while the
-    // ordinary shadow term still anchors the trunk and branch cards.
-    const float foliageTransmission = foliageLighting
-        ? pow(saturate(dot(-normal, -sunDirection)), 1.5) * 0.32
-        : 0.0;
+    // Thin-card front scattering and restrained back transmission. Ambient/GI
+    // supplies indirect fill; a large constant sun floor made the crown glow.
     const float wrappedNdotL = foliageLighting
-        ? saturate((ndotl * 0.45) + 0.42 + foliageTransmission)
+        ? foliageDirectLobe(dot(normal, -sunDirection))
         : saturate((ndotl * (1.0 - diffuseWrap)) + diffuseWrap);
     const float viewDepth = max(-mul(camera.view, float4(input.inWorldPosition, 1.0)).z, 0.0);
     const bool authoredInterior = interiorMode && camera.interiorAmbient.w > 0.5;
@@ -1649,7 +1646,7 @@ float4 main(FragmentInput input, bool isFrontFace : SV_IsFrontFace) : SV_Target0
     // The shadow diagnostic must not report skipped back-facing queries as white.
     const bool skinScattering = (input.inFlags & ((1u << 14u) | 4u)) == (1u << 14u) &&
         asfloat(input.terrainSurface.z) > 0.0;
-    if (!authoredInterior && (ndotl > 0.0001 || skinScattering || debugView == kDebugViewShadow))
+    if (!authoredInterior && importedSunNeedsShadow(ndotl, foliageLighting, skinScattering, debugView == kDebugViewShadow))
     {
 #ifdef ODAI_RT_SHADOWS
         shadowVisibility = sampleRayTracedDirectionalShadow(input.inWorldPosition, geometricNormal, max(dot(geometricNormal, -sunDirection), 0.0));
@@ -1771,7 +1768,7 @@ float4 main(FragmentInput input, bool isFrontFace : SV_IsFrontFace) : SV_Target0
     // The wrap is a constant fill standing in for indirect bounce. Occlude
     // that fill separately from the cosine core so AO grounds contact regions
     // without darkening surfaces that receive direct sunlight.
-    const float directCore = ndotl * (foliageLighting ? 0.45 : (1.0 - diffuseWrap));
+    const float directCore = foliageLighting ? wrappedNdotL : ndotl * (1.0 - diffuseWrap);
     const float directFill = max(wrappedNdotL - directCore, 0.0);
     const float occludedWrap = directCore + (directFill * ambientOcclusion);
     float3 direct = authoredInterior

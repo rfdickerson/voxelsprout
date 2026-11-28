@@ -91,3 +91,31 @@ and 384 leaf triangles; each distant billboard has 4 triangles. Selecting that
 near mesh correctly does not establish faithful reconstruction: branch topology,
 crown shape and leaf distribution remain approximations. No stable-frame-rate
 claim or complete SpeedTree support is made.
+
+## Follow-up: overly bright leaf lighting
+
+The near foliage shader previously supplied a 0.42 constant sunlight fill plus
+front/back terms, while skipping directional shadow lookup when N.L was zero.
+Back-facing leaves could therefore receive strong unshadowed sun even inside the
+crown. This became apparent once the real near-LOD path was selected.
+
+All thin-foliage direct illumination now requests shadow visibility, including
+back transmission and grazing light. A shared CPU/Slang policy replaces the large
+floor with bounded front scattering (0.65), weaker back transmission (0.25) and
+a small grazing term (0.08). Ambient/GI continues to supply indirect illumination;
+AO applies to that ambient contribution instead of attenuating leaf transmission
+as though it were ambient fill. This is a modern shading approximation, not a
+claim about decoded SpeedTree material behavior. The shared foliage path also
+serves marked Skyrim foliage and grass; those scenes need broader visual review.
+
+The shader variants and optimized runtime built. CPU policy regression and focused
+ASan/UBSan with leak detection passed. Same-camera capture
+`/tmp/aether-leaf-lighting-fixed.png` was rendered and visually inspected against
+`/tmp/aether-tree-lod-fixed.png`: reduced yellow glow and darker crown interiors
+with warm sunlit tips. Cinematic grading/exposure configuration, water, geometry
+and LOD thresholds were unchanged. The capture still contains the discovery HUD.
+No new textures or source assets were committed. FPS was not benchmarked; this
+fix adds shadow queries for previously skipped back-facing foliage pixels.
+Vulkan smoke passed in 21.73 seconds with no VUID/Validation Error log markers.
+This checks the existing rendering suite; the new shadow-decision regression
+executes the same shared policy used by Slang on the CPU.
