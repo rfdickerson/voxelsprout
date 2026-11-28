@@ -362,3 +362,115 @@ TEST_CASE("SPT surface fields retain unaligned values and explicit unsupported s
         path.back()=std::byte{0};CHECK(inspect_spt(path,Profile::oblivion));
     }
 }
+
+namespace {
+Bytes structured_tree(unsigned levels=2, unsigned maps=2) {
+    auto b=spt();
+    const auto marker=[&](unsigned tag){u32(b,tag);};
+    const auto integer=[&](unsigned tag,unsigned value){u32(b,tag);u32(b,value);};
+    const auto scalar=[&](unsigned tag){u32(b,tag);real(b,0.5f);};
+    const auto byte=[&](unsigned tag){u32(b,tag);b.push_back(std::byte{0});};
+    const auto string=[&](unsigned tag){u32(b,tag);u32(b,1);text(b,"x");};
+    const auto vector=[&](unsigned tag){u32(b,tag);for(int i=0;i<3;++i)real(b,float(i));};
+    marker(1002);string(2000);scalar(2001);byte(2002);scalar(2003);
+    integer(2005,17);scalar(2006);scalar(2007);integer(1014,levels);
+    for(unsigned i=0;i<levels;++i) {
+        marker(1016);
+        for(unsigned tag=6000;tag<=6007;++tag)string(tag);
+        integer(6008,4);integer(6009,8);
+        for(unsigned tag=6010;tag<=6014;++tag)scalar(tag);
+        byte(6015);byte(6016);string(6017);marker(1017);
+    }
+    marker(1015);marker(1003);marker(1004);
+    scalar(3000);integer(3001,0);scalar(3002);byte(3003);scalar(3004);
+    byte(3009);scalar(3010);scalar(3005);byte(3006);scalar(3007);integer(3008,0);
+    marker(1009);integer(1006,maps);
+    for(unsigned i=0;i<maps;++i) {
+        marker(1007);byte(4000);vector(4001);scalar(4002);string(4003);
+        vector(4004);vector(4005);vector(4006);scalar(4007);marker(1008);
+    }
+    marker(1010);marker(1005);marker(1011);
+    for(unsigned tag=5000;tag<=5004;++tag)vector(tag);
+    scalar(5005);byte(5006);marker(1012);marker(1001);
+    return b;
+}
+}
+
+TEST_CASE("SPT initial structure returns exact level and leaf map ranges", "[vegetation]") {
+    for(auto count:{0u,1u,3u}) {
+        auto bytes=structured_tree(count,count+1);
+        const auto end=bytes.size();u32(bytes,8000);u32(bytes,8001);
+        const auto wire=inspect_spt(bytes,Profile::oblivion);REQUIRE(wire);
+        const auto tree=inspect_spt_tree_prefix(*wire);REQUIRE(tree);
+        CHECK(tree->levels.size()==count);CHECK(tree->leaf_maps.size()==count+1);
+        CHECK(tree->validated_bytes==end);
+        for(const auto& blocks:{tree->levels,tree->leaf_maps}) {
+            for(const auto& block:blocks) {
+                const auto& first=wire->fields[block.first_field];
+                const auto& last=wire->fields[block.first_field+block.field_count-1];
+                CHECK(block.offset==first.offset);CHECK(block.size==last.offset+last.size-first.offset);
+                CHECK((block.field_count==20 || block.field_count==10));
+                auto slice=std::span{bytes}.subspan(block.offset,block.size);
+                CHECK(slice.size()==block.size);
+            }
+        }
+        std::ostringstream json;aether::app::spt_json(json,wire);
+        CHECK(json.str().find(R"("scope":"initial-tree-prefix")")!=std::string::npos);
+        CHECK(json.str().find(R"("status":"validated")")!=std::string::npos);
+        CHECK(json.str().find(R"("generation_supported":false)")!=std::string::npos);
+    }
+}
+
+TEST_CASE("SPT structure rejects missing reordered and duplicate fields", "[vegetation]") {
+    auto bytes=structured_tree();
+    const auto original=inspect_spt(bytes,Profile::oblivion);REQUIRE(original);
+    for(const auto& f:original->fields) {
+        // Every field is required by this supported layout.
+        auto removed=bytes;
+        removed.erase(removed.begin()+static_cast<std::ptrdiff_t>(f.offset),
+                      removed.begin()+static_cast<std::ptrdiff_t>(f.offset+f.size));
+        const auto wire=inspect_spt(removed,Profile::oblivion);REQUIRE(wire);
+        CHECK_FALSE(inspect_spt_tree_prefix(*wire));
+        auto duplicate=bytes;
+        duplicate.insert(duplicate.begin()+static_cast<std::ptrdiff_t>(f.offset),
+                         bytes.begin()+static_cast<std::ptrdiff_t>(f.offset),
+                         bytes.begin()+static_cast<std::ptrdiff_t>(f.offset+f.size));
+        const auto twice=inspect_spt(duplicate,Profile::oblivion);REQUIRE(twice);
+        // A second 1001 is outside the validated prefix, deliberately not checked.
+        if(f.tag!=1001) CHECK_FALSE(inspect_spt_tree_prefix(*twice));
+        const auto short_wire=inspect_spt(std::span{bytes}.first(f.offset),Profile::oblivion);
+        REQUIRE(short_wire);CHECK_FALSE(inspect_spt_tree_prefix(*short_wire));
+    }
+    for(auto tag:{1014u,1006u}) {
+        for(const auto& f:original->fields) if(f.tag==tag) {
+            for(auto count:{0u,1u,3u,0x7fffffffu,0xffffffffu}) {
+                auto bad=bytes;patch32(bad,f.offset+4,count);
+                const auto wire=inspect_spt(bad,Profile::oblivion);REQUIRE(wire);
+                const auto tree=inspect_spt_tree_prefix(*wire);REQUIRE_FALSE(tree);
+                CHECK(tree.error().code==InspectionErrorCode::invalid_format);
+                CHECK(tree.error().offset==f.offset);
+            }
+        }
+    }
+    auto bad=bytes;
+    // Exchange equal-size float fields within the initial settings.
+    const auto& a=original->fields[2];const auto& b=original->fields[4];
+    patch32(bad,a.offset,b.tag);patch32(bad,b.offset,a.tag);
+    const auto wire=inspect_spt(bad,Profile::oblivion);REQUIRE(wire);
+    CHECK_FALSE(inspect_spt_tree_prefix(*wire));
+}
+
+TEST_CASE("SPT structure distinguishes unsupported tails and guards caller ranges", "[vegetation]") {
+    auto bytes=structured_tree();const auto end=bytes.size();u32(bytes,99999);
+    auto wire=inspect_spt(bytes,Profile::oblivion);REQUIRE(wire);
+    auto tree=inspect_spt_tree_prefix(*wire);REQUIRE(tree);CHECK(tree->validated_bytes==end);
+    patch32(bytes,20,99999);wire=inspect_spt(bytes,Profile::oblivion);REQUIRE(wire);
+    tree=inspect_spt_tree_prefix(*wire);REQUIRE_FALSE(tree);
+    CHECK(tree.error().code==InspectionErrorCode::unsupported_feature);CHECK(tree.error().offset==20);
+    wire=inspect_spt(structured_tree(),Profile::oblivion);REQUIRE(wire);
+    wire->fields[0].size=std::numeric_limits<std::size_t>::max();
+    CHECK_FALSE(inspect_spt_tree_prefix(*wire));
+    wire=inspect_spt(structured_tree(),Profile::oblivion);REQUIRE(wire);
+    for(auto& f:wire->fields) if(f.tag==1014) f.value=std::monostate{};
+    CHECK_FALSE(inspect_spt_tree_prefix(*wire));
+}

@@ -1,6 +1,7 @@
 #include <aether/formats/spt.hpp>
 #include <aether/core/binary_reader.hpp>
 #include <cmath>
+#include <initializer_list>
 
 namespace aether::formats {
 InspectionResult<SptInspection> inspect_spt(std::span<const std::byte> bytes,
@@ -181,4 +182,94 @@ InspectionResult<SptInspection> inspect_spt(std::span<const std::byte> bytes,
     }
     return result;
 }
+InspectionResult<SptTreePrefix> inspect_spt_tree_prefix(const SptInspection& wire) {
+    using C = InspectionErrorCode;
+    const auto fail = [](C code, std::size_t offset, std::string_view context) {
+        return std::unexpected(InspectionError{code, offset, context});
+    };
+    // Verify arithmetic before returning ranges, even for caller-built objects.
+    std::size_t end = 20;
+    for (const auto& field : wire.fields) {
+        if (field.offset != end || end > wire.consumed_bytes ||
+            field.size < 4 || field.size > wire.consumed_bytes - end)
+            return fail(C::invalid_format, end, "SPT noncontiguous field range");
+        end += field.size;
+    }
+    if (end != wire.consumed_bytes)
+        return fail(C::invalid_format, end, "SPT consumed range mismatch");
+    std::size_t cursor = 0;
+    const auto at = [&]() {
+        return cursor < wire.fields.size() ? wire.fields[cursor].offset : wire.consumed_bytes;
+    };
+    const auto expect = [&](std::uint32_t tag) -> InspectionResult<bool> {
+        if (cursor == wire.fields.size())
+            return fail(wire.unsupported ? C::unsupported_feature : C::truncated,
+                        at(), "SPT incomplete initial tree structure");
+        if (wire.fields[cursor].tag != tag)
+            return fail(C::unsupported_feature, at(), "SPT unsupported initial tree layout");
+        ++cursor;
+        return true;
+    };
+    const auto sequence = [&](std::initializer_list<std::uint32_t> tags) -> InspectionResult<bool> {
+        for (const auto tag : tags) {
+            auto checked = expect(tag);
+            if (!checked) return std::unexpected(checked.error());
+        }
+        return true;
+    };
+    const auto count = [&](std::uint32_t tag) -> InspectionResult<std::size_t> {
+        auto checked = expect(tag);
+        if (!checked) return std::unexpected(checked.error());
+        const auto& field = wire.fields[cursor - 1];
+        const auto* value = std::get_if<std::int32_t>(&field.value);
+        if (!value || field.kind != SptValueKind::signed_integer || *value < 0)
+            return fail(C::invalid_format, field.offset, "SPT invalid structure count");
+        return static_cast<std::size_t>(*value);
+    };
+    const auto range = [&](std::size_t begin) {
+        const auto offset = wire.fields[begin].offset;
+        const auto& last = wire.fields[cursor - 1];
+        return SptBlockRange{begin, cursor - begin, offset, last.offset + last.size - offset};
+    };
+    SptTreePrefix result;
+    auto checked = sequence({1002,2000,2001,2002,2003,2005,2006,2007});
+    if (!checked) return std::unexpected(checked.error());
+    auto levels = count(1014);
+    if (!levels) return std::unexpected(levels.error());
+    const auto level_count_offset = wire.fields[cursor - 1].offset;
+    // Iterate actual bounded fields, never declared counts.
+    while (cursor < wire.fields.size() && wire.fields[cursor].tag == 1016) {
+        const auto begin = cursor;
+        checked = sequence({1016,6000,6001,6002,6003,6004,6005,6006,6007,
+                            6008,6009,6010,6011,6012,6013,6014,6015,6016,6017,1017});
+        if (!checked) return std::unexpected(checked.error());
+        result.levels.push_back(range(begin));
+    }
+    checked = expect(1015);
+    if (!checked) return std::unexpected(checked.error());
+    if (result.levels.size() != *levels)
+        return fail(C::invalid_format, level_count_offset, "SPT level count mismatch");
+    checked = sequence({1003,1004,3000,3001,3002,3003,3004,3009,3010,
+                        3005,3006,3007,3008,1009});
+    if (!checked) return std::unexpected(checked.error());
+    auto maps = count(1006);
+    if (!maps) return std::unexpected(maps.error());
+    const auto map_count_offset = wire.fields[cursor - 1].offset;
+    while (cursor < wire.fields.size() && wire.fields[cursor].tag == 1007) {
+        const auto begin = cursor;
+        checked = sequence({1007,4000,4001,4002,4003,4004,4005,4006,4007,1008});
+        if (!checked) return std::unexpected(checked.error());
+        result.leaf_maps.push_back(range(begin));
+    }
+    checked = expect(1010);
+    if (!checked) return std::unexpected(checked.error());
+    if (result.leaf_maps.size() != *maps)
+        return fail(C::invalid_format, map_count_offset, "SPT leaf map count mismatch");
+    checked = sequence({1005,1011,5000,5001,5002,5003,5004,5005,5006,1012,1001});
+    if (!checked) return std::unexpected(checked.error());
+    const auto& last = wire.fields[cursor - 1];
+    result.validated_bytes = last.offset + last.size;
+    return result;
+}
+
 }

@@ -165,6 +165,12 @@ still unsupported. Better live approximate crowns do not satisfy parity gates.
 The current wire reader reaches EOF in all 113 local trees with zero malformed
 fields or unknown tails. Surface/flare/composite values retain exact spans and
 provenance; splines and the ambiguous four-byte shadow word remain explicitly
-uninterpreted. EOF is not semantic validity or generation support. Hierarchy,
+uninterpreted. EOF is not semantic validity or generation support. Later-section hierarchy,
 runtime collision, wind, frond generation and full SpeedTree parity remain
 unsupported; the live approximation is unchanged. See [SPT evidence](formats/spt.md).
+
+
+Initial tree structure now has a separate bounded validator through the first
+1001 marker. All 113 local assets pass, with ordered level/leaf-map blocks,
+matching counts and source ranges. JSON exposes this limited scope separately
+from wire coverage. Spline semantics and faithful generation remain unsupported.

@@ -36,4 +36,22 @@ struct SptLimits {
 // Independent of I/O, archives, renderer and procedural geometry generation.
 [[nodiscard]] InspectionResult<SptInspection> inspect_spt(
     std::span<const std::byte> bytes, Profile profile, SptLimits limits = {});
+// Indices refer to the original inspection's fields; no payload copies or roles
+// (trunk/branch/leaf) are inferred. Byte ranges include opening/closing markers.
+struct SptBlockRange {
+    std::size_t first_field;
+    std::size_t field_count;
+    std::size_t offset;
+    std::size_t size;
+};
+struct SptTreePrefix {
+    std::vector<SptBlockRange> levels;
+    std::vector<SptBlockRange> leaf_maps;
+    std::size_t validated_bytes = 0; // Through initial 1001 only, not later sections.
+};
+// Validates the documented initial tree layout of an inspect_spt result.
+// Different layouts are explicitly unsupported; spline/generator semantics are
+// not validated. Ranges remain meaningful only with that unchanged inspection.
+[[nodiscard]] InspectionResult<SptTreePrefix> inspect_spt_tree_prefix(const SptInspection&);
+
 }

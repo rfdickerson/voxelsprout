@@ -162,3 +162,9 @@ The assets conversion and neutral scene boundaries remain separate targets.
 The bounded [SPT prefix](formats/spt.md) and Oblivion TREE/REFR wire metadata
 extend formats/content without adding geometry generation or graphics. See
 [vegetation scope and remaining questions](VEGETATION.md).
+
+
+The formats-only initial SPT structure pass consumes wire inspection values and
+returns ranges into their unchanged field array. It validates a documented
+prefix without introducing game-level procedural roles, renderer dependencies or
+a runtime bridge. The CLI reports its status separately from wire coverage.

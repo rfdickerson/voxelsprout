@@ -51,6 +51,39 @@ with tempfile.TemporaryDirectory() as root:
             'value':{'encoding':'hex','semantics_supported':False,'data':'0000c07f'}}
         assert result['fields'][3]['value']==[0,0,1,0,1,1,0,1]
 
+        # Complete synthetic initial tree with one level and one leaf map.
+        tags=[1002,2000,2001,2002,2003,2005,2006,2007,1014,1016]
+        tags+=list(range(6000,6018))+[1017,1015,1003,1004]
+        tags += [3000,3001,3002,3003,3004,3009,3010,3005,3006,3007,3008,1009,1006,1007]
+        tags+=list(range(4000,4008))+[1008,1010,1005,1011]+list(range(5000,5007))+[1012,1001]
+        contents=bytearray(fixture()[:20]);offsets={}
+        markers={1002,1016,1017,1015,1003,1004,1009,1007,1008,1010,1005,1011,1012,1001}
+        byte_tags={2002,6015,6016,3003,3009,3006,4000,5006}
+        vectors={4001,4004,4005,4006,5000,5001,5002,5003,5004}
+        for tag in tags:
+            offsets[tag]=len(contents);contents+=struct.pack('<I',tag)
+            if tag in markers: continue
+            if tag in byte_tags: contents+=bytes([0])
+            elif tag in vectors: contents+=struct.pack('<3f',0,0,0)
+            elif tag in {1014,1006}: contents+=struct.pack('<I',1)
+            else: contents+=struct.pack('<I',0) # Empty strings/blobs or zero scalar.
+        asset.write_bytes(contents)
+        result=json.loads(run(['inspect','spt','--profile','oblivion',asset],0).stdout)
+        tree=result['tree_structure']
+        assert tree['status']=='validated' and tree['validated_bytes']==len(contents)
+        assert not tree['generation_supported']
+        assert tree['levels']==[{'first_field':tags.index(1016),'field_count':20,
+            'offset':offsets[1016],'size':offsets[1017]+4-offsets[1016]}]
+        assert tree['leaf_maps']==[{'first_field':tags.index(1007),'field_count':10,
+            'offset':offsets[1007],'size':offsets[1008]+4-offsets[1007]}]
+        struct.pack_into('<I',contents,offsets[1014]+4,2)
+        asset.write_bytes(contents)
+        result=json.loads(run(['inspect','spt','--profile','oblivion',asset],0).stdout)
+        assert result['status']=='known-prefix-at-eof' # Wire inspection still succeeds.
+        assert result['tree_structure']['status']=='unvalidated'
+        assert result['tree_structure']['offset']==offsets[1014]
+        assert result['tree_structure']['context']=='SPT level count mismatch'
+
     else:
         data=root/'Data';mod=root/'Mod'
         for directory,seed in [(data,17),(mod,88)]:

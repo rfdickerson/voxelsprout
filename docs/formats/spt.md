@@ -1,7 +1,8 @@
 # Legacy Oblivion SPT inspection
 
 Status: wire coverage reaches EOF for all 113 local Oblivion assets, November 28, 2026.
-Opaque spline/shadow payload semantics and hierarchy remain unvalidated. This is not a
+Opaque spline/shadow semantics remain unvalidated. Initial tree structure is
+validated separately; later-section hierarchy remains unvalidated. This is not a
 complete SPT parser or procedural tree generator. See [vegetation](../VEGETATION.md).
 
 ## Evidence and supported subset
@@ -205,3 +206,39 @@ JSON continues to report generation_supported:false and opaque payloads retain
 semantics_supported:false. Modded/newer streams can still stop on unknown tags.
 The next work is hierarchy and spline interpretation with reference evidence,
 then deterministic generation and original-game comparisons.
+
+
+## Initial tree structure validation
+
+inspect_spt_tree_prefix is a separate pass over an unchanged inspect_spt result.
+It recognizes the documented initial layout through the first 1001 marker,
+including ordered settings, level blocks, leaf rules/maps and the 5000 block.
+The evidence is the historical FORMAT hierarchy notes plus contiguous agreement
+in all 113 local assets. No external implementation was copied.
+
+Declared signed level/map counts must be nonnegative and match actual blocks.
+The validator walks existing fields, never loops or allocates by an input count.
+It returns first-field/count and byte offset/size for each level and leaf map;
+those ranges include both markers and refer to the original inspection, retaining
+provider/fingerprint provenance at the caller. No trunk/branch/leaf roles or
+parent-child generator relationships are inferred from level indices.
+
+A different ordering or unexpected tag yields unsupported_feature, absent fields
+at EOF yield truncated, and count disagreements yield invalid_format at the
+count tag. Unknown tails before completion prevent validation. Tails after the
+initial closing marker are outside this pass. Zero counts are structurally
+accepted, not certified as meaningful trees. Caller-supplied field ranges are
+checked for contiguous, bounded arithmetic; the input contract otherwise expects
+wire-parser output, not a second independent payload validator.
+
+JSON adds tree_structure with scope initial-tree-prefix. A successful report
+contains validated_bytes, levels and leaf_maps; an unsuccessful report contains
+status unvalidated and an error/offset/context. The wire inspection status and
+CLI exit code retain their existing meanings. Both scopes continue to report
+generation_supported:false. A structurally rejected but wire-readable file can
+therefore still exit 0; inspect tree_structure when assessing this gate.
+
+Local results: 113 accepted initial sections, 436 levels, 407 leaf maps,
+594932 bytes through the initial closing markers. Wire fields and all provider
+objects are unchanged. Later-section hierarchy, spline interpretation, per-level
+roles, seed/RNG and geometry generation remain unsupported.

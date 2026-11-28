@@ -155,3 +155,27 @@ cover every new field's truncated prefixes, nonfinite floats/components, string
 encoding/budgets, fixed-array budgets, unaligned fields, unknown tails and JSON
 EOF with generation_supported:false. Splines remain opaque. No renderer,
 generator or frame-time change is claimed.
+
+
+## Initial-tree structure increment
+
+Executed 2026-11-28:
+- Debug/Release builds and CTests: 16/16 passed (0.31/0.33 s).
+- ASan/UBSan build and CTests: 16/16 passed (2.72 s), leak detection enabled
+  outside the sandbox, no sanitizer diagnostics.
+- Vegetation: 5933 assertions in 15 cases passed.
+- Legacy inspector rebuilt; synthetic VFS/BSA corpus test passed (1/1).
+- Installed corpus: 113 initial structures validated, 436 level blocks,
+  407 leaf-map blocks, 594932 bytes within the validated initial sections.
+- All previous decoded fields and provider/fingerprint objects compare equal.
+  Wire coverage still reaches EOF in all 113 assets (750741 bytes).
+- Local report: /tmp/aether-spt-hierarchy-corpus.json; inspection 71.795 ms,
+  single run including setup, not a frame-time benchmark.
+
+Synthetic tests exercise missing/duplicate fields, reordered settings, count
+mismatches (including negative and huge declarations), every field-boundary
+truncation, unsupported tails on both sides of the scope boundary, empty groups,
+source ranges, malformed caller ranges and JSON scope/errors. The first build
+caught a test-string quoting error, which was corrected before the successful
+builds/tests above. Later-section structure and all generator semantics remain
+unsupported. No GPU or visual parity claim is introduced.

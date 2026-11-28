@@ -14,7 +14,7 @@ SpeedTree SDK reading `.stsdk` is not evidence that it reproduces this generator
 
 | Gate | Required evidence | Current state |
 | --- | --- | --- |
-| Wire data | Bounded complete decoding, exact field spans, unsupported sections explicit | All 113 local streams reach EOF; opaque payload semantics and hierarchy remain unresolved |
+| Wire data | Bounded complete decoding, exact field spans, unsupported sections explicit | All 113 local streams reach EOF; initial tree section validated separately; opaque semantics and later hierarchy unresolved |
 | Tree interpretation | Full SNAM array, CNAM roles, seed selection and effective override provenance | Headless arrays retained; live single-seed selection unverified |
 | Branches | Original seed/RNG sequence, recursive topology, spline evaluation, radii, normals and bark UVs | Unsupported; live cylinder is not authored branching |
 | Leaves/fronds | Authored sizes, origins, atlas quads, orientations, placement and frond topology | Leaf/material/LOD wire values retained; generator semantics unverified |
@@ -66,5 +66,11 @@ See [wire evidence](formats/spt.md) and [executed checks](validation/VEGETATION-
 
 The local corpus now reaches EOF, including surface/flare/composite fields and
 an explicitly opaque shadow word; no runtime behavior changed. Next evidence:
-verify hierarchy and spline grammar; obtain original computed-mesh
+verify later-section hierarchy and spline grammar; obtain original computed-mesh
 references before implementing recursive generation or changing leaf atlas policy.
+
+
+Initial-tree validation now checks ordered fields and level/leaf-map counts,
+returning exact source ranges for all 113 local trees. This is a bounded
+structural gate through the first 1001 marker; no procedural topology, spline
+evaluation or renderer integration is implied.

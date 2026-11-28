@@ -57,6 +57,31 @@ inline void spt_json(std::ostream& out, const formats::InspectionResult<formats:
             out << '}';
         }
         out << ']';
+        const auto tree = formats::inspect_spt_tree_prefix(*result);
+        out << ",\"tree_structure\":{\"scope\":\"initial-tree-prefix\",\"generation_supported\":false";
+        if (!tree) {
+            out << ",\"status\":\"unvalidated\",\"error\":";
+            json_string(out, formats::error_name(tree.error().code));
+            out << ",\"offset\":" << tree.error().offset << ",\"context\":";
+            json_string(out, tree.error().context);
+        } else {
+            out << ",\"status\":\"validated\",\"validated_bytes\":" << tree->validated_bytes;
+            const auto ranges = [&](std::string_view name, const auto& blocks) {
+                out << ','; json_string(out, name); out << ":[";
+                bool first_block = true;
+                for (const auto& block : blocks) {
+                    if (!first_block) out << ',';
+                    first_block = false;
+                    out << "{\"first_field\":" << block.first_field
+                        << ",\"field_count\":" << block.field_count
+                        << ",\"offset\":" << block.offset << ",\"size\":" << block.size << '}';
+                }
+                out << ']';
+            };
+            ranges("levels", tree->levels);
+            ranges("leaf_maps", tree->leaf_maps);
+        }
+        out << '}';
         if (result->unsupported) out << ",\"unsupported\":{\"tag\":" << result->unsupported->tag
             << ",\"offset\":" << result->unsupported->offset << ",\"remaining_bytes\":"
             << result->unsupported->remaining_bytes << '}';
