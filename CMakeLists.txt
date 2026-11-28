@@ -721,6 +721,9 @@ if(BUILD_TESTING)
             ${CMAKE_SOURCE_DIR}/tests/bench_heap_tests.py $<TARGET_FILE:odai_bench_heap>)
     endif()
 
+    odai_plain_test(odai_animation_root_motion_tests tests/animation_root_motion_tests.cc)
+    target_link_libraries(odai_animation_root_motion_tests PRIVATE odai_bethesda_import)
+
     odai_plain_test(odai_actor_movement_tests tests/bethesda_actor_movement_tests.cc)
     target_sources(odai_actor_movement_tests PRIVATE
         src/games/bethesda/bethesda_actors.cc

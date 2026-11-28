@@ -278,26 +278,15 @@ bool buildFalloutAnimationClip(
         ++outStats.boundTracks;
     }
 
-    // THE ACCUMULATION ROOT'S TRANSLATION IS ROOT MOTION, NOT POSE.
-    //
-    // Gamebryo names one node in a NiControllerSequence as its accumulation
-    // root -- "Bip01 NonAccum" on every Bethesda human rig -- and the engine
-    // consumes that node's translation to MOVE THE CHARACTER, never to pose it.
-    // Applied to the pose it is counted twice, because the skeleton's own
-    // "Bip01" parent already carries the character's pelvis height.
-    //
-    // Measured, and it was not subtle: every human in Goodsprings stood 66.5
-    // units -- most of a metre -- above the ground, because NonAccum binds at
-    // (0,0,0) and every idle sets it to (0.2, 66.331, 0.27). Bind pose put them
-    // on the ground correctly, which is what made it look like an animation
-    // problem rather than a placement one. Creatures were unaffected throughout:
-    // a bighorner's accumulation root is (0, 0.000001, 0), which is why this
-    // survived so long -- Victor, the one actor anybody had studied, is a robot.
-    //
-    // Made RELATIVE to the first key rather than deleted, so the vertical bob a
-    // clip authors around that offset survives; the horizontal channel is
-    // flattened outright, because the wander code is what moves an actor here
-    // and leaving it in would slide the body out from under its own placement.
+    // This legacy preview consumes horizontal NonAccum displacement outside
+    // the pose and keeps vertical motion relative to the first key. Preserve
+    // the combined parent/child rest height while removing that initial offset.
+    // Fallout clips can leave Bip01 at its bind height and repeat that height
+    // on NonAccum. Oblivion's human idle instead keys Bip01 to zero and puts
+    // the pelvis height on NonAccum. Zeroing the latter in both layouts sinks
+    // the Oblivion body by its parent's full rest height (67.414 for Eronor).
+    // Keep the animated parent's displacement/bob intact and compensate only
+    // its first-key difference from bind in the child's reference translation.
     for (std::size_t i = 0; i < skeleton.bones.size(); ++i) {
         const std::string& name = skeleton.bones[i].name;
         constexpr const char* kAccumSuffix = "nonaccum";
@@ -317,10 +306,21 @@ bool buildFalloutAnimationClip(
                 continue;
             }
             const odai::math::Vector3 origin = track.translationKeys.front().value;
+            odai::math::Vector3 reference = skeleton.bones[i].localTranslation;
+            const int parent = skeleton.bones[i].parentIndex;
+            if (parent >= 0 && static_cast<std::size_t>(parent) < skeleton.bones.size()) {
+                for (const auto& parentTrack : outClip.tracks) {
+                    if (parentTrack.boneIndex == parent && !parentTrack.translationKeys.empty()) {
+                        reference.y += skeleton.bones[static_cast<std::size_t>(parent)].localTranslation.y -
+                            parentTrack.translationKeys.front().value.y;
+                        break;
+                    }
+                }
+            }
             for (anim::Vector3Key& key : track.translationKeys) {
-                key.value.x = 0.0f;
-                key.value.y -= origin.y;
-                key.value.z = 0.0f;
+                key.value.x = reference.x;
+                key.value.y = reference.y + (key.value.y - origin.y);
+                key.value.z = reference.z;
             }
         }
     }

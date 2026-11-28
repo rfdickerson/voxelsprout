@@ -169,7 +169,9 @@ struct FalloutAnimationStats {
 // applies (translation (x,y,z) -> (x,z,-y); rotation R -> M R transpose(M)).
 // Converting one and not the other, or converting them differently, yields a
 // character whose bind pose is right and whose every animated frame is rotated
-// into the floor.
+// into the floor. The legacy NonAccum root-motion policy also preserves the
+// combined parent/child reference height when the clip transfers the parent's
+// bind-height offset onto the child; vertical bob remains relative to key zero.
 bool buildFalloutAnimationClip(
     const KfAnimation& source,
     const anim::Skeleton& skeleton,
