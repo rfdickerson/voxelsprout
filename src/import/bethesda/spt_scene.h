@@ -18,8 +18,16 @@ struct SptPreviewBranch {
     std::array<float,3> start, end;
     float radius;
     std::size_t sourceLevelOffset;
+    std::array<std::array<float,3>,5> path{};
+    std::array<float,5> radii{};
+};
+struct SptPreviewLeaf {
+    std::array<float,3> center;
+    float width, height;
+    std::size_t sourceMapOffset;
 };
 struct OblivionSptTree {
+    std::vector<SptPreviewLeaf> previewLeaves;
     std::vector<SptPreviewBranch> previewBranches; // Explicit experimental generator only.
     std::string sourcePath;
     std::string barkTexturePath;

@@ -235,3 +235,29 @@ billboards remain. This is evidence of decoded parameters reaching real mesh
 rendering, not a visual parity or 60 FPS acceptance result. No stable frame-time
 benchmark was performed. The new behavior is opt-in and has an isolated v2 cache.
 Screenshots and proprietary inputs are not committed.
+
+## Curved branches and decoded leaf dimensions (preview v5)
+
+Executed 2026-11-28:
+- Optimized runtime built; odai_spt_preview_tests and odai_bethesda_import_tests
+  passed (2/2, 0.07 s).
+- Final generator/emitter/parser synthetic test executable rebuilt with ASan
+  and UBSan; passed with detect_leaks=1 outside the sandbox.
+- Headless Aether Debug and sanitizer CTests passed (16/16 each, 0.63/2.83 s).
+- Final same-camera monastery capture: /tmp/aether-spt-curved-canopy-final.png,
+  2133x1200, 90 warmup frames, validation=on. No Validation Error/VUID messages
+  in /tmp/aether-spt-curved-canopy-final.log; shutdown reports no live
+  renderer-owned VkImage handles.
+
+Tests now verify four-segment wood budgets (3072 triangles maximum), foliage
+budget (2304 triangles maximum), deterministic curved paths, source offsets,
+finite bounds/indices, profile-driven bow/taper, leaf-size responsiveness,
+zero-frequency leaf suppression and malformed input rejection over 32 seeds.
+The earlier density experiment produced oversized cards crossing the camera;
+v5 uses decoded dimensions with smaller presentation clamps instead.
+
+Visual inspection: branches curve and foliage occupies more of their length,
+but the upper trunk of the near tree remains sparse and the crown silhouette
+is not faithful. Linear control-polygon sampling, header mappings, leaf scaling
+and atlas selection remain experimental. No original spline-evaluation parity
+or stable-60-FPS result is claimed. Screenshots remain local, not committed.

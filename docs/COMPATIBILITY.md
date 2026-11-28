@@ -161,3 +161,9 @@ branches using decoded level header values/windows and places approximate leaf
 clusters at their tips. This does not evaluate original splines or reproduce
 SpeedTree topology/RNG/LOD. Default rendering is unchanged; experiment caches and
 collision behavior are isolated. See [ADR 0010](decisions/0010-experimental-spt-mesh-preview.md).
+
+
+The opt-in v5 mesh preview now uses segmented curved branches, control-polygon
+radius taper, balanced parent branching and denser path-distributed foliage sized
+from decoded leaf maps. Original Bezier/SpeedTree evaluation is still unsupported.
+The v5 cache separates this geometry from earlier experiments and default scenes.

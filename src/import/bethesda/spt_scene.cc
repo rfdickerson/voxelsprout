@@ -318,8 +318,9 @@ bool buildOblivionSptModel(
         height * 0.052f, height * 0.014f, 10, 0.0f, 0.35f, trunkPhase);
     } else {
         for (const auto& branch : tree.previewBranches)
-            appendCylinder(highWood, branch.start, branch.end, branch.radius,
-                branch.radius * 0.35f, 6, 0.f, 0.2f, trunkPhase);
+            for (std::size_t i=0;i<4;++i)
+                appendCylinder(highWood, branch.path[i], branch.path[i+1], branch.radii[i],
+                    branch.radii[i+1], 6, float(i)*0.05f, float(i+1)*0.05f, trunkPhase);
     }
 
     struct CrownLobe {
@@ -337,7 +338,7 @@ bool buildOblivionSptModel(
         lowerSource.find("deodar") != std::string::npos ||
         lowerSource.find("redwood") != std::string::npos ||
         lowerSource.find("cypress") != std::string::npos;
-    const int lobeCount = tree.previewBranches.empty() ? 64 : static_cast<int>(tree.previewBranches.size());
+    const int lobeCount = tree.previewBranches.empty() ? 64 : static_cast<int>(tree.previewLeaves.size());
     for (int lobe = 0; lobe < lobeCount; ++lobe) {
         // Stratify the approximation by height and azimuth: independent random
         // points could leave entire crown sectors empty for particular seeds.
@@ -353,7 +354,7 @@ bool buildOblivionSptModel(
                              0.5f * float((lobe / 8) % 2)) * (2.0f * kPi / 8.0f);
         const auto center = tree.previewBranches.empty()
             ? std::array<float,3>{std::cos(polar) * radial, std::sin(polar) * radial, z}
-            : tree.previewBranches[static_cast<std::size_t>(lobe)].end;
+            : tree.previewLeaves[static_cast<std::size_t>(lobe)].center;
         lobes.push_back({
             center,
             rng.unit() * kPi, rng.unit(), lobe % 3});
@@ -375,10 +376,12 @@ bool buildOblivionSptModel(
         {0.0f, 0.0f, 0.5f, 0.5f},
         {0.5f, 0.0f, 1.0f, 0.5f},
         {0.0f, 0.5f, 1.0f, 1.0f}}};
+    std::size_t leafIndex=0;
     for (const CrownLobe& lobe : lobes) {
         const bool largeCluster = lobe.atlasRegion == 2;
-        const float cardWidth = crownRadius * (largeCluster ? 0.43f : 0.30f);
-        const float cardHeight = height * (largeCluster ? 0.14f : 0.10f);
+        const float cardWidth = tree.previewBranches.empty() ? crownRadius * (largeCluster ? 0.43f : 0.30f) : tree.previewLeaves[leafIndex].width;
+        const float cardHeight = tree.previewBranches.empty() ? height * (largeCluster ? 0.14f : 0.10f) : tree.previewLeaves[leafIndex].height;
+        ++leafIndex;
         const auto& uv = leafAtlasRegions[static_cast<std::size_t>(lobe.atlasRegion)];
         for (int plane = 0; plane < 3; ++plane) {
             appendLeafCard(
