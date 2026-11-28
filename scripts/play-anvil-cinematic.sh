@@ -13,6 +13,8 @@ export ODAI_WATER_TRANSMISSION_DISTANCE=${ODAI_WATER_TRANSMISSION_DISTANCE:-48}
 # Existing depth-aware outdoor lens: broad focus, restrained near blur.
 # Set to 0 to retain the fully sharp cinematic view.
 export ODAI_FNV_WALK_DOF=${ODAI_FNV_WALK_DOF:-1}
+# Gentle outdoor aerial perspective; 0 restores the authored visibility.
+export ODAI_DISTANCE_HAZE_FAR=${ODAI_DISTANCE_HAZE_FAR:-80000}
 export ODAI_FNV_COLOR_LOOK=cinematic
 export ODAI_FNV_LIGHT_WEIGHT=0.8
 export ODAI_FNV_DIFFUSE_WRAP=0.08

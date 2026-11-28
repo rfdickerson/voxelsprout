@@ -161,3 +161,25 @@ Capture comparison used pixels x=1500..1999, y=100..349 at 2133x1200, away from
 foliage and the discovery overlay. No shader or resource layout changed, and
 sanitizers were not rerun for this profile/application-setting change. Sustained
 frame pacing with the effect remains unmeasured.
+
+## Gentle distance haze
+
+The cinematic profile sets `ODAI_DISTANCE_HAZE_FAR=80000` in world units.
+This optional visibility override feeds the existing surface/water aerial
+perspective and height-fog density together. Weather/time-of-day colors remain
+unchanged, and authored interior lighting excludes the override. It adds no
+shader samples, render passes or temporal history. Nearby surfaces retain much
+more contrast than distant scenery through the existing exponential extinction.
+
+Set `ODAI_DISTANCE_HAZE_FAR=0` to restore authored visibility; smaller positive
+values strengthen haze. Valid overrides begin at 1000 and cap at 1000000 units;
+malformed, non-finite and smaller values leave the original distance intact.
+This is a cinematic appearance option, not a change to original weather records.
+
+Validation: `odai` and Vulkan smoke target built; launcher syntax and imported
+rendering policy tests passed. Vulkan smoke passed with the 80000-unit override
+active (20.76 seconds), including water and relief fixtures. The Anvil tree-camera
+capture was visually inspected: distant masonry gains mild haze, foreground
+roof/rigging remain distinct, and HUD stays sharp. Sustained 60 fps was not
+remeasured. No shader/resource changes or new temporal history were introduced;
+sanitizers were not rerun for this scalar configuration change.

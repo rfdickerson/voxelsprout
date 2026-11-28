@@ -1452,6 +1452,18 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     // world at the origin -- and leaving it out meant an unmodded run, the one
     // with no weather plugin loaded, was the only configuration still rendering
     // the white lake.
+    // Optional cinematic visibility override. Keep surface, water and volume
+    // extinction calibrated to the same distance; leave authored colors intact.
+    float atmosphereFogFar = m_weatherSky.fogFarDistance;
+    if (renderingImportedScene &&
+        !useAuthoredImportedInteriorLighting(m_importedInteriorLighting)) {
+        if (const char* value = std::getenv("ODAI_DISTANCE_HAZE_FAR")) {
+            char* end = nullptr;
+            const float distance = std::strtof(value, &end);
+            if (end != value && *end == '\0' && std::isfinite(distance) && distance >= 1000.0f)
+                atmosphereFogFar = std::min(distance, 1000000.0f);
+        }
+    }
     constexpr float kDefaultFogFarDistance = 60000.0f;  // ~850 m, a clear day
     if (renderingImportedScene &&
         !useAuthoredImportedInteriorLighting(m_importedInteriorLighting)) {
@@ -1461,9 +1473,9 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
         // a fog-far with weight 0 is saying "leave my sky colours procedural,
         // but this is how far you can see"; gating the density on weight here
         // and not there made the two disagree by 2.7x on an Oblivion worldspace.
-        const bool authored = m_weatherSky.fogFarDistance > 1.0f;
+        const bool authored = atmosphereFogFar > 1.0f;
         const float fogFarDistance =
-            authored ? m_weatherSky.fogFarDistance : kDefaultFogFarDistance;
+            authored ? atmosphereFogFar : kDefaultFogFarDistance;
         // Mean of fogExtinctionCoefficient() in tone_map.frag.slang, which is
         // what the density is multiplied by before it reaches transmittance.
         constexpr float kMeanExtinction = 0.20f;
@@ -1527,7 +1539,7 @@ void RendererBackend::renderFrame(const CameraPose& camera) {
     // published, which is the look every other game has.
     mvpUniform.weatherHorizon[3] =
         (m_weatherSky.weight > 0.0f) ? std::clamp(m_weatherSky.sunGlare, 0.0f, 1.0f) : 1.0f;
-    mvpUniform.weatherFog[3] = m_weatherSky.fogFarDistance;
+    mvpUniform.weatherFog[3] = atmosphereFogFar;
 
     for (int i = 0; i < 8; ++i)
         mvpUniform.nightSkySlots[i / 4][i % 4] = i < kNightSkyTextureCount &&
