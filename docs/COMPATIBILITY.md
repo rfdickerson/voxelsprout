@@ -121,3 +121,9 @@ Morrowind/Oblivion height import, silhouette displacement, parallax self-shadowi
 depth displacement and collision displacement remain unsupported. Normal mapping
 is not evidence that a height texture exists. No extra relief samples run for
 materials without a valid height binding; no sustained 60 fps claim is made.
+
+Legacy SPT near-canopy coverage uses stratified seeded clusters and one overhead
+card per cluster at the existing triangle budget. This remains approximate geometry.
+Generated leaves and whole-tree LOD cards are excluded from fallback collision;
+only generated wood participates. No new SPT field layouts or original leaf-atlas
+semantics are claimed. See validation/VEGETATION-RENDERING.md for regressions.

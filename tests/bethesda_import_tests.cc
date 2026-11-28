@@ -7934,6 +7934,11 @@ void testOblivionSptImportIsBoundedAndDeterministic() {
             }
         }
         expectTrue(sawNormal, "SPT bark companion normal reaches packed material data");
+        expectTrue(scene.collisionTriangles.size() == 20u,
+                   "SPT collision contains only the trunk, never leaves or LOD cards");
+        for (const auto& triangle : scene.collisionTriangles)
+            expectTrue(triangle.sourceReferenceFormId == 2,
+                       "SPT trunk collision retains placed reference provenance");
         tables.oblivionTreeBillboardPreview = true;
         std::filesystem::remove(root / "trees/synthetic.spt"); // no procedural decode is implied
         cell.references[0].scale = 2;
@@ -7943,6 +7948,8 @@ void testOblivionSptImportIsBoundedAndDeterministic() {
         ImportedScene previewScene;
         preview.finish(previewScene);
         buildImportedScenePackedRenderData(previewScene);
+        expectTrue(previewScene.collisionTriangles.empty(),
+                   "billboard-only tree preview creates no collision walls");
         expectTrue(previewScene.instances.size() == 1 && !previewScene.packedVertices.empty(),
                    "explicit billboard preview renders without pretending to decode SPT");
         expectTrue(previewScene.instances[0].sourceId == scene.instances[0].sourceId &&
@@ -8013,6 +8020,34 @@ void testOblivionSptImportIsBoundedAndDeterministic() {
     expectTrue(first.shapes[1].windWeights.size() ==
                    first.shapes[1].positions.size() / 3u,
                "retail billboard vertices carry wind weights");
+
+    // Across seeds, the approximate crown must cover its upper sectors and
+    // remain visible from below without adding cards or changing source IDs.
+    for (unsigned seed = 0; seed < 32; ++seed) {
+        auto seeded = tree;
+        seeded.seed = seed;
+        seeded.sourcePath = seed % 2 ? "synthetic_pine.spt" : "synthetic_oak.spt";
+        NifModel canopy;
+        expectTrue(buildOblivionSptModel(seeded, canopy, error), "seeded crown builds");
+        const auto& leaves = canopy.shapes[1];
+        expectTrue(leaves.triangleIndices.size() == 384u * 3u,
+                   "canopy repair retains the existing triangle budget");
+        bool upperQuadrants[4] = {};
+        unsigned overheadCards = 0;
+        for (std::size_t card = 0; card < leaves.positions.size() / 12u; ++card) {
+            float center[3] = {};
+            for (unsigned corner = 0; corner < 4; ++corner)
+                for (unsigned axis = 0; axis < 3; ++axis)
+                    center[axis] += leaves.positions[card*12u+corner*3u+axis] * 0.25f;
+            overheadCards += std::abs(leaves.normals[card*12u+2]) > 0.95f;
+            if (center[2] > seeded.billboardHeight * 0.86f)
+                upperQuadrants[(center[0] >= 0 ? 1 : 0) + (center[1] >= 0 ? 2 : 0)] = true;
+        }
+        expectTrue(overheadCards == 64, "each crown cluster has coverage from above/below");
+        expectTrue(std::all_of(std::begin(upperQuadrants), std::end(upperQuadrants),
+                              [](bool occupied) { return occupied; }),
+                   "all upper crown quadrants retain leaf clusters across seeds");
+    }
 
     // Leaf and billboard normals must agree with their triangle winding,
     // including tilted cards; otherwise two-sided lighting flips the wrong side.

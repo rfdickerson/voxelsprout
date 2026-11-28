@@ -183,3 +183,20 @@ capture was visually inspected: distant masonry gains mild haze, foreground
 roof/rigging remain distinct, and HUD stays sharp. Sustained 60 fps was not
 remeasured. No shader/resource changes or new temporal history were introduced;
 sanitizers were not rerun for this scalar configuration change.
+
+## Chapel-focused Weynon Priory variant
+
+Run `scripts/render-weynon-cinematic.sh --screenshot /tmp/weynon.ppm 360`.
+This reuses the cinematic profile with a slightly left/forward camera placement,
+160000-unit visibility (less courtyard haze), 0.5 ambient color saturation,
+3000-unit focus distance and a 1-pixel maximum blur radius at 1080p. The renderer
+retains ambient luminance while reducing its tint; sunlight and weather source
+records are untouched. The chapel is clearer and the original Anvil defaults
+remain unchanged. The forest showcase grounds the camera after loading, so final
+height can differ from the requested initial height.
+
+Optional controls: `ODAI_FNV_WALK_DOF_FOCUS` (0.5..5000),
+`ODAI_FNV_WALK_DOF_RANGE` (0.5..1000), `ODAI_FNV_WALK_DOF_RADIUS` (0..10),
+`ODAI_FNV_AMBIENT_SATURATION` (0..1). Invalid/non-finite values use defaults.
+Lens controls apply both at startup/capture and after dialogue; ambient saturation
+applies only to weather-derived lighting. Focus remains fixed rather than autofocus.

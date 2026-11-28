@@ -333,7 +333,9 @@ bool buildOblivionSptModel(
         lowerSource.find("cypress") != std::string::npos;
     constexpr int lobeCount = 64;
     for (int lobe = 0; lobe < lobeCount; ++lobe) {
-        const float zUnit = rng.unit();
+        // Stratify the approximation by height and azimuth: independent random
+        // points could leave entire crown sectors empty for particular seeds.
+        const float zUnit = (float(lobe / 8) + 0.2f + 0.6f * rng.unit()) / 8.0f;
         const float z = height * (conifer ? (0.24f + zUnit * 0.72f)
                                          : (0.38f + zUnit * 0.55f));
         const float verticalProfile = conifer
@@ -341,7 +343,8 @@ bool buildOblivionSptModel(
             : std::sqrt(std::max(
                   0.0f, 1.0f - std::pow((zUnit - 0.52f) / 0.58f, 2.0f)));
         const float radial = std::sqrt(rng.unit()) * crownRadius * verticalProfile;
-        const float polar = rng.unit() * 2.0f * kPi;
+        const float polar = (float(lobe % 8) + 0.2f + 0.6f * rng.unit() +
+                             0.5f * float((lobe / 8) % 2)) * (2.0f * kPi / 8.0f);
         lobes.push_back({
             {std::cos(polar) * radial, std::sin(polar) * radial, z},
             rng.unit() * kPi, rng.unit(), lobe % 3});
@@ -373,7 +376,10 @@ bool buildOblivionSptModel(
                 highLeaves, lobe.center, cardWidth, cardHeight,
                 lobe.angle + kPi * static_cast<float>(plane) / 3.0f,
                 lobe.phase, uv,
-                (rng.unit() - 0.5f) * 1.15f);
+                // A horizontal card closes the edge-on hole seen from below.
+                // Reorient one existing card; keep the triangle budget fixed.
+                plane == 2 ? kPi * 0.5f + (rng.unit() - 0.5f) * 0.3f
+                           : (rng.unit() - 0.5f) * 1.15f);
         }
     }
     highLeaves.sourceTriangleCount =

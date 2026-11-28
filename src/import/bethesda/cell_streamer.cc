@@ -246,7 +246,7 @@ std::string toLowerAscii(std::string value) {
 // 116: TES4 effect and legacy block sizing; old cached cells retain missing
 // models even after their formerly unsupported NIF blocks can be decoded.
 // 117: TES4 DATA optics replace generic water appearance in cached patches.
-constexpr int kCellBuildVersion = 121;
+constexpr int kCellBuildVersion = 123;
 
 // Counts blended packed draws by inspecting the first vertex of each, matching
 // how the renderer decides which pipeline a draw goes through. Runs on the

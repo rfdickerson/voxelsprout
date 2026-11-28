@@ -61,6 +61,24 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 
+float cinematicFloatSetting(const char* name, float fallback, float minimum, float maximum) {
+    const char* text = std::getenv(name);
+    if (!text) return fallback;
+    char* end = nullptr;
+    const float value = std::strtof(text, &end);
+    return end != text && *end == '\0' && std::isfinite(value)
+        ? std::clamp(value, minimum, maximum) : fallback;
+}
+
+void applyOutdoorLens(render::Renderer& renderer, int framebufferHeight) {
+    static const float focus = cinematicFloatSetting("ODAI_FNV_WALK_DOF_FOCUS",1500,0.5f,5000);
+    static const float range = cinematicFloatSetting("ODAI_FNV_WALK_DOF_RANGE",1000,0.5f,1000);
+    static const float radius = cinematicFloatSetting("ODAI_FNV_WALK_DOF_RADIUS",2,0,10);
+    const float scale = framebufferHeight > 0 ? float(framebufferHeight) / 1080.0f : 1.0f;
+    renderer.setDepthOfField(true, focus, range, radius * scale, 0.25f);
+}
+
+
 // Bethesda world units: 1 unit is about 1.43 cm, so ~70 units to the metre.
 constexpr float kWalkUnitsPerSecond = 400.0f;
 constexpr float kSprintMultiplier = 4.0f;
@@ -4155,8 +4173,7 @@ bool BethesdaApp::onInit() {
         dof && std::string_view(dof) == "1") {
         int width = 0, height = 0;
         framebufferSize(width, height);
-        const float scale = height > 0 ? float(height) / 1080.0f : 1.0f;
-        m_renderer.setDepthOfField(true, 1500.0f, 1000.0f, 2.0f * scale, 0.25f);
+        applyOutdoorLens(m_renderer, height);
     }
 
     // ODAI_FNV_DEBUGVIEW selects a whole-frame debug visualization by name (see
@@ -6348,6 +6365,15 @@ void BethesdaApp::applyWeather() {
     };
     decodeLinear(skyColor(FalloutWeatherColor::Sunlight), params.sunlightColor);
     decodeLinear(skyColor(FalloutWeatherColor::Ambient), params.ambientColor);
+    // Optional appearance control: neutralize ambient tint without changing
+    // authored sunlight or the ambient luminance. Original records stay intact.
+    static const float ambientSaturation = cinematicFloatSetting(
+        "ODAI_FNV_AMBIENT_SATURATION", 1.0f, 0.0f, 1.0f);
+    const float ambientLuma = params.ambientColor[0] * 0.2126f +
+        params.ambientColor[1] * 0.7152f + params.ambientColor[2] * 0.0722f;
+    for (float& channel : params.ambientColor)
+        channel = std::lerp(ambientLuma, channel, ambientSaturation);
+
     // ODAI_FNV_LIGHT_WEIGHT=0 is the A/B control, and the only way to attribute
     // a brightness change to the weather rather than to the sky gradient.
     static const float s_lightingWeight = []() {
@@ -7371,8 +7397,7 @@ void BethesdaApp::updateCamera(float deltaSeconds) {
                    walkingDof && std::string_view(walkingDof) == "1") {
             // Broad outdoor focus keeps the path readable while softening
             // distant scenery. Dialogue temporarily takes over the lens.
-            m_renderer.setDepthOfField(
-                true, 1500.0f, 1000.0f, 2.0f * resolutionScale, 0.25f);
+            applyOutdoorLens(m_renderer, dofHeight);
             m_dialogueDofActive = false;
         } else if (m_dialogueDofActive) {
             // Hand it back once, flipping only the enable so anything dialled

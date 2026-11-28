@@ -2552,6 +2552,10 @@ void CellSceneBuilder::addCellStatics(const FalloutCellRecord& cell) {
                     // Havok wrapper must not disable authored collision for
                     // every other building in the cell.
                     for (const NifShape& shape : nifModel.shapes) {
+                        // Generated SPT leaves and whole-tree LOD cards are
+                        // visual coverage, never solid ground or collision.
+                        if (speedTree && shape.sourceBlockType != "SPTBranchGeometry")
+                            continue;
                         if (shape.alphaBlend ||
                             (shape.diffuseTexturePath.empty() && shapeIsPlanar(shape))) {
                             continue;

@@ -148,3 +148,31 @@ conversion) and for the Bethesda importer test with cell_builder.cc instrumented
 Other linked legacy libraries used the normal build, so this is targeted CPU
 coverage rather than a fully sanitized engine. The test navigation map was stale;
 exact owning CTest targets were run directly.
+
+## Crown coverage and foliage collision — 2026-11-28
+
+The approximate SPT near crown previously used 64 independent random cluster
+centers and only mostly upright cards. This allowed empty upper sectors and
+edge-on gaps from below. Centers now occupy stratified height/azimuth bands with
+seeded variation. Each cluster reorients one of its three existing cards toward
+horizontal. The 384 leaf triangles, source textures, placed identity and load
+order stay unchanged. This is an approximation repair, not recovered SPT topology
+or verified original per-species leaf placement/atlas interpretation.
+
+The capture exposed a separate collision error: generated cutout foliage and
+whole-tree LOD cards entered the visible-triangle collision fallback. Horizontal
+cards then became walkable roofs and pushed the forest camera into the canopy.
+SPT fallback collision now admits only the generated trunk; leaf and billboard
+cards are visual only. Source-reference provenance remains on trunk triangles.
+Cell cache version 123 invalidates earlier cached geometry/collision.
+
+Regression evidence: 32 synthetic seeds (broadleaf/conifer) check upper crown
+quadrants, overhead card coverage and unchanged triangle counts. Cell assembly
+checks exactly the trunk collision and no billboard-preview collision, preserving
+reference FormID. Bethesda importer and rendering-policy CTests passed. A targeted
+ASan/UBSan run of the generator passed across 256 seeds; importer regressions also
+passed with spt_scene.cc and cell_builder.cc instrumented (other linked legacy
+libraries are not fully sanitized). Vulkan smoke passed in 19.14 seconds and the installed-data monastery
+capture was visually inspected. The final image retains natural canopy openings; original
+SpeedTree geometry fidelity remains unsupported. No sustained 60 fps measurement
+was made, and changed card orientation can change overdraw despite equal triangles.
