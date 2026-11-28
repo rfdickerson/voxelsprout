@@ -20,7 +20,7 @@ bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
           std::isfinite(tree.billboardWidth) && tree.billboardWidth>0 && tree.billboardWidth<=100000)) {
         error="experimental SPT preview bounds outside supported range";return false;
     }
-    struct Level {float length, radius, angle, first, last, frequency; std::size_t offset; SptSpline gravity, disturbance, radiusProfile, lengthProfile;};
+    struct Level {float length, radius, first, last, frequency; std::size_t offset; SptSpline gravity, disturbance, radiusProfile, lengthProfile, angleProfile;};
     std::vector<Level> levels;
     for(const auto& range:hierarchy->levels) {
         Level level{};level.offset=range.offset;
@@ -36,7 +36,7 @@ bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
                 if(f.tag==6006)level.radiusProfile=*curve;
                 if(f.tag==6004){level.length=std::clamp(mean,0.f,10.f);level.lengthProfile=*curve;}
                 if(f.tag==6005)level.radius=std::clamp(mean,0.f,1.f);
-                if(f.tag==6007)level.angle=std::clamp(mean,-90.f,90.f);
+                if(f.tag==6007)level.angleProfile=*curve;
             }
             if(f.tag==6010)level.first=std::clamp(std::get<float>(f.value),0.f,1.f);
             if(f.tag==6011)level.last=std::clamp(std::get<float>(f.value),level.first,1.f);
@@ -59,21 +59,28 @@ bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
         }
         return std::clamp(curve.points.back().position[1].value,-2.f,2.f);
     };
+    // Experimental header-range remapping; no original evaluator/RNG claim.
+    const auto rangedProfile=[&](const SptSpline& curve,float t,float low,float high) {
+        const float weight=std::clamp(profile(curve,t),0.f,1.f);
+        const double value=double(curve.header_parameters[0].value)*(1.0-double(weight))+
+                           double(curve.header_parameters[1].value)*double(weight);
+        return float(std::clamp(value,double(low),double(high)));
+    };
     const auto shape=[&](SptPreviewBranch& branch,const Level& level,bool trunk) {
         const auto delta=std::array<float,3>{branch.end[0]-branch.start[0],branch.end[1]-branch.start[1],branch.end[2]-branch.start[2]};
         const float length=std::sqrt(delta[0]*delta[0]+delta[1]*delta[1]+delta[2]*delta[2]);
         const float phase=random()*6.283185307f;
         const float disturbance=std::clamp(std::abs(level.disturbance.header_parameters[2].value),0.f,100.f)/100.f;
-        const float bend=(trunk?0.025f:0.18f)*(0.5f+disturbance);
-        const float gravity=std::clamp(level.gravity.header_parameters[0].value*0.5f+
-                                      level.gravity.header_parameters[1].value*0.5f,-1.f,1.f);
+        const float bend=(trunk?0.025f:0.30f)*(0.5f+disturbance);
         for(std::size_t i=0;i<5;++i) {
             const float t=float(i)*0.25f;
-            const float bow=std::sin(t*3.141592654f)*bend*length*(0.5f+0.5f*profile(level.disturbance,t));
+            const float bow=(trunk?std::sin(t*3.141592654f):t*t)*bend*length*
+                (0.5f+0.5f*profile(level.disturbance,t));
+            const float direction=phase+(trunk?0.f:profile(level.disturbance,t)*1.2f);
             for(int k=0;k<3;++k)branch.path[i][k]=branch.start[k]+delta[k]*t;
-            branch.path[i][0]+=std::cos(phase)*bow;
-            branch.path[i][1]+=std::sin(phase)*bow;
-            if(!trunk)branch.path[i][2]-=length*0.18f*gravity*t*t;
+            branch.path[i][0]+=std::cos(direction)*bow;
+            branch.path[i][1]+=std::sin(direction)*bow;
+            if(!trunk)branch.path[i][2]-=length*0.35f*rangedProfile(level.gravity,t,-1.f,1.f)*t*t;
             branch.radii[i]=branch.radius*std::clamp(profile(level.radiusProfile,t),0.08f,1.f);
         }
         branch.start=branch.path.front();branch.end=branch.path.back();
@@ -86,6 +93,7 @@ bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
         return p;
     };
     std::vector<SptPreviewBranch> branches;
+    std::vector<std::size_t> branchLevels{0};
     const float lengthScale=height*0.65f/std::max({levels[0].length,levels[1].length,0.01f});
     branches.push_back({{0,0,0},{0,0,lengthScale*levels[0].length},
         height*std::clamp(levels[0].radius/std::max(levels[0].length,0.01f),0.008f,0.025f),levels[0].offset});
@@ -107,13 +115,10 @@ bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
                 const float t=parent.first+(parent.last-parent.first)*(float(c)+0.5f)/float(quota);
                 const auto a=along(stem,t);
                 const float azimuth=phase+float(c)*2.39996323f+float(p)*1.618034f+(random()-0.5f)*0.5f;
-                const float angle=std::clamp(std::abs(current.angle),35.f,80.f)*0.017453293f;
+                const float angle=std::clamp(std::abs(rangedProfile(current.angleProfile,t,-135.f,135.f)),5.f,125.f)*0.017453293f;
                 // Preview mapping only: interpolate the retained header range with
                 // the linear control polygon at the parent attachment position.
-                const float weight=std::clamp(profile(current.lengthProfile,t),0.f,1.f);
-                const float authoredLength=std::clamp(
-                    current.lengthProfile.header_parameters[0].value*(1.f-weight)+
-                    current.lengthProfile.header_parameters[1].value*weight,0.f,10.f);
+                const float authoredLength=rangedProfile(current.lengthProfile,t,0.f,10.f);
                 const float length=std::min(height*0.55f,lengthScale*authoredLength);
                 // Build a local frame from the sampled parent tangent. Angular
                 // conventions remain preview policy, not original runtime parity.
@@ -134,6 +139,7 @@ bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
                     (side[k]*std::cos(azimuth)+up[k]*std::sin(azimuth))*std::sin(angle));
                 const float radius=std::min(stem.radius*0.3f,length*std::clamp(current.radius/std::max(current.length,0.01f),0.005f,0.025f));
                 branches.push_back({a,b,radius,current.offset});
+                branchLevels.push_back(depth);
                 shape(branches.back(),current,false);
             }
         }
@@ -172,17 +178,51 @@ bool prepareOblivionSptPreview(const std::vector<std::uint8_t>& bytes,
     std::vector<SptPreviewLeaf> leaves;
     if(!maps.empty()) {
         const auto& leafParent=levels[levels.size()-2];
-        const auto clusters=leafParent.frequency<=0.f ? 0u : std::min(384u/static_cast<unsigned>(branches.size()),
-            static_cast<unsigned>(std::clamp(std::sqrt(leafParent.frequency)*2.f,4.f,24.f)));
-        for(unsigned c=0;c<clusters;++c) {
-            for(std::size_t i=0;i<branches.size() && leaves.size()<384;++i) {
-                const float start=i==0?0.85f:0.25f;
-                const float t=start+(1.f-start)*(float(c)+0.5f)/float(clusters);
+        // Allocate coverage by actual path length, rather than giving a tiny
+        // twig the same quota as a long scaffold. Placement still uses source
+        // windows; remapping and terminal-level roles remain preview policies.
+        struct Coverage {float first,last;unsigned request;};
+        std::vector<Coverage> coverage(branches.size());
+        unsigned requested=0;
+        float meanMapHeight=0.f;
+        for(const auto& map:maps)meanMapHeight+=map.height/float(maps.size());
+        for(std::size_t i=0;i<branches.size();++i) {
+            const auto& level=levels[branchLevels[i]];
+            auto& site=coverage[i];
+            site.first=level.first;site.last=level.last;
+            const bool terminal=branchLevels[i]==levels.size()-2;
+            if(!terminal)site.first+=(site.last-site.first)*0.45f;
+            // Leave the main woody leader bare when it has supporting branches.
+            if((i==0 && branches.size()>1) || leafParent.frequency<=0.f || level.frequency<=0.f)continue;
+            float pathLength=0.f;
+            for(std::size_t k=1;k<branches[i].path.size();++k) {
+                const auto& a=branches[i].path[k-1];const auto& b=branches[i].path[k];
+                pathLength+=std::hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2]);
+            }
+            const float density=std::clamp(std::sqrt(leafParent.frequency)*0.5f,1.f,8.f);
+            site.request=static_cast<unsigned>(std::clamp(
+                (1.f+pathLength*(site.last-site.first)/std::max(meanMapHeight,0.001f))*density,4.f,24.f));
+            requested+=site.request;
+        }
+        const unsigned budget=std::min(requested,384u);
+        unsigned accumulated=0,assigned=0;
+        for(std::size_t i=0;i<branches.size() && requested>0;++i) {
+            const auto& site=coverage[i];
+            accumulated+=site.request;
+            const unsigned next=budget*accumulated/requested;
+            const unsigned clusters=next-assigned;assigned=next;
+            for(unsigned c=0;c<clusters;++c) {
+                const float t=site.first+(site.last-site.first)*(float(c)+0.5f)/float(clusters);
                 const auto& map=maps[(i+c)%maps.size()];
                 auto p=along(branches[i],t);
-                const float azimuth=random()*6.283185307f;
-                p[0]+=std::cos(azimuth)*map.width*0.3f;
-                p[1]+=std::sin(azimuth)*map.width*0.3f;
+                const float azimuth=float(c)*2.39996323f+float(i)*1.618034f;
+                // The decoded last-level length profile controls a bounded
+                // twig envelope, not an invented fixed-size spherical crown.
+                const float spread=std::min(height*0.08f,
+                    lengthScale*rangedProfile(levels.back().lengthProfile,t,0.f,10.f));
+                p[0]+=std::cos(azimuth)*(map.width*0.25f+spread);
+                p[1]+=std::sin(azimuth)*(map.width*0.25f+spread);
+                p[2]+=(random()-0.5f)*spread;
                 leaves.push_back({p,map.width,map.height,map.offset});
             }
         }

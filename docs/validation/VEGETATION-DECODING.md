@@ -276,3 +276,20 @@ Source provenance and the 64-branch/384-cluster caps remain intact. No frame-rat
 benchmark was performed. Tests and sanitizers were explicitly skipped at the
 user's request for this visual iteration; earlier results do not validate this
 revision.
+
+
+## 2026-11-28 profile-driven canopy visual experiment
+
+Built `odai` successfully with:
+`CCACHE_DIR=/tmp/aether-ccache cmake --build build-linux-relwithdebinfo --target odai --parallel 4`.
+Rendered with `scripts/render-spt-mesh-preview.sh --screenshot /tmp/aether-spt-canopy-v9.ppm 90`;
+capture completed at 2133x1200, camera (-57900, 13645.5, -87550), yaw 10, pitch 4.
+Converted the local capture to `/tmp/aether-spt-canopy-v9.png` and inspected it.
+The right-hand crown is broader and less pole-like, with more foliage distributed
+along supporting limbs. Coarse leaf clusters, some bare basal limbs and patchy
+outer tips remain. Original curve evaluation, atlas assignment and leaf placement
+are still unsupported; no parity or frame-rate result is claimed.
+
+Only compilation and a real renderer capture were performed. Tests and sanitizers
+were explicitly skipped at the user's request for visual experimentation.
+The source data and captures remain local; no proprietary assets are committed.

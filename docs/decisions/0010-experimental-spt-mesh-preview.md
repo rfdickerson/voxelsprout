@@ -15,8 +15,8 @@ dependency or original SpeedTree implementation is imported.
 The preview validates wire coverage, initial hierarchy and level spline grammar.
 It retains source level offsets while generating branch endpoints; existing
 scene assembly retains winning model/reference provenance. The prototype uses
-header midpoints for length/radius/angle, parent placement windows and capped
-frequency. These are experimental policies, not verified spline evaluation:
+header midpoints for root scale/radius, sampled control polygons for child
+length/angle, parent placement windows and capped frequency. These are experimental policies, not verified spline evaluation:
 RNG, scaling, angle conventions, last-level leaf assumption, topology, taper and
 foliage distribution are not original-game behavior. Tangents/weights are not evaluated. Profile control polygons are sampled
 linearly for preview curvature and taper, not as original Bezier curves. Existing approximate leaf atlas/material treatment
@@ -26,7 +26,7 @@ At most 64 branches with four six-sided segments each and 384 three-card leaf
 clusters are emitted: 3072 wood and 2304 leaf triangles, excluding distant LODs.
 Unsupported structure/splines fail explicitly; the preview does not silently
 fall back to a compatible geometry claim. Generated preview geometry contributes
-no gameplay collision. A dedicated -spt-mesh-preview-v8 cell-cache namespace
+no gameplay collision. A dedicated -spt-mesh-preview-v9 cell-cache namespace
 prevents reuse as normal scene data. Change that suffix when generation changes.
 
 This is an experiment for visual iteration, not completion of SpeedTree parity.
@@ -63,3 +63,21 @@ unchanged. Cache v8 separates this result from earlier visual iterations.
 The first woody child level can use up to 16 attachments (later levels up to
 eight), still sharing the overall 64-branch budget, to reduce large gaps along
 the leader without increasing triangle limits.
+
+Profile-driven canopy revision (2026-11-28, cache v9): sample the retained 6007
+angle control polygon at attachment position instead of using one midpoint per
+level. The bounded header remapping now uses a double intermediate and clamps
+its result, preserving the input range before applying presentation limits.
+Sample 6001 gravity along the path and 6000 disturbance for lateral bend and
+heading change. Non-root paths retain bend at the tip instead of returning to a
+straight endpoint. These choices still do not evaluate source Bezier tangents or
+weights, or reproduce original angle conventions.
+
+Leaf coverage is allocated by curved path length, decoded placement windows,
+map height and capped frequency. The cumulative integer allocation preserves the
+384-cluster budget without truncating the final branches. Nonterminal branches
+use their outer placement window; the main trunk receives no clusters when it
+has supporting branches. The assumed final leaf level's decoded 6004 profile
+controls a bounded twig envelope around each attachment. Existing 4005 map
+provenance, source level offsets, leaf-card dimensions and atlas approximation
+are retained. Geometry budgets and compatibility status are unchanged.

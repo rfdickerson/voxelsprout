@@ -167,3 +167,10 @@ The opt-in v5 mesh preview now uses segmented curved branches, control-polygon
 radius taper, balanced parent branching and denser path-distributed foliage sized
 from decoded leaf maps. Original Bezier/SpeedTree evaluation is still unsupported.
 The v5 cache separates this geometry from earlier experiments and default scenes.
+
+The v9 visual experiment additionally samples angle/gravity profiles and weights
+leaf coverage by branch path length within decoded placement windows. Decoded
+last-level length profiles bound the leaf spread. This is opt-in approximation,
+not verified curve evaluation or SpeedTree generation. Source provenance and
+geometry caps remain unchanged; tests/sanitizers were skipped for this visual
+iteration at the user's request. See ADR 0010 and the vegetation validation log.
