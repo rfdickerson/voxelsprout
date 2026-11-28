@@ -131,3 +131,27 @@ Tests cover every new wire shape, every truncated prefix, finite array component
 array/string/blob budgets, exact ranges, opaque bytes, unchanged input, unknown
 tails with plausible tags, and JSON values/unsupported generation. The runtime
 renderer and generator are unchanged; no new GPU or frame-rate claim is made.
+
+
+## Surface/flare/shadow/composite increment: local corpus reaches EOF
+
+Executed 2026-11-28:
+- Debug/Release builds and CTests passed: 16/16 each (0.35/0.33 s).
+- ASan/UBSan build and CTests passed: 16/16 (2.76 s), leak detection enabled
+  outside the sandbox; no sanitizer diagnostics.
+- Vegetation: 5230 assertions across 12 cases passed.
+- Legacy inspector built; synthetic VFS/BSA corpus regression passed (1/1).
+- Installed corpus: 113 assets, 750741 bytes, zero malformed fields and zero
+  unsupported tails; exit 0, known-prefix-at-eof. Inspection 62.416 ms, one run
+  including setup, not a performance benchmark.
+- Prior decoded fields and provider/fingerprint objects compared equal;
+  signature plus contiguous field spans cover all 750741 bytes.
+- Local report: /tmp/aether-spt-surface-corpus.json (not committed).
+
+All 113 shadow words contain zero, so their integer/float meaning is unresolved.
+They are retained as four opaque bytes. Synthetic cases preserve NaN/tag-like
+bits without interpreting them and check truncation/budgets. Additional tests
+cover every new field's truncated prefixes, nonfinite floats/components, string
+encoding/budgets, fixed-array budgets, unaligned fields, unknown tails and JSON
+EOF with generation_supported:false. Splines remain opaque. No renderer,
+generator or frame-time change is claimed.

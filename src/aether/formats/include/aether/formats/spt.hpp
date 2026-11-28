@@ -29,7 +29,7 @@ struct SptLimits {
     std::size_t max_bytes = 16U * 1024U * 1024U;
     std::size_t max_fields = 4096;
     std::size_t max_string_bytes = 65536;
-    std::size_t max_blob_bytes = 65536; // Unevaluated spline payload, per field.
+    std::size_t max_blob_bytes = 65536; // Opaque payload bytes per field (splines or fixed words).
     std::size_t max_array_values = 65536; // Fixed vectors and counted atlas coordinates.
 };
 // Explicit Oblivion context is required; signature alone does not identify SDK/game.

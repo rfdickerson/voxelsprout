@@ -178,7 +178,7 @@ TEST_CASE("SPT extended fields reject short payloads and enforce budgets", "[veg
 TEST_CASE("SPT leaf material LOD and atlas wire shapes are bounded", "[vegetation]") {
     const auto check_field = [](std::uint32_t tag, SptValueKind kind, unsigned count) {
         auto b=spt();u32(b,tag);
-        if(tag==4003 || tag==14002) {u32(b,8);text(b,"leaf.dds");}
+        if(kind==SptValueKind::text) {u32(b,8);text(b,"leaf.dds");}
         else if(kind==SptValueKind::byte) b.push_back(std::byte{255});
         else if(kind==SptValueKind::signed_integer) u32(b,0xffffffff);
         else if(kind==SptValueKind::real) real(b,-0.25f);
@@ -212,16 +212,19 @@ TEST_CASE("SPT leaf material LOD and atlas wire shapes are bounded", "[vegetatio
     };
     for(auto tag:{1007u,1008u,1009u,1010u,1011u,1012u,7000u,7001u,8000u,8001u,
                   9000u,9001u,9005u,9006u,10000u,10001u,
-                  11000u,11001u,12000u,12001u,13000u,13001u,14000u,14001u}) check_field(tag,SptValueKind::marker,0);
-    for(auto tag:{1006u,3001u,3008u,8002u,8004u,8007u,8008u,9002u,9007u,9011u,11002u,13002u,13003u,13004u,13006u,13008u,13009u,14007u,14008u})
+                  11000u,11001u,12000u,12001u,13000u,13001u,14000u,14001u,15000u,15001u,16000u,16001u,18000u,18001u,19000u,19001u,20000u,20001u}) check_field(tag,SptValueKind::marker,0);
+    for(auto tag:{1006u,3001u,3008u,8002u,8004u,8007u,8008u,9002u,9007u,9011u,11002u,13002u,13003u,13004u,13006u,13008u,13009u,14007u,14008u,16003u,16013u})
         check_field(tag,SptValueKind::signed_integer,1);
     for(auto tag:{3000u,3002u,3004u,3005u,3007u,3010u,4002u,4007u,5005u,8006u,
-                  9003u,9004u,9008u,9009u,9010u,9012u,9013u,9014u,13010u,13011u,13012u,13013u,14003u,14004u,14005u,14006u}) check_field(tag,SptValueKind::real,1);
-    for(auto tag:{3003u,3006u,3009u,4000u,5006u,13007u}) check_field(tag,SptValueKind::byte,1);
+                  9003u,9004u,9008u,9009u,9010u,9012u,9013u,9014u,13010u,13011u,13012u,13013u,14003u,14004u,14005u,14006u,15003u,16002u,16004u,16005u,16006u,16007u,16008u,16009u,16010u,16011u,16012u,16014u,21000u,21001u}) check_field(tag,SptValueKind::real,1);
+    for(auto tag:{3003u,3006u,3009u,4000u,5006u,13007u,15002u,20003u,20004u,22000u}) check_field(tag,SptValueKind::byte,1);
     check_field(4003,SptValueKind::text,1);
     check_field(14002,SptValueKind::text,1);
+    check_field(18005,SptValueKind::text,1);
+    check_field(20002,SptValueKind::text,1);
+    check_field(20005,SptValueKind::real_array,8);
     for(auto tag:{12002u,12003u,12004u}) check_field(tag,SptValueKind::real_array,tag-11998);
-    for(auto tag:{4001u,4004u,4005u,4006u,5000u,5001u,5002u,5003u,5004u})
+    for(auto tag:{4001u,4004u,4005u,4006u,5000u,5001u,5002u,5003u,5004u,18002u,18003u,18004u})
         check_field(tag,SptValueKind::real_array,3);
     for(auto tag:{8003u,8005u,8009u}) check_field(tag,SptValueKind::real_array,13);
     for(auto tag:{10002u,10003u,10004u}) check_field(tag,SptValueKind::real_array,16);
@@ -270,10 +273,10 @@ TEST_CASE("SPT wind collision and frond fields preserve contiguous provenance", 
     u32(b,13005);u32(b,3);append(b,opaque);
     u32(b,14000);u32(b,14002);u32(b,9);text(b,"frond.dds");
     u32(b,14001);u32(b,13001);
-    const auto stop=b.size();u32(b,15000);u32(b,12002);real(b,1);
+    const auto stop=b.size();u32(b,17999);u32(b,12002);real(b,1);
     const auto original=b;
     auto r=inspect_spt(b,Profile::oblivion);REQUIRE(r);REQUIRE(r->unsupported);
-    CHECK(r->unsupported->tag==15000);CHECK(r->unsupported->offset==stop);
+    CHECK(r->unsupported->tag==17999);CHECK(r->unsupported->offset==stop);
     CHECK(r->unsupported->remaining_bytes==12);CHECK(r->consumed_bytes==stop);
     CHECK(b==original);
     std::size_t offset=20;
@@ -296,4 +299,66 @@ TEST_CASE("SPT wind collision and frond fields preserve contiguous provenance", 
     CHECK_FALSE(inspect_spt(path,Profile::oblivion,limits));
     path.back()=std::byte{255};
     CHECK_FALSE(inspect_spt(path,Profile::oblivion));
+}
+
+TEST_CASE("SPT ambiguous shadow word preserves bits without numeric interpretation", "[vegetation]") {
+    for(auto bits:{0u,0x7fc00000u,0xffffffffu,20000u}) {
+        auto b=spt();u32(b,19002);u32(b,bits);u32(b,19001);
+        const auto original=b;
+        auto r=inspect_spt(b,Profile::oblivion);REQUIRE(r);CHECK_FALSE(r->unsupported);
+        REQUIRE(r->fields.size()==2);CHECK(r->fields[0].kind==SptValueKind::opaque_bytes);
+        CHECK(r->fields[0].offset==20);CHECK(r->fields[0].size==8);
+        CHECK(std::get<Bytes>(r->fields[0].value)==Bytes(b.begin()+24,b.begin()+28));
+        CHECK(r->fields[1].offset==28);CHECK(b==original);
+        for(std::size_t n=21;n<28;++n) {
+            const auto short_result=inspect_spt(std::span{b}.first(n),Profile::oblivion);
+            REQUIRE_FALSE(short_result);CHECK(short_result.error().code==InspectionErrorCode::truncated);
+        }
+        auto limits=SptLimits{};limits.max_blob_bytes=3;
+        r=inspect_spt(b,Profile::oblivion,limits);REQUIRE_FALSE(r);
+        CHECK(r.error().code==InspectionErrorCode::resource_limit);CHECK(r.error().offset==24);
+        limits.max_blob_bytes=4;REQUIRE(inspect_spt(b,Profile::oblivion,limits));
+    }
+}
+
+TEST_CASE("SPT surface fields retain unaligned values and explicit unsupported semantics", "[vegetation]") {
+    auto b=spt();u32(b,15000);u32(b,15002);b.push_back(std::byte{255});
+    u32(b,15003);real(b,-0.25f);u32(b,15001);
+    u32(b,16013);u32(b,0xffffffff);
+    u32(b,19000);u32(b,19002);u32(b,0x7fc00000);u32(b,19001);
+    u32(b,20000);u32(b,20002);u32(b,0); // Empty authored path is not a substitute texture.
+    u32(b,20005);for(int i=0;i<8;++i) real(b,float(i)/4);
+    u32(b,20001);u32(b,21000);real(b,2);u32(b,21001);real(b,3);
+    u32(b,22000);b.push_back(std::byte{1});
+    auto r=inspect_spt(b,Profile::oblivion);REQUIRE(r);CHECK_FALSE(r->unsupported);
+    CHECK(r->consumed_bytes==b.size());
+    std::size_t offset=20;
+    for(const auto& field:r->fields) {
+        CHECK(field.offset==offset);offset+=field.size;
+        if(field.tag==15003) CHECK(std::get<float>(field.value)==-0.25f);
+        if(field.tag==16013) CHECK(std::get<std::int32_t>(field.value)==-1);
+        if(field.tag==20002) CHECK(std::get<std::string>(field.value).empty());
+    }
+    CHECK(offset==b.size());
+    std::ostringstream json;aether::app::spt_json(json,r);
+    CHECK(json.str().find("\"generation_supported\":false")!=std::string::npos);
+    CHECK(json.str().find("\"semantics_supported\":false,\"data\":\"0000c07f\"")!=std::string::npos);
+    const auto stop=b.size();u32(b,23000);u32(b,20005);u32(b,0);
+    r=inspect_spt(b,Profile::oblivion);REQUIRE(r);REQUIRE(r->unsupported);
+    CHECK(r->unsupported->offset==stop);CHECK(r->consumed_bytes==stop);
+    CHECK(r->unsupported->remaining_bytes==12);
+    for(auto tag:{18002u,18003u,18004u,20005u}) {
+        auto array=spt();u32(array,tag);const auto count=tag==20005?8u:3u;
+        for(unsigned i=0;i<count;++i) real(array,1);
+        auto limits=SptLimits{};limits.max_array_values=count-1;
+        CHECK_FALSE(inspect_spt(array,Profile::oblivion,limits));
+        limits.max_array_values=count;CHECK(inspect_spt(array,Profile::oblivion,limits));
+    }
+    for(auto tag:{18005u,20002u}) {
+        auto path=spt();u32(path,tag);u32(path,2);text(path,"xy");
+        auto limits=SptLimits{};limits.max_string_bytes=1;
+        CHECK_FALSE(inspect_spt(path,Profile::oblivion,limits));
+        path.back()=std::byte{255};CHECK_FALSE(inspect_spt(path,Profile::oblivion));
+        path.back()=std::byte{0};CHECK(inspect_spt(path,Profile::oblivion));
+    }
 }

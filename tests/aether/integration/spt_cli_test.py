@@ -38,11 +38,18 @@ with tempfile.TemporaryDirectory() as root:
         assert result['unsupported']=={'tag':11999,'offset':60,'remaining_bytes':4}
         assert not result['generation_supported']
         # A complete wind section and collision primitive, with an unsupported tail.
-        asset.write_bytes(fixture()[:20]+struct.pack('<IIIII4fI',11000,11002,2,11001,12002,-1,2,3,4,15000))
+        asset.write_bytes(fixture()[:20]+struct.pack('<IIIII4fI',11000,11002,2,11001,12002,-1,2,3,4,17999))
         result=json.loads(run(['inspect','spt','--profile','oblivion',asset],4).stdout)
         assert result['fields'][3]=={'tag':12002,'offset':36,'size':20,'value':[-1,2,3,4]}
-        assert result['unsupported']=={'tag':15000,'offset':56,'remaining_bytes':4}
+        assert result['unsupported']=={'tag':17999,'offset':56,'remaining_bytes':4}
         assert not result['generation_supported']
+
+        asset.write_bytes(fixture()[:20]+struct.pack('<III',19000,19002,0x7fc00000)+struct.pack('<II8fIII',19001,20005,0,0,1,0,1,1,0,1,21000,0x3f800000,22000)+b'\x01')
+        result=json.loads(run(['inspect','spt','--profile','oblivion',asset],0).stdout)
+        assert result['status']=='known-prefix-at-eof' and not result['generation_supported']
+        assert result['fields'][1]=={'tag':19002,'offset':24,'size':8,
+            'value':{'encoding':'hex','semantics_supported':False,'data':'0000c07f'}}
+        assert result['fields'][3]['value']==[0,0,1,0,1,1,0,1]
 
     else:
         data=root/'Data';mod=root/'Mod'

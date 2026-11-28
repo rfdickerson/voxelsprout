@@ -1,6 +1,7 @@
 # Legacy Oblivion SPT inspection
 
-Status: bounded initial, level, leaf/material, LOD, wind/collision and frond wire fields, November 28, 2026. This is not a
+Status: wire coverage reaches EOF for all 113 local Oblivion assets, November 28, 2026.
+Opaque spline/shadow payload semantics and hierarchy remain unvalidated. This is not a
 complete SPT parser or procedural tree generator. See [vegetation](../VEGETATION.md).
 
 ## Evidence and supported subset
@@ -42,9 +43,8 @@ unaligned values after byte fields. Offsets and sizes include tag framing.
 ## Independently observed corpus
 
 The local base-game audit profile exposes 113 winning `.spt` paths, totaling
-750,741 decoded bytes. The initial implementation stopped all assets at 1014. The expanded reader
-now passes their level blocks and stops all 113 at **3000**, with zero malformed
-known prefixes and zero fully decoded trees.
+750,741 decoded bytes. The initial implementation stopped all assets at 1014. The current reader reaches EOF for all 113, retaining opaque payloads, with zero
+malformed known fields. This is wire coverage, not fully interpreted trees.
 It does not establish correctness of the remaining tails. The profile includes
 an explicitly listed expansion texture archive; this is an observation of that
 local profile, not a claim about every distribution or mod installation.
@@ -57,9 +57,9 @@ texture lookup policy belongs above it. Never open an authoring absolute path.
 
 ## Unresolved format work
 
-Branch recursion, spline control points/interpolation, leaf atlas coordinates,
-frond descriptors, collision primitives, wind and LOD sections remain opaque.
-The next research boundary is tag 3000. Recognizing a marker does not justify
+Branch recursion, spline control points/interpolation, atlas interpretation,
+frond generation, collision semantics, wind and LOD behavior remain unsupported.
+Later tag families absent from the local corpus remain unsupported. Recognizing a marker does not justify
 interpreting hierarchy-sensitive tags elsewhere in a tree. Seed-to-geometry
 mapping and exact generator version remain unverified. A modern SDK is not an
 assumed reader for this stream.
@@ -135,7 +135,7 @@ this increment recovered retail atlas coordinates. All 113 trees still have
 unsupported tails and **zero** have verified geometry generation.
 
 Earlier tag-3000 boundary statements above describe the previous increment.
-That increment reached 11000; the current boundary is 15000 (below). Spline semantics, hierarchy, procedural generation,
+That increment reached 11000; the next historical boundary was 15000 (below). Spline semantics, hierarchy, procedural generation,
 seed selection and later sections remain unresolved; see [parity gates](../SPEEDTREE-PARITY.md).
 
 
@@ -168,3 +168,40 @@ and synthetic evidence only. Every prior field and provider/fingerprint compares
 equal to the previous report. Unknown tails still stop without resynchronization.
 Geometry generation, spline grammar, hierarchy and faithful rendering remain
 unsupported.
+
+
+## Surface, flare, shadow and composite wire increment
+
+The same historical FORMAT reference documents the following wire shapes. The
+reader was independently extended; no external code, schema or SDK was copied.
+
+| Tags | Wire payload |
+| --- | --- |
+| 15000–15001, 16000–16001, 18000–18001, 19000–19001, 20000–20001 | Markers |
+| 15002, 20003–20004, 22000 | Raw byte |
+| 15003, 16002, 16004–16012, 16014, 21000–21001 | Finite f32 |
+| 16003, 16013 | Signed i32 |
+| 18002–18004 | Three finite f32 values |
+| 18005, 20002 | Bounded ASCII texture path |
+| 19002 | Exactly four opaque bytes, no length prefix |
+| 20005 | Eight finite f32 values, no count prefix |
+
+The reference leaves 19002's integer/float interpretation unresolved, but both
+candidate wire layouts occupy four bytes. Retain its bits in the existing
+opaque value kind, including NaN-like bit patterns, with semantics unsupported.
+The local values are all zero, which cannot disambiguate the type. Its payload
+starts at field offset + 4; length-prefixed spline payloads start at + 8.
+Both obey max_blob_bytes. No value is used to drive geometry or lighting.
+
+All 113 assets now reach EOF: 750741 bytes covered by the signature and contiguous
+field spans, zero malformed fields and zero unsupported tails. Prior decoded
+fields and provider/fingerprint objects compare equal. There are 436 tiling/flare
+field groups, 113 shadow words, 113 composite paths/quads and 111 leaf-wind scalar
+pairs/propagation bytes. These are observed counts, not hierarchy guarantees.
+This does not establish which composite quad applies to which rendered surface.
+
+The corpus tool now exits 0 for this profile, meaning known wire shapes at EOF.
+JSON continues to report generation_supported:false and opaque payloads retain
+semantics_supported:false. Modded/newer streams can still stop on unknown tags.
+The next work is hierarchy and spline interpretation with reference evidence,
+then deterministic generation and original-game comparisons.

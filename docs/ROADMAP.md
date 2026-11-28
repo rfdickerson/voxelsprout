@@ -85,7 +85,7 @@ Phase 1 research is recorded in [VEGETATION](VEGETATION.md), including unresolve
 generator and placement questions. Phase 2 has a small first slice: initial SPT
 wire decoding, TREE/REFR metadata and JSON/corpus inspection. Full SPT decoding
 is unfinished. The second slice reads 1014 and the verified level-block wire fields, retaining
-opaque splines. Next: investigate remaining sections from tag 15000, spline semantics and hierarchy
+opaque splines. Next: investigate spline semantics and hierarchy
 validation with independent evidence.
 Phase 3 now has an opt-in authored-texture billboard preview with synthetic GPU
 pixel verification. Original atlas/pivot/orientation fidelity and broad scene
@@ -95,6 +95,6 @@ the broader M3 completion status is implied.
 
 
 The current parity workstream is tracked in [SPEEDTREE-PARITY](SPEEDTREE-PARITY.md).
-The latest parser increment reaches 15000 across all 113 local assets, retaining
-leaf/material/LOD/wind/collision/frond wire data; full decoding and original geometry generation are
-still unsupported. Better live approximate crowns do not satisfy parity gates.
+The latest parser increment reaches EOF across all 113 local assets, retaining
+surface/flare/shadow/composite data alongside earlier fields. Opaque payload
+interpretation, hierarchy validation and original geometry generation remain unsupported. Better live approximate crowns do not satisfy parity gates.

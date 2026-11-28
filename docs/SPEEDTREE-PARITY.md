@@ -14,7 +14,7 @@ SpeedTree SDK reading `.stsdk` is not evidence that it reproduces this generator
 
 | Gate | Required evidence | Current state |
 | --- | --- | --- |
-| Wire data | Bounded complete decoding, exact field spans, unsupported sections explicit | Partial; all 113 local trees stop at 15000 |
+| Wire data | Bounded complete decoding, exact field spans, unsupported sections explicit | All 113 local streams reach EOF; opaque payload semantics and hierarchy remain unresolved |
 | Tree interpretation | Full SNAM array, CNAM roles, seed selection and effective override provenance | Headless arrays retained; live single-seed selection unverified |
 | Branches | Original seed/RNG sequence, recursive topology, spline evaluation, radii, normals and bark UVs | Unsupported; live cylinder is not authored branching |
 | Leaves/fronds | Authored sizes, origins, atlas quads, orientations, placement and frond topology | Leaf/material/LOD wire values retained; generator semantics unverified |
@@ -64,7 +64,7 @@ before the local corpus's next boundary. The original data/provenance is unchang
 No live tree geometry, seed-selection rule or visual parity claim is introduced.
 See [wire evidence](formats/spt.md) and [executed checks](validation/VEGETATION-DECODING.md).
 
-Wind/collision and frond wire fields now decode through the tag-15000 boundary;
-no runtime behavior changed. Next evidence: decode later texture sections without skipping
-unknown tags; verify hierarchy and spline grammar; obtain original computed-mesh
+The local corpus now reaches EOF, including surface/flare/composite fields and
+an explicitly opaque shadow word; no runtime behavior changed. Next evidence:
+verify hierarchy and spline grammar; obtain original computed-mesh
 references before implementing recursive generation or changing leaf atlas policy.

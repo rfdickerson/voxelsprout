@@ -134,8 +134,9 @@ bounded counted real arrays. All 113 audited assets still stop at unsupported
 unsupported. [Parity contract](SPEEDTREE-PARITY.md).
 
 
-The follow-up wind/collision/frond wire increment now reaches tag 15000 in all
-113 local trees with zero malformed prefixes. Sphere/capsule source values and
-opaque frond profiles retain exact spans and provenance. Runtime collision,
-wind, frond generation and full SpeedTree parity remain unsupported; the live
-approximation is unchanged. See [SPT evidence](formats/spt.md).
+The current wire reader reaches EOF in all 113 local trees with zero malformed
+fields or unknown tails. Surface/flare/composite values retain exact spans and
+provenance; splines and the ambiguous four-byte shadow word remain explicitly
+uninterpreted. EOF is not semantic validity or generation support. Hierarchy,
+runtime collision, wind, frond generation and full SpeedTree parity remain
+unsupported; the live approximation is unchanged. See [SPT evidence](formats/spt.md).
