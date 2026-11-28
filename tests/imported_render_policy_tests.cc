@@ -95,12 +95,19 @@ int main() {
     {
         using namespace odai::render;
         expect(std::abs(foliageDirectLobe(1)-0.65f)<1e-6f, "front leaf scattering is bounded");
-        expect(std::abs(foliageDirectLobe(-1)-0.25f)<1e-6f, "back transmission is weaker than front reflection");
+        expect(std::abs(foliageDirectLobe(-1)-0.45f)<1e-6f, "back transmission is weaker than front reflection");
         expect(std::abs(foliageDirectLobe(0)-0.08f)<1e-6f, "edge-on leaf does not receive a large constant sun fill");
         for(float cosine : {-1.f,-.5f,0.f,.5f,1.f}) {
             expect(importedSunNeedsShadow(cosine,true,false,false), "all foliage direct light must query occlusion");
             expect(foliageDirectLobe(cosine)>=0 && foliageDirectLobe(cosine)<=.65f, "foliage lobe stays in its energy range");
         }
+        for(float ao : {0.f, .25f, .5f, .75f, 1.f}) {
+            expect(importedAmbientOcclusion(ao,false)==ao, "opaque AO remains unchanged");
+            expect(importedAmbientOcclusion(ao,true)>=ao, "porous foliage does not acquire solid-wall AO");
+            expect(importedAmbientOcclusion(ao,true)<=1.f, "foliage AO never adds illumination");
+        }
+        expect(importedAmbientOcclusion(1.f,true)==1.f, "unoccluded leaves retain sky illumination");
+        expect(importedAmbientOcclusion(0.f,true)<1.f, "dense foliage retains indirect occlusion");
         expect(!importedSunNeedsShadow(-1,false,false,false), "ordinary opaque backface behavior is unchanged");
         expect(importedSunNeedsShadow(-1,false,true,false), "skin still queries shadows");
         expect(importedSunNeedsShadow(-1,false,false,true), "shadow debug still queries shadows");

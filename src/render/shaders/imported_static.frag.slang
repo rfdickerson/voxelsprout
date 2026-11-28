@@ -1671,7 +1671,14 @@ float4 main(FragmentInput input, bool isFrontFace : SV_IsFrontFace) : SV_Target0
     const float sunIntensity = max(camera.sunDirectionIntensity.w, 0.0);
     const float3 shNormalIrradiance = evaluateShIrradiance(normal);
     const float3 shHemisphereIrradiance = evaluateShHemisphereIrradiance(normal);
-    const float3 ambientIrradiance = lerp(shNormalIrradiance, shHemisphereIrradiance, 0.6);
+    float3 ambientIrradiance = lerp(shNormalIrradiance, shHemisphereIrradiance, 0.6);
+    if (foliageLighting) {
+        // Both sides of a thin leaf receive sky illumination. Averaging keeps
+        // ambient stable when the camera sees the reverse of the same card.
+        const float3 oppositeAmbient = lerp(evaluateShIrradiance(-normal),
+            evaluateShHemisphereIrradiance(-normal), 0.6);
+        ambientIrradiance = 0.5 * (ambientIrradiance + oppositeAmbient);
+    }
     const float ndotl = treeLodLighting ? 0.5 : max(dot(normal, -sunDirection), 0.0);
     const bool interiorMode = chunkPc.cascadeData.y > 0.5;
     const float diffuseWrap = interiorMode ? 0.35 : camera.importedExteriorConfig.x;
@@ -1713,7 +1720,7 @@ float4 main(FragmentInput input, bool isFrontFace : SV_IsFrontFace) : SV_Target0
     // sun, so sunlit faces stay clean instead of muddying under an AO halo.
     const float ambientOcclusion =
         ((interiorMode && !authoredInterior) ? lerp(0.28, 1.0, skyVisibility) : 1.0) *
-        sampleSsaoAmbientFactor(input.inScreenPosition);
+        importedAmbientOcclusion(sampleSsaoAmbientFactor(input.inScreenPosition), foliageLighting);
     // THE EXTERIOR FLOOR IS WHAT HID THE SHADOWS. It is added unconditionally,
     // so it is light a shadow cannot take away: at 0.18-0.21 it set a floor no
     // occluder could darken past, and putting EVERY pixel in full shadow moved
@@ -1858,7 +1865,7 @@ float4 main(FragmentInput input, bool isFrontFace : SV_IsFrontFace) : SV_Target0
     // falls through and renders as some other view entirely.
     if (debugView == kDebugViewAmbientOcclusion)
     {
-        const float ao = sampleSsaoAmbientFactor(input.inScreenPosition);
+        const float ao = importedAmbientOcclusion(sampleSsaoAmbientFactor(input.inScreenPosition), foliageLighting);
         return float4(ao, ao, ao, 1.0);
     }
     if (debugView == kDebugViewScreenSpaceGi)

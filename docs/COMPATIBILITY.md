@@ -223,3 +223,7 @@ and slightly fuller overlapping sprays. Decoded map sizes/source offsets and far
 billboards remain intact; this does not change SpeedTree parity status. See the
 [vegetation validation log](validation/VEGETATION-RENDERING.md) for regression and
 sanitizer coverage.
+
+Legacy foliage lighting uses two-sided sky irradiance, softened porous-surface
+AO and shadowed back transmission. This remains an artistic material policy,
+not verified original SpeedTree shading; see the vegetation validation log.

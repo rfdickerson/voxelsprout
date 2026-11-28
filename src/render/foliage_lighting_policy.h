@@ -12,7 +12,13 @@ ODAI_FOLIAGE_INLINE float foliageDirectLobe(float normalDotLight) {
         (normalDotLight > 1.0f ? 1.0f : normalDotLight);
     const float front = cosine > 0.0f ? cosine : 0.0f;
     const float back = cosine < 0.0f ? -cosine : 0.0f;
-    return 0.65f * front + 0.25f * back + 0.08f * (1.0f - front - back);
+    return 0.65f * front + 0.45f * back + 0.08f * (1.0f - front - back);
+}
+// Thin cutout sprays are porous; screen-depth AO treats their overlap as solid.
+// Soften only indirect occlusion, preserving all directional shadow tests.
+ODAI_FOLIAGE_INLINE float importedAmbientOcclusion(float occlusion, bool foliage) {
+    const float bounded = occlusion < 0.0f ? 0.0f : (occlusion > 1.0f ? 1.0f : occlusion);
+    return foliage ? 0.65f + 0.35f * bounded : bounded;
 }
 ODAI_FOLIAGE_INLINE bool importedSunNeedsShadow(float normalDotLight,
     bool foliage, bool skinScattering, bool debugShadow) {

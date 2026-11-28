@@ -203,3 +203,29 @@ visually inspected. At unchanged 0.70 render scale, frames 180–359 measured
 These separate stationary captures indicate a material foliage cost, not a
 controlled isolated pass benchmark. The fuller crowns remain below the 60 FPS
 target; no quality reduction elsewhere was used to conceal that cost.
+
+## Thin-leaf lighting correction
+
+The foliage material path now averages sky irradiance from both sides of the
+shading normal, so viewing the reverse of a leaf card does not select a different
+ambient hemisphere. Its screen-space ambient occlusion retains 35% of the solid
+surface attenuation, accounting approximately for porous cutout sprays. This
+changes only indirect occlusion; sun shadow queries and their visibility remain
+intact. Back transmission increases from 0.25 to 0.45, still below 0.65 front
+reflection. These are explicit artistic thin-leaf approximations, not decoded
+SpeedTree material parameters. Solid materials, source meshes and normal maps
+are unchanged. The shared foliage path also applies to other games' materials
+that already opt into this policy; only the Oblivion showcase was visually checked.
+
+Both regular and RT shader variants compiled. The rendering-policy CTest passed,
+including opaque AO preservation, bounded porous AO, and shadow-query regressions.
+The same CPU policy suite passed ASan/UBSan with leak detection. The RT variant
+was compiled but not executed; shader compilation and CPU tests alone do not
+establish GPU correctness.
+
+The priory god-ray capture was rendered and inspected at unchanged 0.70 scale.
+Leaves retain visible green detail in shade and stronger backlighting, while
+canopy shadows remain. Frames 180–359 measured 21.1022 ms median (~47 FPS),
+23.9948 ms p95; GPU median 20.68305 ms, p95 23.7334 ms. The preceding fuller-crown
+capture was ~49 FPS; these separate runs are not an isolated performance test.
+The 60 FPS target remains unmet. Vulkan validation was off for this capture.
