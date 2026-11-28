@@ -30,6 +30,7 @@
 #include "import/bethesda/character_builder.h"
 #include "import/bethesda/kf_animation.h"
 #include "import/bethesda/land_lod.h"
+#include "import/bethesda/oblivion_distant_scene.h"
 #include "import/bethesda/actor_records.h"
 #include "import/bethesda/dialogue_records.h"
 #include "import/bethesda/async_asset_loader.h"
@@ -5459,6 +5460,147 @@ void testLandLodTilePaths() {
     expectTrue(!landLodTierExists(LandLodSet::Terrain, 2), "there is no level2 tier");
 }
 
+void testOblivionDistantSceneryPolicy() {
+    using namespace odai::importer;
+    using namespace odai::importer::bethesda;
+    expectTrue(oblivionDistantModelPath("Architecture/House.NIF") == "architecture\\house_far.nif",
+        "TES4 VWD uses an authored sibling mesh");
+    expectTrue(oblivionDistantModelPath("house_far.nif") == "house_far.nif", "far suffix is not duplicated");
+    expectTrue(oblivionDistantModelPath("tree.spt").empty(), "SPT is not treated as an object NIF");
+    FalloutWorldTables tables;
+    tables.staticRecordTypes[1] = "TREE"; tables.treesByFormId[1] = {};
+    tables.staticRecordTypes[2] = "STAT";
+    tables.staticRecordTypes[3] = "ACTI";
+    FalloutCellIndex index;
+    OblivionDistantRequest request;
+    request.cellX = -10; request.cellY = 20;
+    request.treeRadius = 8; request.objectRadius = 16;
+    FalloutPlacedReference ref;
+    ref.formId = 42; ref.baseFormId = 1; ref.sourcePluginIndex = 7;
+    ref.position[0] = -5 * kExteriorCellSize; ref.position[1] = 20 * kExteriorCellSize;
+    ref.position[2] = 12000; ref.rotationRadians[2] = 0.7f; ref.scale = 1.3f;
+    expectTrue(selectOblivionDistantReference(ref,tables,index,request), "tree selected outside near cells");
+    request.detailedCells.insert({-5,20});
+    expectTrue(!selectOblivionDistantReference(ref,tables,index,request), "resident detail suppresses duplicate billboard");
+    request.detailedCells.clear();
+    ref.baseFormId = 2;
+    expectTrue(!selectOblivionDistantReference(ref,tables,index,request), "unflagged object does not become VWD");
+    ref.recordFlags = 0x8000;
+    expectTrue(selectOblivionDistantReference(ref,tables,index,request), "authored VWD static selected");
+    ref.recordFlags |= 0x800;
+    expectTrue(!selectOblivionDistantReference(ref,tables,index,request), "disabled distant static stays hidden");
+    ref.hasEnableParent = true;
+    index.cellIndexByReferenceFormId[42] = 0; index.cellIndexByReferenceFormId[10] = 0;
+    index.referenceEnableStates[10] = {0,false,true,false};
+    index.referenceEnableStates[42] = {10,true,true,false};
+    expectTrue(selectOblivionDistantReference(ref,tables,index,request), "opposite enable parent uses resolved initial state");
+    index.referenceEnableStates[42].opposite = false;
+    expectTrue(!selectOblivionDistantReference(ref,tables,index,request), "disabled parent hides distant placement");
+    ref.hasEnableParent = false; ref.recordFlags = 0x8000; ref.isDeleted = true;
+    expectTrue(!selectOblivionDistantReference(ref,tables,index,request), "load-order deletion stays deleted");
+    ref.isDeleted = false; ref.baseFormId = 3;
+    expectTrue(!selectOblivionDistantReference(ref,tables,index,request), "activator simulation is outside this static slice");
+    ref.baseFormId = 1; ref.position[0] = 0;
+    expectTrue(!selectOblivionDistantReference(ref,tables,index,request), "tree radius bounds the far canopy");
+    ref.baseFormId = 2;
+    expectTrue(selectOblivionDistantReference(ref,tables,index,request), "building window can extend beyond trees");
+    ref.position[0] = std::numeric_limits<float>::quiet_NaN();
+    expectTrue(!selectOblivionDistantReference(ref,tables,index,request), "nonfinite reference rejected before grid cast");
+    expectTrue(ref.sourcePluginIndex == 7 && ref.formId == 42 && ref.scale == 1.3f,
+        "selection preserves winning provenance and transform");
+
+    ImportedScene scene;
+    scene.instances.resize(2); scene.instances[1].sourceReferenceFormId = 42;
+    scene.packedDraws.resize(4);
+    for (unsigned i=0;i<4;++i) { scene.packedDraws[i].firstIndex=i*12; scene.packedDraws[i].indexCount=12; }
+    ImportedScenePageRange page; page.firstDraw=0; page.drawCount=3;
+    scene.pageRanges.push_back(page); page.firstDraw=3; page.drawCount=1; scene.pageRanges.push_back(page);
+    scene.packedVertices.resize(4); scene.packedIndices.resize(48);
+    for (unsigned i=0;i<48;++i) scene.packedIndices[i]=i/12;
+    scene.packedVertices[2].flags = kImportedSceneMaterialFlagAlphaBlend;
+    batchOblivionDistantDraws(scene);
+    expectTrue(scene.packedDraws.size()==3 && scene.packedDraws[0].indexCount==24,
+        "compatible distant draws batch within each page");
+    expectTrue(scene.pageRanges[0].drawCount==2 && scene.pageRanges[1].firstDraw==2,
+        "page boundaries remain cullable after batching");
+    expectTrue(scene.instances[1].sourceReferenceFormId==42,
+        "batching retains source-instance provenance");
+}
+
+void testOblivionDistantSceneryBuild() {
+    using namespace odai::importer;
+    using namespace odai::importer::bethesda;
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "odai_oblivion_distant_scene_test";
+    std::error_code ignored; fs::remove_all(root,ignored);
+    fs::create_directories(root / "meshes");
+    fs::create_directories(root / "textures/trees/billboards");
+    const auto write = [&](const fs::path& path, const std::vector<std::uint8_t>& bytes) {
+        std::ofstream out(path,std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+    };
+    write(root / "meshes/house_far.nif", buildChainedNif("NiNode",17.f,0));
+    write(root / "textures/trees/billboards/tree.dds", tes3_texture_fixture::bc1Dds(4));
+    constexpr auto format = EsmPluginFormat::kOblivion;
+    const auto reference = [&](std::uint32_t id, std::uint32_t base, int cell, std::uint32_t flags) {
+        std::vector<std::uint8_t> name; appendPod(name,base);
+        auto body=buildSubrecord("NAME",name);
+        std::vector<std::uint8_t> pose;
+        for (float value : {cell*kExteriorCellSize,0.f,1200.f,0.f,0.f,0.4f}) appendPod(pose,value);
+        const auto data=buildSubrecord("DATA",pose); body.insert(body.end(),data.begin(),data.end());
+        return buildRecord("REFR",id,flags,body,format);
+    };
+    FalloutCellIndex index;
+    FalloutCellIndexEntry entry; entry.cellFormId=20; entry.worldspaceFormId=60;
+    entry.hasGridCoords=true; entry.gridX=5;
+    for (int layer=0;layer<2;++layer) {
+        auto bytes=buildTes4Record(layer ? std::vector<std::string>{"Base.esm"} : std::vector<std::string>{},format);
+        std::vector<std::uint8_t> records;
+        const auto append=[&](const auto& record){records.insert(records.end(),record.begin(),record.end());};
+        append(reference(100,1,layer ? 8 : 5,0x8000));
+        if (!layer) append(reference(101,2,5,0));
+        append(reference(102,1,5,layer ? 0x8020 : 0x8000));
+        const auto group=buildGroup("CELL",6,records,format);
+        entry.contributions.push_back({std::size_t(layer),bytes.size(),std::uint32_t(group.size()),0,0});
+        bytes.insert(bytes.end(),group.begin(),group.end());
+        const auto path=root / (layer ? "Patch.esp" : "Base.esm");
+        write(path,bytes); index.pluginPaths.push_back(path);
+    }
+    index.cells.push_back(entry);
+    for (auto id : {100u,101u,102u}) index.cellIndexByReferenceFormId[id]=0;
+    FalloutLoadOrder order; std::string error;
+    expectTrue(order.open(root,{"Base.esm","Patch.esp"},error),"distant fixture load order opens");
+    FalloutWorldTables tables;
+    tables.staticModelPaths[1]="house.nif"; tables.staticRecordTypes[1]="STAT";
+    tables.staticModelPaths[2]="trees\\tree.spt"; tables.staticRecordTypes[2]="TREE";
+    auto& tree=tables.treesByFormId[2]; tree.treeBillboardWidth=400; tree.treeBillboardHeight=800;
+    tables.pluginFileNamesByRegularSlot[0]="Base.esm";
+    FalloutAssetSource assets; expectTrue(assets.open(root),"distant synthetic assets open");
+    OblivionDistantRequest request; request.worldspace=60;
+    ImportedScene scene; OblivionDistantStats stats;
+    expectTrue(buildOblivionDistantScene(assets,tables,index,&order,root/"Base.esm",request,scene,stats,error),
+        "resolved distant scene builds from synthetic original assets");
+    expectTrue(scene.instances.size()==2 && stats.objects==1 && stats.trees==1,
+        "deleted override disappears while unchanged master tree survives");
+    const auto moved=std::find_if(scene.instances.begin(),scene.instances.end(),[](const auto& i){return i.sourceReferenceFormId==100;});
+    expectTrue(moved!=scene.instances.end(),"overridden distant building retained");
+    if(moved!=scene.instances.end()) {
+        expectNear(moved->transform[3],8*kExteriorCellSize,.001f,"winning patch placement used");
+        expectTrue(moved->modelPath=="house_far.nif" && moved->sourceReferenceIdentity=="base.esm:0x00000064",
+            "authored far asset and stable reference identity retained");
+    }
+    expectTrue(scene.collisionTriangles.empty() && scene.lights.empty() && scene.waterPatches.empty() && scene.particleEmitters.empty(),
+        "far presentation adds no collision, lights, water or particles");
+    request.detailedCells.insert({5,0});
+    expectTrue(buildOblivionDistantScene(assets,tables,index,&order,root/"Base.esm",request,scene,stats,error) && scene.instances.empty(),
+        "actual resident source cell hands every placement to detail");
+    request.detailedCells.clear();
+    request.detailedCells.insert({8,0});
+    expectTrue(buildOblivionDistantScene(assets,tables,index,&order,root/"Base.esm",request,scene,stats,error) && scene.instances.size()==1,
+        "position-based handoff also covers moved references");
+    fs::remove_all(root,ignored);
+}
+
 void testOblivionDistantTerrain() {
     using namespace odai::importer::bethesda;
     expectTrue(landLodTilePath("60", LandLodSet::OblivionTerrain, 32, -32, 0) ==
@@ -8825,6 +8967,8 @@ int main() {
     testLandLodTileOriginAcrossTiers();
     testLandLodTilePaths();
     testOblivionDistantTerrain();
+    testOblivionDistantSceneryPolicy();
+    testOblivionDistantSceneryBuild();
     testSkinnedBindPoseIsIdentity();
     testDynamicFacePartsShareOneBonePalette();
     testSkinnedInfluenceWeightsAreNormalized();

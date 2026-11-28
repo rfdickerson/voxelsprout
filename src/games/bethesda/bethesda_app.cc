@@ -1953,6 +1953,9 @@ bool BethesdaApp::completeDoorTransition(
         m_terrainLodTileValid = false;
         m_terrainLodWorldspace.clear();
         ++m_terrainLodGeneration;
+        m_renderer.removeImportedSceneChunk(m_oblivionDistantChunk);
+        m_oblivionDistantChunk = render::Renderer::kInvalidImportedChunkIndex;
+        m_oblivionDistantReady = false;
         if (m_skyrimObjectLodChunk != render::Renderer::kInvalidImportedChunkIndex) {
             m_renderer.removeImportedSceneChunk(m_skyrimObjectLodChunk);
             m_skyrimObjectLodChunk = render::Renderer::kInvalidImportedChunkIndex;
@@ -2055,6 +2058,9 @@ bool BethesdaApp::completeDoorTransition(
         m_terrainLodTileValid = false;
         m_terrainLodWorldspace.clear();
         ++m_terrainLodGeneration;
+        m_renderer.removeImportedSceneChunk(m_oblivionDistantChunk);
+        m_oblivionDistantChunk = render::Renderer::kInvalidImportedChunkIndex;
+        m_oblivionDistantReady = false;
         if (m_skyrimObjectLodChunk != render::Renderer::kInvalidImportedChunkIndex) {
             m_renderer.removeImportedSceneChunk(m_skyrimObjectLodChunk);
             m_skyrimObjectLodChunk = render::Renderer::kInvalidImportedChunkIndex;
@@ -9456,6 +9462,80 @@ void BethesdaApp::updateDistantTerrainLod(const float bethesdaPosition[3]) {
 
 }
 
+void BethesdaApp::updateOblivionDistantObjects(const float position[3]) {
+    if (!m_streamIsOblivion || !m_streamer || !m_streamJobs) return;
+    if (const auto* enabled = std::getenv("ODAI_OBLIVION_DISTANT_OBJECTS"); enabled && enabled[0] == '0') {
+        m_oblivionDistantReady = true;
+        return;
+    }
+    const int x = static_cast<int>(std::floor(position[0] / importer::bethesda::kExteriorCellSize));
+    const int y = static_cast<int>(std::floor(position[1] / importer::bethesda::kExteriorCellSize));
+    const bool current = m_oblivionDistantGeneration == m_terrainLodGeneration &&
+        x == m_oblivionDistantX && y == m_oblivionDistantY;
+    if (current && m_oblivionDistantReady) return;
+    m_oblivionDistantReady = false;
+    if (!m_streamer->isStreamingIdle() || !m_terrainLodTileValid) return;
+    if (m_oblivionDistantPending.valid()) {
+        if (m_oblivionDistantPending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        PreparedOblivionDistant result;
+        try { result = m_oblivionDistantPending.get(); }
+        catch (const std::exception& error) {
+            VOX_LOGW("bethesda") << "distant scenery preparation failed: " << error.what();
+            m_oblivionDistantReady = current;
+            return;
+        }
+        if (!current) return; // Stale residency/worldspace; retain the existing chunk.
+        const core::Stopwatch publish;
+        if (result.built) {
+            const auto replacement = result.scene.packedIndices.empty()
+                ? render::Renderer::kInvalidImportedChunkIndex
+                : m_renderer.addImportedSceneChunk(result.scene);
+            if (replacement != render::Renderer::kInvalidImportedChunkIndex || result.scene.packedIndices.empty()) {
+                m_renderer.removeImportedSceneChunk(m_oblivionDistantChunk);
+                m_oblivionDistantChunk = replacement;
+            } else result.error += " distant scenery upload failed; previous chunk retained";
+        }
+        const auto& stats = result.stats;
+        VOX_LOGI("bethesda") << "Oblivion distant scenery: " << stats.trees << " trees, "
+            << stats.objects << " VWD objects, " << stats.triangles << " triangles, "
+            << stats.draws << " batched draws; missing far models=" << stats.missingModels
+            << " unreadable models=" << stats.conversion.referencesDroppedMeshUnreadable
+            << " missing textures=" << stats.conversion.textureFailures.size()
+            << "; prepare " << result.milliseconds << " ms, publish " << publish.elapsedMs() << " ms";
+        if (!result.error.empty()) { VOX_LOGW("bethesda") << result.error; }
+        m_oblivionDistantReady = true;
+        return;
+    }
+    importer::bethesda::OblivionDistantRequest request;
+    request.worldspace = m_streamer->currentWorldspaceFormId();
+    request.cellX = x; request.cellY = y;
+    // Gameplay residency tracking is TES3-only. Snapshot the streamer's actual
+    // rendered cells, including the retained outer ring, for the TES4 handoff.
+    constexpr int radius = 32; // Covers pinned detail anywhere in the supported far window.
+    for (int dy = -radius; dy <= radius; ++dy) {
+        for (int dx = -radius; dx <= radius; ++dx) {
+            if (m_streamer->isExteriorCellResident(request.worldspace, x + dx, y + dy))
+                request.detailedCells.insert({x + dx, y + dy});
+        }
+    }
+    const auto persistent = importer::bethesda::persistentExteriorCellCoord();
+    request.persistentDetailed = m_streamer->isExteriorCellResident(request.worldspace, persistent.x, persistent.z);
+    if (const auto* radius = std::getenv("ODAI_OBLIVION_DISTANT_TREE_RADIUS")) request.treeRadius = std::clamp(std::atoi(radius), 0, 32);
+    if (const auto* radius = std::getenv("ODAI_OBLIVION_DISTANT_OBJECT_RADIUS")) request.objectRadius = std::clamp(std::atoi(radius), 0, 32);
+    m_oblivionDistantGeneration = m_terrainLodGeneration;
+    m_oblivionDistantX = x; m_oblivionDistantY = y;
+    auto task = std::make_shared<std::packaged_task<PreparedOblivionDistant()>>(
+        [streamer = m_streamer.get(), request = std::move(request)] {
+            const core::Stopwatch timer;
+            PreparedOblivionDistant result;
+            result.built = streamer->buildOblivionDistantObjects(request, result.scene, result.stats, result.error);
+            result.milliseconds = timer.elapsedMs();
+            return result;
+        });
+    m_oblivionDistantPending = task->get_future();
+    m_streamJobs->enqueue([task] { (*task)(); });
+}
+
 BethesdaApp::~BethesdaApp() {
     // Worker requests hold a const pointer to the streamer's immutable assets.
     // Drain before member destruction releases that resolver.
@@ -9964,6 +10044,7 @@ void BethesdaApp::updateStreaming(float deltaSeconds) {
         m_bethesdaCollisionBroadPhaseDirty = false;
     }
     updateDistantTerrainLod(falloutPosition);
+    updateOblivionDistantObjects(falloutPosition);
     updateSkyrimObjectLod(falloutPosition, falloutVelocity, deltaSeconds);
     updateSkyrimTreeLod(falloutPosition);
 
@@ -17363,7 +17444,8 @@ void BethesdaApp::onRender(float deltaSeconds) {
         const bool streamReady = m_streamer == nullptr || m_streamer->isStreamingIdle();
         const bool lodReady = m_streamer == nullptr ||
             ((!m_streamIsSkyrim && !m_streamIsOblivion) ||
-             (m_terrainLodTileValid && (!m_streamIsSkyrim || m_skyrimObjectLodTileValid)));
+             (m_terrainLodTileValid && (!m_streamIsSkyrim || m_skyrimObjectLodTileValid) &&
+              (!m_streamIsOblivion || m_oblivionDistantReady)));
         if (streamReady && lodReady && !m_captureUploadsReady) {
             m_captureUploadsReady = m_renderer.waitForImportedSceneUploads();
         }

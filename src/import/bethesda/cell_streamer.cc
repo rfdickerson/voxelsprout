@@ -1724,6 +1724,12 @@ bool CellStreamer::isStreamingIdle() const {
     return m_pending->inFlight == 0u && m_pending->completed.empty() && !m_pending->active;
 }
 
+bool CellStreamer::buildOblivionDistantObjects(const OblivionDistantRequest& request,
+    ImportedScene& scene, OblivionDistantStats& stats, std::string& error) const {
+    return buildOblivionDistantScene(m_assets, m_worldTables, m_cellIndex,
+        m_useLoadOrder ? &m_loadOrder : nullptr, m_esmPath, request, scene, stats, error);
+}
+
 bool CellStreamer::buildWaterGuardScene(
     const float enginePosition[3], int outerRadius,
     ImportedScene& outScene, std::string& outError) const {

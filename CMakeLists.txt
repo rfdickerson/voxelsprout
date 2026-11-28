@@ -307,7 +307,7 @@ add_library(odai_bethesda_import STATIC
     src/import/bethesda/esm_reader.cc src/import/bethesda/fallout_records.cc
     src/import/bethesda/kf_animation.cc src/import/bethesda/land_lod.cc src/import/bethesda/skyrim_lod_handoff.cc src/import/bethesda/lz4_frame.cc
     src/import/bethesda/tri_morph.cc src/import/bethesda/nif_scene.cc src/import/bethesda/nif_banner_cloth.cc src/import/bethesda/nif_particles.cc src/import/bethesda/plugin_load_order.cc
-    src/import/bethesda/spt_scene.cc src/import/bethesda/spt_preview.cc src/import/bethesda/skyrim_tree_lod.cc
+    src/import/bethesda/spt_scene.cc src/import/bethesda/spt_preview.cc src/import/bethesda/skyrim_tree_lod.cc src/import/bethesda/oblivion_distant_scene.cc
     src/import/bethesda/skyrim_animation_assets.cc
     src/import/bethesda/character_asset_manifest.cc
     src/import/bethesda/strings_table.cc src/import/bethesda/weather_records.cc

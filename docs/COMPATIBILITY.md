@@ -196,8 +196,24 @@ neutral scene. No Bethesda types are added to the renderer.
 
 This is a bounded base-plugin-worldspace slice, verified locally in Tamriel near
 Weynon. Remapped mod worldspaces, inherited worldspace terrain, generated `_fn`
-normal textures, distant water, distant trees/buildings and seamless terrain
-morphing are not supported by this increment. Missing tiles are sparse coverage;
+normal textures, distant water and seamless terrain morphing are not supported
+by the terrain increment. Distant trees/buildings now have the separate bounded
+legacy slice described below. Missing tiles are sparse coverage;
 malformed tiles and missing baked diffuse textures are diagnosed and skipped.
 This legacy work does not advance the separate headless M3 compatibility gate.
 See [distant terrain validation](validation/OBLIVION-DISTANT-TERRAIN.md).
+
+
+### Legacy Oblivion distant trees and buildings
+
+The preserved playable renderer now adds authored `_far.nif` buildings selected
+by resolved TES4 STAT/REFR VWD policy and lightweight TREE billboards beyond
+actual detailed-cell residency. Defaults are 16 cells for trees and 32 for
+buildings, with background preparation and spatial draw batching. Original
+reference identities, asset paths, overrides/deletions and initial enable-parent
+states are retained. Near tree meshes are unchanged.
+
+Only the available authored far assets are used; unflagged/missing building LOD
+and other base types are unsupported. Tree card orientation/pivot and transitions
+remain approximate; runtime script-driven remote enable changes and full SpeedTree
+parity are not established. See [validation and sources](validation/OBLIVION-DISTANT-SCENERY.md).

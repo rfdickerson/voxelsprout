@@ -434,6 +434,7 @@ protected:
     // Skyrim's matching .btr terrain tiles form the distant ground underneath
     // those object shells. Keep a ring outside detailed LAND residency.
     void updateDistantTerrainLod(const float bethesdaPosition[3]);
+    void updateOblivionDistantObjects(const float bethesdaPosition[3]);
     void runCollisionSelfTest();
     void onTick(float deltaSeconds) override;
     engine::TickTiming tickTiming() const override { return m_tickTiming; }
@@ -480,6 +481,18 @@ private:
     std::future<PreparedTerrainLod> m_terrainLodPending;
     std::uint64_t m_terrainLodGeneration = 0, m_terrainLodPendingGeneration = 0;
     std::int32_t m_terrainLodPendingX = 0, m_terrainLodPendingZ = 0;
+    struct PreparedOblivionDistant {
+        importer::ImportedScene scene;
+        importer::bethesda::OblivionDistantStats stats;
+        std::string error;
+        bool built = false;
+        double milliseconds = 0;
+    };
+    std::future<PreparedOblivionDistant> m_oblivionDistantPending;
+    std::size_t m_oblivionDistantChunk = static_cast<std::size_t>(-1);
+    std::uint64_t m_oblivionDistantGeneration = ~std::uint64_t{0};
+    std::int32_t m_oblivionDistantX = 0, m_oblivionDistantY = 0;
+    bool m_oblivionDistantReady = false;
     std::size_t m_skyrimObjectLodChunk = static_cast<std::size_t>(-1);
     std::int32_t m_skyrimObjectLodTileX = 0;
     std::int32_t m_skyrimObjectLodTileZ = 0;

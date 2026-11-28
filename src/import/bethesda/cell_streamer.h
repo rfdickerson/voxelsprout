@@ -1,6 +1,7 @@
 #pragma once
 
 #include "import/bethesda/world_map_cache.h"
+#include "import/bethesda/oblivion_distant_scene.h"
 #include "core/publication_budget.h"
 
 // Streams Fallout exterior cells in and out around the player.
@@ -356,6 +357,10 @@ public:
     // so speeding up capture silently shortened the warm-up and started recording
     // half-loaded towns.
     bool isStreamingIdle() const;
+
+    // Worker-safe: only immutable source tables/index/load order are read.
+    bool buildOblivionDistantObjects(const OblivionDistantRequest& request,
+        ImportedScene& scene, OblivionDistantStats& stats, std::string& error) const;
 
     // Builds only water patches for the annulus outside normal detailed
     // residency. It deliberately omits statics, actors, navigation, textures,
