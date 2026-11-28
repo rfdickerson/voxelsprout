@@ -146,3 +146,11 @@ planes remain visibly flat/dark; this is unsuitable as the final near-tree path.
 
 Synthetic CPU and Vulkan pixel tests, sanitizer checks and installed-data capture
 results are recorded in [rendering verification](validation/VEGETATION-RENDERING.md).
+
+Near-LOD selection follow-up: wind-deformed geometry now uses rest-pose extents
+for LOD sizing independently of conservative culling. The previous shared bound
+could be invalid and collapse the projected height to zero, selecting billboards
+nearby. Same-camera visual and GPU regression evidence is recorded in the
+[rendering verification](validation/VEGETATION-RENDERING.md). The selected near
+mesh is still the existing approximate trunk and leaf clusters, not reconstructed
+original SpeedTree geometry.

@@ -2557,8 +2557,16 @@ ImportedSceneUpload RendererBackend::continueImportedSceneUpload(
     }
     const auto& sourceBounds = fallbackDrawBounds.empty() && preparedGeometry
         ? preparedGeometry->drawBounds : fallbackDrawBounds;
+    // Culling deliberately invalidates wind-deformed geometry. LOD sizing
+    // still needs its rest-pose extent, otherwise every such tree gets height
+    // zero and selects the distant billboard even beside the camera.
+    auto lodSourceBounds = sourceBounds;
+    for (std::size_t i = 0; i < uploadScene.packedDraws.size(); ++i)
+        if ((uploadScene.packedDraws[i].reserved[0] & odai::importer::kImportedSceneVegetationDraw) &&
+            !lodSourceBounds[i].valid)
+            lodSourceBounds[i] = computeImportedShapeBounds(uploadScene, uploadScene.packedDraws[i], true);
     const auto vegetationBounds =
-        importedVegetationLodBounds(uploadScene.packedDraws, sourceBounds);
+        importedVegetationLodBounds(uploadScene.packedDraws, lodSourceBounds);
     for (std::uint32_t drawIndex = 0; drawIndex < uploadScene.packedDraws.size(); ++drawIndex) {
         if (incremental && drawIndex % 32u == 0u) co_yield ImportedUploadStage::Draws;
         const odai::importer::ImportedScenePackedDraw& srcDraw = uploadScene.packedDraws[drawIndex];

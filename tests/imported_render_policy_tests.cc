@@ -94,6 +94,26 @@ int main() {
     {
         using namespace odai::render;
         using namespace odai::importer;
+        ImportedScene scene;
+        scene.packedVertices.resize(3);
+        scene.packedVertices[1].position[1] = 1200;
+        scene.packedVertices[2].position[0] = 100;
+        for (auto& v : scene.packedVertices) v.flags = kImportedSceneMaterialFlagFoliageWind;
+        scene.packedIndices = {0,1,2};
+        ImportedScenePackedDraw draw{}; draw.indexCount=3;
+        draw.reserved[0] = kImportedSceneVegetationDraw | 1;
+        expect(!computeImportedShapeBounds(scene,draw).valid, "wind trees remain excluded from static shape rejection");
+        auto bounds=computeImportedShapeBounds(scene,draw,true);
+        expect(bounds.valid && bounds.max[1]-bounds.min[1]==1200, "wind tree LOD retains actual rest-pose height");
+        const float projected = (bounds.max[1]-bounds.min[1])*1.7f*450/2300;
+        expect(projected>92, "harbor-sized nearby tree selects mesh rather than zero-height billboard");
+        scene.packedVertices[1].position[1]=std::numeric_limits<float>::infinity();
+        expect(!computeImportedShapeBounds(scene,draw,true).valid, "LOD bounds still reject corrupt geometry");
+    }
+
+    {
+        using namespace odai::render;
+        using namespace odai::importer;
         std::vector<ImportedScenePackedDraw> draws(6);
         std::vector<ImportedDrawBounds> bounds(6);
         for (int i = 0; i < 6; ++i) {

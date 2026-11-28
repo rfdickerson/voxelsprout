@@ -58,3 +58,36 @@ artifacts remain visible from this distance too; scene quality is not accepted
 as faithful. Both runtime logs contain no VUID/Validation Error messages or
 missing-preview-texture diagnostics. The final importer run, including missing
 texture rejection, passed in 0.04 seconds.
+
+## Follow-up: near trees incorrectly selected distant billboards
+
+The prior preview-disabled capture did **not** prove near mesh selection. The
+renderer reused static culling bounds to size vegetation LODs. Those bounds are
+intentionally invalid for wind-marked vertices. Consequently a normal generated
+tree could receive height zero and select its distant crossed billboard even
+when it occupied hundreds of pixels.
+
+LOD sizing now obtains finite rest-pose bounds for those vegetation draws and
+aggregates the whole placed-tree group. Static culling still excludes deformed
+geometry; rest-pose bounds are never used to reject it. Bounds are computed once
+at upload, with no new per-frame geometry work, shader or serialized/cache change.
+
+Executed verification (2026-11-28):
+- Optimized runtime, policy tests and Vulkan smoke built.
+- Renderer policy regression passed; wind geometry has invalid static culling
+  bounds but a valid 1,200-unit LOD extent. Nonfinite geometry remains rejected.
+- Focused ASan/UBSan with leak detection passed for the production bounds helper,
+  including invalid indices.
+- Vulkan smoke passed in 19.30 s. The added wind-marked near-only fixture (no far
+  fallback) rendered 9,355 colored pixels. The original preview fixture rendered
+  5,768. No VUID/Validation Error messages appeared.
+- Same-camera, preview-disabled Anvil capture completed at
+  `/tmp/aether-tree-lod-fixed.png`, position (-192300,650,34000), yaw -132, pitch 2.
+  Visual inspection confirms a volumetric trunk/leaf-cluster silhouette replacing
+  the full-tree crossed planes. The screenshot still has a location overlay.
+
+The source audit confirms the current approximate near mesh has 20 trunk triangles
+and 384 leaf triangles; each distant billboard has 4 triangles. Selecting that
+near mesh correctly does not establish faithful reconstruction: branch topology,
+crown shape and leaf distribution remain approximations. No stable-frame-rate
+claim or complete SpeedTree support is made.

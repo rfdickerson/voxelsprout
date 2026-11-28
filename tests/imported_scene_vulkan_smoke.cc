@@ -289,7 +289,7 @@ bool verifyTes3TerrainQuality(odai::render::Renderer& renderer) {
     return passed;
 }
 
-bool verifyOblivionBillboardPreview(odai::render::Renderer& renderer) {
+bool verifyOblivionBillboardPreview(odai::render::Renderer& renderer, bool windLodRegression = false) {
     using namespace odai::importer;
     using namespace odai::importer::bethesda;
     const auto root=std::filesystem::temp_directory_path()/"odai_billboard_preview_pixels";
@@ -307,11 +307,17 @@ bool verifyOblivionBillboardPreview(odai::render::Renderer& renderer) {
     CellSceneBuilder builder(assets,tables);builder.addCellStatics(cell);
     ImportedScene scene;builder.finish(scene);
     if(scene.instances.size()!=1 || !builder.stats().textureFailures.empty()) return false;
+    if (windLodRegression) {
+        buildImportedScenePackedRenderData(scene);
+        for(auto& vertex:scene.packedVertices) vertex.flags |= kImportedSceneMaterialFlagFoliageWind;
+        for(auto& draw:scene.packedDraws) draw.reserved[0] = kImportedSceneVegetationDraw | 1;
+        // Deliberately no far LOD: the old invalid-bounds path would draw nothing.
+    }
     renderer.setDebugView(odai::render::DebugView::Albedo);
     renderer.setAutoExposureEnabled(false);
     renderer.setVisualTimeSeconds(0);
     if(!renderer.uploadImportedScene(scene)||!renderer.waitForImportedSceneUploads()) return false;
-    odai::render::CameraPose camera{};camera.z=8;camera.y=2;camera.yawDegrees=-90;camera.fovDegrees=60;
+    odai::render::CameraPose camera{};camera.z=windLodRegression ? 5 : 8;camera.y=2;camera.yawDegrees=-90;camera.fovDegrees=60;
     for(int i=0;i<8;++i){glfwPollEvents();renderer.renderFrame(camera);}
     if(!renderer.prepareFrameCapture()) return false;
     renderer.renderFrame(camera);
@@ -324,12 +330,12 @@ bool verifyOblivionBillboardPreview(odai::render::Renderer& renderer) {
         const auto lo=std::min({pixels[at],pixels[at+1],pixels[at+2]});
         colored+=hi>100 && hi-lo>60;
     }
-    std::ofstream capture("/tmp/aether-billboard-preview.ppm",std::ios::binary);
+    std::ofstream capture(windLodRegression ? "/tmp/aether-wind-lod.ppm" : "/tmp/aether-billboard-preview.ppm",std::ios::binary);
     capture<<"P6\n"<<width<<' '<<height<<"\n255\n";
     capture.write(reinterpret_cast<const char*>(pixels.data()),static_cast<std::streamsize>(pixels.size()));
     std::filesystem::remove_all(root);
     renderer.setDebugView(odai::render::DebugView::Off);
-    std::cout<<"Oblivion billboard preview colored pixels="<<colored<<'\n';
+    std::cout<<"Oblivion billboard preview windLod="<<windLodRegression<<" colored pixels="<<colored<<'\n';
     return colored>200;
 }
 
@@ -924,6 +930,7 @@ int main(int argc, char** argv) {
             }
             if (passed) passed = verifyFrameCommandBufferReuse(renderer, camera);
             if (passed) passed = verifyOblivionBillboardPreview(renderer);
+            if (passed) passed = verifyOblivionBillboardPreview(renderer, true);
             if (passed) passed = verifyTes3TextureMapping(renderer);
             if (passed) passed = verifyTes3TerrainQuality(renderer);
             if (passed) passed = verifyTerrainContinuation(renderer);

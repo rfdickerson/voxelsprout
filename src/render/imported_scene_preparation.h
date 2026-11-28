@@ -82,15 +82,17 @@ inline ImportedDrawBounds computeImportedDrawBounds(
 
 // Shape bounds remain transient: packed scene/cache layouts are unchanged.
 // Malformed geometry or shader-deformed foliage disables shape rejection.
+// Rest-pose bounds may be requested for LOD sizing only, never for rejection.
 inline ImportedDrawBounds computeImportedShapeBounds(
-    const importer::ImportedScene& scene, const importer::ImportedScenePackedDraw& draw) {
+    const importer::ImportedScene& scene, const importer::ImportedScenePackedDraw& draw,
+    bool restPoseForLod = false) {
     ImportedDrawBounds bounds{};
     const std::size_t end = static_cast<std::size_t>(draw.firstIndex) + draw.indexCount;
     if (draw.indexCount == 0 || end > scene.packedIndices.size()) return bounds;
     for (std::size_t i = draw.firstIndex; i < end; ++i) {
         const auto index = scene.packedIndices[i];
         if (index >= scene.packedVertices.size()) return ImportedDrawBounds{};
-        if ((scene.packedVertices[index].flags &
+        if (!restPoseForLod && (scene.packedVertices[index].flags &
              (importer::kImportedSceneMaterialFlagFoliageWind |
               importer::kImportedSceneMaterialFlagGrass)) != 0u) return ImportedDrawBounds{};
         const auto& position = scene.packedVertices[index].position;
